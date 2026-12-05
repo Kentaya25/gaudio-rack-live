@@ -1,0 +1,68 @@
+// En version finale, pas de console noire derrière la fenêtre sous Windows.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+mod app;
+mod editor;
+mod engine;
+mod midi;
+mod rack;
+mod selftest;
+mod session;
+mod vst;
+
+use std::path::PathBuf;
+
+fn main() {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() >= 2 && args[1] == "--scan-worker" {
+        // Processus d'analyse des plugins (voir vst::scan).
+        std::process::exit(vst::scan::worker_main());
+    }
+    if args.len() >= 3 && args[1] == "--bench-scan" {
+        #[cfg(windows)]
+        unsafe {
+            windows_sys::Win32::System::Console::AttachConsole(windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS);
+        }
+        // Mesure : analyse complète d'un dossier, sans interface ni cache.
+        let t0 = std::time::Instant::now();
+        let (tx, rx) = std::sync::mpsc::channel();
+        vst::scan::spawn_scan(Default::default(), vec![PathBuf::from(&args[2])], true, tx, || {});
+        let mut cache = None;
+        let mut last_ok = 0.0;
+        while cache.is_none() {
+            match rx.recv() {
+                Ok(vst::scan::ScanEvent::Done(c)) => cache = Some(c),
+                Ok(vst::scan::ScanEvent::Module(_, m)) if m.error.is_none() => last_ok = t0.elapsed().as_secs_f64(),
+                Err(_) => break,
+                _ => {}
+            }
+        }
+        let c = cache.unwrap();
+        println!(
+            "scan: tous les plugins utilisables en {last_ok:.2} s, terminé en {:.2} s, {} fichiers, {} plugins, {} échecs",
+            t0.elapsed().as_secs_f64(),
+            c.modules.len(),
+            c.all_classes().len(),
+            c.failures().len()
+        );
+        for (p, e) in c.failures() {
+            println!("  échec {} : {e}", p.display());
+        }
+        return;
+    }
+    if args.len() >= 3 && args[1] == "--selftest" {
+        // Application fenêtrée sous Windows : on se rattache à la console qui l'a lancée.
+        #[cfg(windows)]
+        unsafe {
+            windows_sys::Win32::System::Console::AttachConsole(windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS);
+        }
+        std::process::exit(selftest::run(&PathBuf::from(&args[2])));
+    }
+
+    if let Err(e) = app::run() {
+        eprintln!("RackLive n'a pas pu démarrer : {e:#}");
+        std::process::exit(1);
+    }
+}

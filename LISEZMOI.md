@@ -1,0 +1,148 @@
+# RackLive
+
+Hôte de plugins VST3 léger pour le live et le stream, sous Windows.
+Une entrée → une chaîne de plugins → une sortie, avec des snapshots rappelables
+à la souris, au clavier (1 à 9) ou en MIDI (Program Change).
+Pilotes audio : **WASAPI** (toutes les cartes son) et **ASIO** (latence minimale).
+
+## Nouveautés de la version 0.2
+
+- **Fin des arrêts en boucle en WASAPI** : les micro-coupures signalées par le
+  pilote ne coupent plus l'audio, elles sont seulement comptées (indicateur
+  « coupures » en haut). Seule une vraie panne, comme un périphérique débranché,
+  relance le flux, en 0,5 s.
+- **Fin des sauts** : le tampon d'entrée s'adapte à la taille réelle des paquets
+  du pilote, et absorbe aussi la dérive entre deux périphériques différents.
+- **ASIO** : choisis « ASIO » comme pilote dans les réglages audio.
+- **Analyse des plugins beaucoup plus rapide** : lecture directe de
+  `moduleinfo.json` quand le plugin en fournit un, quatre analyseurs en parallèle,
+  et un plugin lent ou bloqué ne retarde plus les autres. Les plugins apparaissent
+  au fur et à mesure, et le bouton « Arrêter l'analyse » réagit immédiatement.
+- **Démarrage immédiat** : la fenêtre s'ouvre tout de suite et la session se
+  recharge plugin par plugin.
+- Un plugin introuvable au démarrage (licence, disque débranché) reste dans la
+  session au lieu d'être effacé.
+
+## Installation
+
+1. Copie `RackLive.exe` où tu veux (par exemple `C:\Program Files\RackLive\`).
+2. Double-clic. Comme l'exe n'est pas signé, Windows SmartScreen peut afficher
+   « Windows a protégé votre ordinateur » : clique sur **Informations complémentaires**
+   puis **Exécuter quand même**.
+
+Rien d'autre à installer. Les réglages sont enregistrés dans
+`%APPDATA%\RackLive\` (`session.json`, plus une copie de secours `session.json.bak`).
+
+## Premier lancement
+
+1. La fenêtre **Réglages audio** s'ouvre :
+   - **Pilote** : WASAPI (fonctionne avec toutes les cartes son), ou ASIO si ta
+     carte en fournit un. En ASIO, choisis ton pilote, puis coche « Utiliser les
+     entrées » : un seul pilote ASIO peut être actif à la fois, donc l'entrée et
+     la sortie viennent du même.
+   - **Entrée** : ton interface audio. Pour un micro, choisis son canal puis clique
+     sur **Mono** (même canal à gauche et à droite).
+   - **Sortie** : ce qui part vers OBS (la sortie de ton interface, ou un câble
+     audio virtuel comme VB-Cable).
+   - **Fréquence** : la même que dans les paramètres son de Windows (souvent 48000 Hz).
+   - **Tampon** : 256, c'est un bon début. Monte à 512 si tu entends des craquements.
+2. **Appliquer et démarrer**.
+3. RackLive analyse tes plugins VST3 en arrière-plan, et ils apparaissent au fur
+   et à mesure. Le shell Waves reste le plus long à charger la première fois. Un
+   plugin qui dépasse 60 s est mis de côté, puis réessayé seul à la fin avec un
+   délai plus long. Ensuite, seuls les plugins nouveaux ou modifiés sont réanalysés.
+
+## Utilisation
+
+- **Ajouter un plugin** : double-clic dans la liste de gauche (groupée par éditeur,
+  avec une recherche).
+- **Interface** : ouvre la fenêtre du plugin.
+- **Actif / Bypass** : contourne le plugin sans le retirer.
+- **Flèches** : changent l'ordre de la chaîne. **Croix** : retire le plugin
+  (avec confirmation).
+- **Couper** (en haut à droite) : coupe instantanément toute la sortie.
+- Les vu-mètres affichent l'entrée et la sortie en dBFS. Le trait marque -18 dBFS.
+
+### Snapshots
+
+- **+ Capturer l'état actuel** : enregistre les réglages de tous les plugins
+  ainsi que leur bypass.
+- **Rappeler** : clic sur le nom, ou touches **1 à 9** du clavier.
+- **Mettre à jour** : remplace le snapshot par les réglages actuels.
+- Double-clic sur un nom pour le renommer.
+- **MIDI** : choisis ton contrôleur. Un Program Change 0 rappelle le snapshot 1,
+  un Program Change 1 rappelle le snapshot 2, et ainsi de suite.
+
+Les snapshots suivent les plugins, pas leur position : tu peux réordonner la chaîne
+sans casser tes snapshots.
+
+### Envoyer le son vers OBS
+
+- Le plus simple : dans OBS, ajoute la **sortie** choisie dans RackLive comme
+  source audio (capture de sortie audio).
+- Ou bien, installe VB-Cable, choisis « CABLE Input » comme sortie dans RackLive,
+  et « CABLE Output » comme micro dans OBS.
+
+## Avant un live : tester un plugin
+
+Depuis l'invite de commandes :
+
+```
+RackLive.exe --selftest "C:\Program Files\Common Files\VST3\WaveShell1-VST3 15.0_x64.vst3"
+```
+
+Chaque plugin du fichier est chargé, traite une seconde de son, et sa sauvegarde
+d'état est vérifiée. Les plugins en échec sont signalés.
+
+## Sécurités intégrées
+
+- Le traitement audio ne fait aucune allocation de mémoire et ne prend aucun verrou.
+- Un plugin qui produit des valeurs invalides (NaN) est contourné automatiquement.
+  Même chose s'il renvoie des erreurs en continu : il est marqué **EN ERREUR** et
+  un clic le réactive.
+- La sortie est limitée à +12 dBFS au maximum pour protéger le matériel.
+- Si l'interface audio est débranchée, RackLive réessaie de redémarrer toutes les
+  3 secondes.
+- La session est enregistrée automatiquement (toutes les 5 secondes en cas de
+  changement, et à la fermeture).
+- L'analyse des plugins se fait dans un processus séparé : un plugin qui plante
+  pendant l'analyse est simplement ignoré.
+
+## Limites à connaître
+
+- **VST3 uniquement** : pas de VST2 ni de CLAP. Waves est en VST3, pas de souci.
+- **Un plugin qui plante pendant l'utilisation fait planter RackLive.** Les plugins
+  tournent dans le même processus que l'application, comme dans la plupart des
+  hôtes. Teste-les avec `--selftest` et en conditions réelles avant un live.
+- **WASAPI partagé** ajoute environ 10 à 20 ms de latence. Pour le stream, c'est
+  sans importance. Pour un retour casque, utilise ASIO : en ASIO, RackLive
+  n'ajoute aucune latence en plus de celle du pilote.
+- Une seule chaîne stéréo. Pas encore de MIDI vers les plugins (seuls les Program
+  Change servent aux snapshots).
+
+## Compiler soi-même (optionnel)
+
+1. Installe Rust depuis https://rustup.rs, puis les « Build Tools for Visual Studio »
+   (option C++).
+2. Dans le dossier `racklive` :
+   - version normale : `cargo build --release`
+   - version ASIO (celle fournie) : installe d'abord LLVM (`winget install LLVM.LLVM`),
+     puis `cargo build --release --features asio` (le SDK ASIO de Steinberg est
+     téléchargé automatiquement).
+3. L'exe se trouve dans `target\release\racklive.exe`.
+
+## Tests
+
+`cargo test --release`, avec `RACKLIVE_TEST_PLUGIN` pointant vers un plugin VST3,
+lance notamment :
+- le routage et les formats d'échantillons ;
+- les snapshots, la sauvegarde et le rechargement de session ;
+- la simulation des rythmes WASAPI et ASIO, avec dérive d'horloge ;
+- un test d'endurance : opérations aléatoires pendant que le thread audio tourne
+  (`RACKLIVE_STRESS_OPS`, `RACKLIVE_STRESS_SEED`).
+
+## Licence
+
+Le code source de RackLive est sous licence MIT. L'exécutable fourni intègre le
+SDK ASIO de Steinberg sous sa licence open source GPLv3 : cet exécutable est donc
+distribué sous GPLv3. VST et ASIO sont des marques de Steinberg Media Technologies GmbH.
