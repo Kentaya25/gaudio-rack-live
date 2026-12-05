@@ -1022,10 +1022,29 @@ impl App {
         let mut open = true;
         egui::Window::new("Diagnostic").open(&mut open).default_width(640.0).show(ctx, |ui| {
             ui.label("Ce texte décrit le trajet du signal. Copie-le et colle-le dans la conversation d'assistance.");
-            if ui.button(RichText::new("Copier le diagnostic").strong()).clicked() {
-                ui.ctx().copy_text(report.clone());
-                self.rack.info("Diagnostic copié dans le presse-papiers");
-            }
+            ui.horizontal(|ui| {
+                if ui.button(RichText::new("Copier le diagnostic").strong()).clicked() {
+                    ui.ctx().copy_text(report.clone());
+                    self.rack.info("Diagnostic copié : colle-le avec Ctrl+V");
+                }
+                if ui
+                    .button("Enregistrer sur le Bureau")
+                    .on_hover_text("Crée RackLive-diagnostic.txt, à glisser dans la conversation")
+                    .clicked()
+                {
+                    let dir = dirs::desktop_dir().unwrap_or_else(session::config_dir);
+                    let path = dir.join("RackLive-diagnostic.txt");
+                    match std::fs::write(&path, &report) {
+                        Ok(()) => {
+                            self.rack.info(format!("Diagnostic enregistré : {}", path.display()));
+                            // Ouvre l'explorateur sur le fichier, prêt à être glissé.
+                            #[cfg(windows)]
+                            let _ = std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn();
+                        }
+                        Err(e) => self.rack.info(format!("Enregistrement impossible : {e}")),
+                    }
+                }
+            });
             egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
                 ui.add(egui::Label::new(RichText::new(&report).monospace().size(12.0)).wrap());
             });
