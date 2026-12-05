@@ -1,6 +1,6 @@
 [package]
 name = "racklive"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2021"
 description = "Hôte de plugins VST3 léger et stable pour le live (stream, scène)"
 license = "MIT"

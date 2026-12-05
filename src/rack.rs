@@ -398,9 +398,9 @@ impl Rack {
     pub fn snapshot_new(&mut self) {
         let n = self.session.snapshots.len() + 1;
         let entries = self.capture();
-        self.session.snapshots.push(Snapshot { name: format!("Snapshot {n}"), entries });
+        self.session.snapshots.push(Snapshot { name: format!("Scène {n}"), entries });
         self.session.active_snapshot = Some(self.session.snapshots.len() - 1);
-        self.info(format!("Snapshot {n} créé"));
+        self.info(format!("Scène {n} capturée"));
         self.save();
     }
 
@@ -410,7 +410,7 @@ impl Rack {
             s.entries = entries;
             let name = s.name.clone();
             self.session.active_snapshot = Some(idx);
-            self.info(format!("« {name} » mis à jour"));
+            self.info(format!("Scène « {name} » remplacée par les réglages actuels"));
             self.save();
         }
     }
@@ -449,7 +449,7 @@ impl Rack {
         }
         self.session.active_snapshot = Some(idx);
         self.mark_dirty();
-        self.info(format!("Rappel : {} ({} ms)", snap.name, t0.elapsed().as_millis()));
+        self.info(format!("Scène « {} » rappelée ({} ms)", snap.name, t0.elapsed().as_millis()));
     }
 
     // -----------------------------------------------------------------------

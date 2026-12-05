@@ -81,6 +81,8 @@ pub struct Meters {
 
 pub struct Controls {
     pub mute: AtomicBool,
+    /// Remplace l'entrée par un signal de test (440 Hz, environ -12 dBFS).
+    pub test_tone: AtomicBool,
     pub in_gain: AtomicU32,
     pub out_gain: AtomicU32,
 }
@@ -89,6 +91,7 @@ impl Default for Controls {
     fn default() -> Self {
         Controls {
             mute: AtomicBool::new(false),
+            test_tone: AtomicBool::new(false),
             in_gain: AtomicU32::new(1.0f32.to_bits()),
             out_gain: AtomicU32::new(1.0f32.to_bits()),
         }
@@ -254,6 +257,7 @@ impl Engine {
             in_chunk,
             same_clock: true,
             priming: true,
+            tone_phase: 0.0,
         };
         let stop = Arc::new(AtomicBool::new(false));
         let stop2 = stop.clone();
@@ -431,6 +435,7 @@ impl Engine {
             // ASIO : entrée et sortie partagent la même horloge et le même cycle.
             same_clock: s.host.eq_ignore_ascii_case("asio"),
             priming: true,
+            tone_phase: 0.0,
         };
         let out_cfg = cpal::StreamConfig { channels: n.out_channels, sample_rate: n.sample_rate, buffer_size: n.buffer };
         let fmt = n.out_format;
@@ -594,6 +599,8 @@ struct Processor {
     same_clock: bool,
     /// Vrai tant que le tampon d'entrée n'a pas assez d'avance.
     priming: bool,
+    /// Phase du signal de test.
+    tone_phase: f32,
 }
 
 #[inline]
@@ -726,6 +733,15 @@ impl Processor {
                     r.fill(0.0);
                 }
             }
+            if self.controls.test_tone.load(Ordering::Relaxed) {
+                let step = 440.0 / self.sample_rate;
+                for i in 0..n {
+                    let v = 0.25 * (self.tone_phase * std::f32::consts::TAU).sin() * in_gain;
+                    self.tone_phase = (self.tone_phase + step).fract();
+                    l[i] = v;
+                    r[i] = v;
+                }
+            }
             store_max(&self.meters.in_l, peak(l));
             store_max(&self.meters.in_r, peak(r));
 
@@ -813,6 +829,7 @@ mod tests {
             in_chunk: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             same_clock: false,
             priming: true,
+            tone_phase: 0.0,
         };
         (p, cmd_tx, garbage_rx)
     }

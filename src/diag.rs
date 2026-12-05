@@ -33,6 +33,16 @@ pub enum Problem {
 }
 
 impl Problem {
+    /// Résumé d'une ligne pour la bannière.
+    pub fn title(&self) -> String {
+        match self {
+            Problem::NoInputSelected => "Aucune entrée n'est ouverte".into(),
+            Problem::NoInputData => "Le pilote n'envoie aucun son d'entrée".into(),
+            Problem::DigitalSilence => "Silence total sur l'entrée".into(),
+            Problem::WrongChannel(c) => format!("Le signal arrive sur le canal {}", c + 1),
+        }
+    }
+
     pub fn message(&self, rack: &Rack) -> String {
         let a = &rack.session.audio;
         match self {
@@ -90,6 +100,10 @@ impl Diag {
     }
 
     pub fn problem(&self, rack: &Rack) -> Option<Problem> {
+        // Signal de test actif : l'entrée est volontairement ignorée.
+        if rack.engine.controls.test_tone.load(Ordering::Relaxed) {
+            return None;
+        }
         let since = self.running_since?;
         if since.elapsed() < Duration::from_secs(2) {
             return None;

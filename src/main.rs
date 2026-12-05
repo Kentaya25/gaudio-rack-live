@@ -9,6 +9,7 @@ mod midi;
 mod rack;
 mod selftest;
 mod session;
+mod ui;
 mod vst;
 
 use std::path::PathBuf;
