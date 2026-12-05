@@ -28,6 +28,17 @@ pub struct SlotFlags {
     pub nan_events: AtomicU32,
     /// Nombre d'appels process() en échec.
     pub proc_errors: AtomicU32,
+    /// Diagnostic : nombre d'appels process() réussis, crêtes avant/après le plugin.
+    pub process_calls: std::sync::atomic::AtomicU64,
+    pub peak_in: AtomicU32,
+    pub peak_out: AtomicU32,
+}
+
+fn store_peak(a: &AtomicU32, x: &[f32]) {
+    let p = x.iter().fold(0f32, |m, v| m.max(v.abs()));
+    if p > f32::from_bits(a.load(Ordering::Relaxed)) {
+        a.store(p.to_bits(), Ordering::Relaxed);
+    }
 }
 
 pub struct PluginInstance {
@@ -491,6 +502,8 @@ impl AudioSlot {
             return;
         }
 
+        store_peak(&f.peak_in, &l[..n]);
+        store_peak(&f.peak_in, &r[..n]);
         unsafe {
             if !f.processing_started.load(Ordering::Relaxed) {
                 self.processor.setProcessing(1);
@@ -582,6 +595,10 @@ impl AudioSlot {
                     r[..n].copy_from_slice(&bus.bufs[1][..n]);
                 }
             }
+
+            f.process_calls.fetch_add(1, Ordering::Relaxed);
+            store_peak(&f.peak_out, &l[..n]);
+            store_peak(&f.peak_out, &r[..n]);
 
             if !self.out_changes.is_empty() {
                 let tx = &mut self.param_out;

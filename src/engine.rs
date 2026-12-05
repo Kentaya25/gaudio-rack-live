@@ -17,6 +17,8 @@ use serde::{Deserialize, Serialize};
 use crate::vst::plugin::AudioSlot;
 
 pub const MAX_CHAIN: usize = 64;
+/// Nombre de canaux d'entrée surveillés individuellement (diagnostic).
+pub const MAX_IN_CH: usize = 32;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct AudioSettings {
@@ -70,6 +72,11 @@ pub struct Meters {
     /// Micro-coupures signalées par le pilote (non fatales).
     pub xruns: AtomicU32,
     pub callbacks: AtomicU64,
+    /// Diagnostic de l'entrée : crête de chaque canal de la carte son,
+    /// nombre de callbacks d'entrée reçus, nombre de canaux ouverts.
+    pub in_ch: [AtomicU32; MAX_IN_CH],
+    pub in_callbacks: AtomicU64,
+    pub in_channels: AtomicU32,
 }
 
 pub struct Controls {
@@ -366,6 +373,11 @@ impl Engine {
     pub fn start(&mut self, n: Negotiated, s: &AudioSettings, slots: Vec<Box<AudioSlot>>) -> Result<()> {
         self.stop();
         *self.error.lock() = None;
+        self.meters.in_callbacks.store(0, Ordering::Relaxed);
+        self.meters.in_channels.store(0, Ordering::Relaxed);
+        for a in &self.meters.in_ch {
+            a.store(0, Ordering::Relaxed);
+        }
         let out = n.out_dev.clone().ok_or_else(|| anyhow!("aucune sortie"))?;
 
         let (cmd_tx, cmd_rx) = rtrb::RingBuffer::new(256);
@@ -393,7 +405,8 @@ impl Engine {
         if let Some(dev) = n.in_dev.clone() {
             let cfg = cpal::StreamConfig { channels: n.in_channels, sample_rate: n.sample_rate, buffer_size: n.buffer };
             let (cl, cr, nch) = (s.in_l, s.in_r, n.in_channels as usize);
-            let stream = build_input(&dev, cfg, n.in_format, nch, cl, cr, in_tx, in_chunk.clone(), mk_err.clone())
+            self.meters.in_channels.store(nch as u32, Ordering::Relaxed);
+            let stream = build_input(&dev, cfg, n.in_format, nch, cl, cr, in_tx, in_chunk.clone(), self.meters.clone(), mk_err.clone())
                 .context("ouverture de l'entrée audio")?;
             streams.push(stream);
         }
@@ -481,16 +494,24 @@ fn build_input(
     cr: usize,
     mut tx: rtrb::Producer<f32>,
     in_chunk: Arc<std::sync::atomic::AtomicUsize>,
+    meters: Arc<Meters>,
     err: impl FnMut(cpal::Error) + Send + 'static,
 ) -> Result<cpal::Stream> {
+    let mut seen = 0u32;
     let cb = move |data: &cpal::Data, _: &cpal::InputCallbackInfo| {
         if nch > 0 {
-            in_chunk.fetch_max(data.len() / nch, Ordering::Relaxed);
+            // Les premiers paquets d'un flux sont souvent anormalement gros :
+            // on ne les compte pas, et on plafonne l'estimation.
+            if seen >= 8 {
+                in_chunk.fetch_max((data.len() / nch).min(4096), Ordering::Relaxed);
+            } else {
+                seen += 1;
+            }
         }
         macro_rules! go {
             ($t:ty) => {
                 if let Some(buf) = data.as_slice::<$t>() {
-                    push_input(buf, nch, cl, cr, &mut tx);
+                    push_input(buf, nch, cl, cr, &mut tx, &meters);
                 }
             };
         }
@@ -515,14 +536,30 @@ pub fn is_fatal(k: cpal::ErrorKind) -> bool {
     !matches!(k, cpal::ErrorKind::Xrun | cpal::ErrorKind::RealtimeDenied)
 }
 
-fn push_input<T: SizedSample>(buf: &[T], nch: usize, cl: usize, cr: usize, tx: &mut rtrb::Producer<f32>)
+fn push_input<T: SizedSample>(buf: &[T], nch: usize, cl: usize, cr: usize, tx: &mut rtrb::Producer<f32>, meters: &Meters)
 where
     f32: FromSample<T>,
 {
     if nch == 0 {
         return;
     }
+    meters.in_callbacks.fetch_add(1, Ordering::Relaxed);
     let frames = buf.len() / nch;
+    // Crête de chaque canal (pour trouver où arrive vraiment le micro).
+    let mut peaks = [0f32; MAX_IN_CH];
+    let watched = nch.min(MAX_IN_CH);
+    for f in 0..frames {
+        let base = f * nch;
+        for (c, pk) in peaks.iter_mut().enumerate().take(watched) {
+            let v = f32::from_sample(buf[base + c]).abs();
+            if v > *pk {
+                *pk = v;
+            }
+        }
+    }
+    for (c, pk) in peaks.iter().enumerate().take(watched) {
+        store_max(&meters.in_ch[c], *pk);
+    }
     // Si le tampon déborde (la sortie ne consomme plus), on jette l'excédent.
     let room = tx.slots() / 2;
     for f in 0..frames.min(room) {

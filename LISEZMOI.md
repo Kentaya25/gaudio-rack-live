@@ -5,6 +5,33 @@ Une entrée → une chaîne de plugins → une sortie, avec des snapshots rappel
 à la souris, au clavier (1 à 9) ou en MIDI (Program Change).
 Pilotes audio : **WASAPI** (toutes les cartes son) et **ASIO** (latence minimale).
 
+## Pas de son, ou les plugins n'ont pas d'effet ?
+
+1. Clique sur **Démarrer**, puis parle ou joue dans ton micro.
+2. Lis la bannière orange sous le vu-mètre ENTRÉE, si elle apparaît. Elle dit
+   précisément ce qui manque : aucune entrée ouverte, rien ne vient du pilote,
+   silence absolu, ou signal présent sur un autre canal (avec un bouton
+   « Utiliser le canal N » pour corriger en un clic).
+3. **Réglages audio** affiche le signal reçu sur **chaque canal** de la carte son :
+   repère celui qui bouge quand tu parles.
+4. Sous chaque plugin, la ligne « niveau A > B dBFS » montre le niveau à son
+   entrée et à sa sortie. Si les deux bougent, le plugin traite bien le son.
+   Si tu n'entends pourtant pas l'effet, tu écoutes sans doute le signal direct :
+   coupe le monitoring direct de ta carte son, et écoute la sortie choisie dans
+   RackLive.
+5. Toujours bloqué : bouton **Diagnostic**, puis **Copier le diagnostic**, et
+   colle le texte dans la conversation d'assistance.
+
+En ligne de commande, `RackLive.exe --list-devices` liste les pilotes et les
+périphériques, avec leurs noms exacts et leurs nombres de canaux.
+
+## Nouveautés de la version 0.3
+
+- Diagnostic du trajet du signal : bannière d'explication, vu-mètre par canal
+  d'entrée, niveau avant et après chaque plugin, rapport à copier.
+- Latence plus stable en WASAPI : un gros paquet de démarrage ne gonfle plus
+  le tampon d'entrée.
+
 ## Nouveautés de la version 0.2
 
 - **Fin des arrêts en boucle en WASAPI** : les micro-coupures signalées par le

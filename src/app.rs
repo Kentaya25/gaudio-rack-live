@@ -54,6 +54,7 @@ enum Action {
     ApplySettings(AudioSettings),
     Rescan(bool),
     Save,
+    UseInputChannel(usize),
 }
 
 struct App {
@@ -82,6 +83,8 @@ struct App {
     new_path: String,
     ctx: egui::Context,
     pending_autostart: bool,
+    diag: crate::diag::Diag,
+    show_diag: bool,
 }
 
 fn window_handle(cc: &eframe::CreationContext<'_>) -> Option<isize> {
@@ -131,6 +134,8 @@ impl App {
             new_path: String::new(),
             ctx: cc.egui_ctx.clone(),
             pending_autostart: false,
+            diag: Default::default(),
+            show_diag: false,
         };
         app.start_scan(false);
         if let Some(port) = app.rack.session.midi_input.clone() {
@@ -209,6 +214,17 @@ impl App {
                 Action::Save => {
                     self.rack.save();
                     self.rack.info("Session enregistrée");
+                }
+                Action::UseInputChannel(c) => {
+                    let mut a = self.rack.session.audio.clone();
+                    a.in_l = c;
+                    a.in_r = c;
+                    self.draft = a.clone();
+                    match self.rack.set_audio_settings(a) {
+                        Ok(()) => self.rack.info(format!("Entrée : canal {} (mono)", c + 1)),
+                        Err(e) => self.rack.info(format!("Changement de canal impossible : {e:#}")),
+                    }
+                    self.diag = Default::default();
                 }
             }
         }
@@ -390,6 +406,7 @@ impl eframe::App for App {
         for (d, n) in self.meters.iter_mut().zip(now) {
             *d = n.max(*d * 0.85);
         }
+        self.diag.update(&self.rack);
 
         let mut actions: Vec<Action> = Vec::new();
 
@@ -422,6 +439,9 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ui, |ui| self.chain_view(ui, &mut actions));
         if self.show_settings {
             self.settings_window(&ctx, &mut actions);
+        }
+        if self.show_diag {
+            self.diag_window(&ctx);
         }
         self.apply(actions);
     }
@@ -475,6 +495,9 @@ impl App {
                 if ui.button("Réglages audio").clicked() {
                     self.draft = self.rack.session.audio.clone();
                     self.show_settings = true;
+                }
+                if ui.button("Diagnostic").on_hover_text("Montre où passe le signal ; texte à copier pour l'assistance").clicked() {
+                    self.show_diag = true;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let muted = self.rack.engine.controls.mute.load(Ordering::Relaxed);
@@ -702,6 +725,23 @@ impl App {
         });
         meter(ui, "L", self.meters[0], w);
         meter(ui, "R", self.meters[1], w);
+        if let Some(problem) = self.diag.problem(&self.rack) {
+            egui::Frame::group(ui.style()).stroke(Stroke::new(1.0, ACCENT)).fill(ACCENT.linear_multiply(0.12)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new(problem.message(&self.rack)).color(Color32::from_gray(235)));
+                ui.horizontal(|ui| {
+                    if let crate::diag::Problem::WrongChannel(c) = problem {
+                        if ui.button(RichText::new(format!("Utiliser le canal {}", c + 1)).strong()).clicked() {
+                            actions.push(Action::UseInputChannel(c));
+                        }
+                    }
+                    if ui.button("Réglages audio").clicked() {
+                        self.draft = self.rack.session.audio.clone();
+                        self.show_settings = true;
+                    }
+                });
+            });
+        }
         ui.add_space(6.0);
         ui.separator();
 
@@ -738,6 +778,15 @@ impl App {
                                 }
                             }
                             ui.label(RichText::new(info).small().color(MUTED));
+                            if self.rack.engine.is_running() && !bypass {
+                                let (pi, po) = self.diag.plug.get(&p.uid).copied().unwrap_or((0.0, 0.0));
+                                if p.flags.process_calls.load(Ordering::Relaxed) == 0 {
+                                    ui.label(RichText::new("ne traite pas encore le son").small().color(DANGER));
+                                } else {
+                                    let f = |v: f32| if v <= 1e-6 { "-inf".to_string() } else { format!("{:.1}", 20.0 * v.log10()) };
+                                    ui.label(RichText::new(format!("niveau {} > {} dBFS", f(pi), f(po))).monospace().size(11.0).color(MUTED));
+                                }
+                            }
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if self.confirm_remove == Some(i) {
@@ -921,6 +970,12 @@ impl App {
             } else if cfg!(windows) && !self.hosts.iter().any(|h| h.eq_ignore_ascii_case("asio")) {
                 ui.label(RichText::new("Pilote ASIO non inclus dans cet exécutable.").small().color(MUTED));
             }
+            let nch = self.rack.engine.meters.in_channels.load(Ordering::Relaxed) as usize;
+            if self.rack.engine.is_running() && nch > 0 {
+                ui.separator();
+                let a = &self.rack.session.audio;
+                channel_meters(ui, &self.diag, nch, (a.in_l, a.in_r));
+            }
             ui.separator();
             ui.label(RichText::new("Dossiers VST3 supplémentaires").strong());
             let mut remove = None;
@@ -959,6 +1014,46 @@ impl App {
             self.show_settings = false;
         }
     }
+}
+
+impl App {
+    fn diag_window(&mut self, ctx: &egui::Context) {
+        let report = self.diag.report(&self.rack);
+        let mut open = true;
+        egui::Window::new("Diagnostic").open(&mut open).default_width(640.0).show(ctx, |ui| {
+            ui.label("Ce texte décrit le trajet du signal. Copie-le et colle-le dans la conversation d'assistance.");
+            if ui.button(RichText::new("Copier le diagnostic").strong()).clicked() {
+                ui.ctx().copy_text(report.clone());
+                self.rack.info("Diagnostic copié dans le presse-papiers");
+            }
+            egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+                ui.add(egui::Label::new(RichText::new(&report).monospace().size(12.0)).wrap());
+            });
+        });
+        if !open {
+            self.show_diag = false;
+        }
+    }
+}
+
+/// Vu-mètres de tous les canaux d'entrée de la carte (pour trouver le micro).
+fn channel_meters(ui: &mut egui::Ui, diag: &crate::diag::Diag, nch: usize, chosen: (usize, usize)) {
+    ui.label(RichText::new("Signal reçu par canal (parle ou joue pour repérer le tien)").strong());
+    egui::Grid::new("ch_meters").num_columns(2).spacing([8.0, 2.0]).show(ui, |ui| {
+        for c in 0..nch.min(crate::engine::MAX_IN_CH) {
+            let sel = c == chosen.0 || c == chosen.1;
+            ui.label(RichText::new(format!("{:>2}", c + 1)).monospace().color(if sel { ACCENT } else { MUTED }));
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(220.0, 8.0), egui::Sense::hover());
+            let p = ui.painter();
+            p.rect_filled(rect, 2.0, Color32::from_gray(35));
+            let v = diag.ch_hold[c];
+            let frac = if v <= 1e-6 { 0.0 } else { ((20.0 * v.log10() + 60.0) / 60.0).clamp(0.0, 1.0) };
+            let mut r = rect;
+            r.set_width(rect.width() * frac);
+            p.rect_filled(r, 2.0, if sel { ACCENT } else { OK_GREEN });
+            ui.end_row();
+        }
+    });
 }
 
 fn chan_combo(ui: &mut egui::Ui, id: &str, label: &str, value: &mut usize, count: usize) {

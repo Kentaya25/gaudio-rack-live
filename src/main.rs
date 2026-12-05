@@ -2,6 +2,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod diag;
 mod editor;
 mod engine;
 mod midi;
@@ -49,6 +50,23 @@ fn main() {
         );
         for (p, e) in c.failures() {
             println!("  échec {} : {e}", p.display());
+        }
+        return;
+    }
+    if args.len() >= 2 && args[1] == "--list-devices" {
+        #[cfg(windows)]
+        unsafe {
+            windows_sys::Win32::System::Console::AttachConsole(windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS);
+        }
+        for h in engine::host_names() {
+            let (ins, outs) = engine::list_devices(&h);
+            println!("[{h}]");
+            for d in ins {
+                println!("  entrée : {} ({} canaux)", d.name, d.channels);
+            }
+            for d in outs {
+                println!("  sortie : {} ({} canaux)", d.name, d.channels);
+            }
         }
         return;
     }
