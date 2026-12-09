@@ -482,15 +482,9 @@ impl App {
         let bay = ui.max_rect();
         let p = ui.painter().clone();
         p.rect_filled(bay, 0.0, CHASSIS_DEEP);
-        // Rails perforés de chaque côté.
-        for x in [bay.left() + 4.0, bay.right() - 4.0 - 10.0] {
-            let rail = Rect::from_min_size(pos2(x, bay.top()), vec2(10.0, bay.height()));
-            p.rect_filled(rail, 0.0, PANEL_EDGE);
-            let mut y = bay.top() + 8.0;
-            while y < bay.bottom() - 4.0 {
-                p.rect_filled(Rect::from_center_size(pos2(rail.center().x, y), vec2(4.0, 6.0)), 1.0, CHASSIS_DEEP);
-                y += 16.0;
-            }
+        // Bords de la baie : un simple filet de chaque côté (charte : des traits, pas de matériel simulé).
+        for x in [bay.left() + 9.0, bay.right() - 9.0] {
+            p.line_segment([pos2(x, bay.top()), pos2(x, bay.bottom())], Stroke::new(1.0, PANEL_EDGE));
         }
 
         // Bannière de diagnostic de l'entrée, en haut de la baie.
