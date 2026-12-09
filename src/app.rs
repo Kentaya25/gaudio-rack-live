@@ -17,6 +17,8 @@ use crate::vst::scan::{self, PluginCache, ScanEvent};
 
 #[path = "ui/screens.rs"]
 mod screens;
+#[path = "ui/stage.rs"]
+mod stage;
 
 use crate::ui::theme;
 use crate::ui::widgets::{self, Icon, MeterState};
@@ -90,6 +92,8 @@ struct App {
     diag: crate::diag::Diag,
     show_diag: bool,
     banner_details: bool,
+    /// Mode scène : plein écran, commandes de jeu seulement.
+    stage: bool,
 }
 
 fn window_handle(cc: &eframe::CreationContext<'_>) -> Option<isize> {
@@ -142,6 +146,7 @@ impl App {
             diag: Default::default(),
             show_diag: false,
             banner_details: false,
+            stage: false,
         };
         app.start_scan(false);
         if let Some(port) = app.rack.session.midi_input.clone() {
@@ -329,6 +334,17 @@ impl eframe::App for App {
             });
         }
 
+        // F11 : bascule mode scène / réglages ; Échap quitte le mode scène.
+        let (f11, esc) = ctx.input(|i| (i.key_pressed(egui::Key::F11), i.key_pressed(egui::Key::Escape)));
+        if f11 || (esc && self.stage) {
+            self.set_stage(&ctx, !self.stage);
+        }
+
+        if self.stage {
+            self.stage_ui(ui, &mut actions);
+            self.apply(actions);
+            return;
+        }
         self.top_bar(ui, &mut actions);
         self.status_bar(ui);
         self.scene_bar(ui, &mut actions);
