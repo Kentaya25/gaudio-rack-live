@@ -13,7 +13,6 @@ pub const PANEL_TOP: Color32 = Color32::from_rgb(0x25, 0x25, 0x23);
 pub const PANEL_BOTTOM: Color32 = Color32::from_rgb(0x1B, 0x1B, 0x1A);
 pub const PANEL_EDGE: Color32 = Color32::from_rgb(0x33, 0x32, 0x2F);
 pub const HIGHLIGHT: Color32 = Color32::from_rgb(0x34, 0x33, 0x30);
-pub const EAR: Color32 = Color32::from_rgb(0x1B, 0x1B, 0x1A);
 pub const GROOVE: Color32 = Color32::from_rgb(0x0B, 0x0B, 0x0B);
 
 // Sérigraphie
@@ -38,25 +37,25 @@ pub fn strong() -> FontFamily {
 pub fn install(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     fonts.font_data.insert(
-        "barlow".into(),
-        Arc::new(FontData::from_static(include_bytes!("../../assets/fonts/BarlowCondensed-Medium.ttf"))),
+        "inter".into(),
+        Arc::new(FontData::from_static(include_bytes!("../../assets/fonts/InterTight-Medium.ttf"))),
     );
     fonts.font_data.insert(
-        "barlow_sb".into(),
-        Arc::new(FontData::from_static(include_bytes!("../../assets/fonts/BarlowCondensed-SemiBold.ttf"))),
+        "inter_sb".into(),
+        Arc::new(FontData::from_static(include_bytes!("../../assets/fonts/InterTight-SemiBold.ttf"))),
     );
     fonts.font_data.insert(
         "jbm".into(),
         Arc::new(FontData::from_static(include_bytes!("../../assets/fonts/JetBrainsMono-Medium.ttf"))),
     );
     if let Some(p) = fonts.families.get_mut(&FontFamily::Proportional) {
-        p.insert(0, "barlow".into());
+        p.insert(0, "inter".into());
     }
     if let Some(m) = fonts.families.get_mut(&FontFamily::Monospace) {
         m.insert(0, "jbm".into());
     }
     let fallback = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
-    let mut strong_list = vec!["barlow_sb".to_string()];
+    let mut strong_list = vec!["inter_sb".to_string()];
     strong_list.extend(fallback);
     fonts.families.insert(strong(), strong_list);
     ctx.set_fonts(fonts);
@@ -64,10 +63,10 @@ pub fn install(ctx: &egui::Context) {
     ctx.set_visuals(egui::Visuals::dark());
     ctx.all_styles_mut(|s| {
         s.text_styles = [
-            (TextStyle::Heading, FontId::new(22.0, strong())),
-            (TextStyle::Body, FontId::new(16.0, FontFamily::Proportional)),
-            (TextStyle::Button, FontId::new(16.0, FontFamily::Proportional)),
-            (TextStyle::Small, FontId::new(13.0, FontFamily::Proportional)),
+            (TextStyle::Heading, FontId::new(20.0, strong())),
+            (TextStyle::Body, FontId::new(14.5, FontFamily::Proportional)),
+            (TextStyle::Button, FontId::new(14.5, FontFamily::Proportional)),
+            (TextStyle::Small, FontId::new(12.0, FontFamily::Proportional)),
             (TextStyle::Monospace, FontId::new(12.0, FontFamily::Monospace)),
         ]
         .into();

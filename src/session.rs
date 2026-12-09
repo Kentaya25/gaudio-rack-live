@@ -83,9 +83,49 @@ impl Default for Session {
 }
 
 pub fn config_dir() -> PathBuf {
-    let d = dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("RackLive");
+    let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
+    let d = base.join("Gaudio Rack Live");
+    adopt_previous(&base.join("RackLive"), &d);
     let _ = std::fs::create_dir_all(&d);
     d
+}
+
+/// Premier lancement sous le nom Gaudio Rack Live : reprend la session et la liste de plugins de RackLive.
+/// Copie (et non déplacement) : l'ancienne version reste utilisable avec ses propres réglages.
+fn adopt_previous(old: &Path, new: &Path) {
+    if new.exists() || !old.is_dir() {
+        return;
+    }
+    if std::fs::create_dir_all(new).is_err() {
+        return;
+    }
+    if let Ok(entries) = std::fs::read_dir(old) {
+        for e in entries.flatten() {
+            if e.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                let _ = std::fs::copy(e.path(), new.join(e.file_name()));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::adopt_previous;
+
+    #[test]
+    fn previous_settings_are_copied_once() {
+        let root = std::env::temp_dir().join(format!("grl-test-{}", std::process::id()));
+        let (old, new) = (root.join("RackLive"), root.join("Gaudio Rack Live"));
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("session.json"), b"{\"a\":1}").unwrap();
+        adopt_previous(&old, &new);
+        assert_eq!(std::fs::read(new.join("session.json")).unwrap(), b"{\"a\":1}");
+        assert!(old.join("session.json").exists(), "l'ancien dossier reste intact");
+        std::fs::write(old.join("session.json"), b"{\"a\":2}").unwrap();
+        adopt_previous(&old, &new);
+        assert_eq!(std::fs::read(new.join("session.json")).unwrap(), b"{\"a\":1}", "pas de seconde copie");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 pub fn session_path() -> PathBuf {

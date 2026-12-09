@@ -3,35 +3,13 @@
 
 use std::time::Instant;
 
-use eframe::egui::{self, epaint::Mesh, pos2, vec2, Color32, FontId, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, Ui};
+use eframe::egui::{self, pos2, vec2, Color32, FontId, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, Ui};
 
 use super::theme::*;
 
 // ---------------------------------------------------------------------------
 // Dessin de base
 // ---------------------------------------------------------------------------
-
-/// Rectangle en dégradé vertical (façades, capuchons de fader).
-pub fn vgradient(p: &Painter, r: Rect, top: Color32, bottom: Color32) {
-    let mut m = Mesh::default();
-    m.colored_vertex(r.left_top(), top);
-    m.colored_vertex(r.right_top(), top);
-    m.colored_vertex(r.left_bottom(), bottom);
-    m.colored_vertex(r.right_bottom(), bottom);
-    m.add_triangle(0, 1, 2);
-    m.add_triangle(1, 2, 3);
-    p.add(Shape::mesh(m));
-}
-
-/// Vis de rack (tête cruciforme vue de face).
-pub fn screw(p: &Painter, c: Pos2, r: f32) {
-    p.circle_filled(c + vec2(0.0, 0.8), r, PANEL_EDGE);
-    p.circle_filled(c, r, Color32::from_rgb(0x7C, 0x84, 0x8F));
-    p.circle_filled(c - vec2(0.0, r * 0.15), r * 0.8, Color32::from_rgb(0x95, 0x9C, 0xA6));
-    let s = Stroke::new(1.2, Color32::from_rgb(0x4A, 0x50, 0x58));
-    p.line_segment([c - vec2(r * 0.55, 0.0), c + vec2(r * 0.55, 0.0)], s);
-    p.line_segment([c - vec2(0.0, r * 0.55), c + vec2(0.0, r * 0.55)], s);
-}
 
 /// LED ronde, avec halo quand elle est allumée.
 pub fn led(p: &Painter, c: Pos2, r: f32, color: Color32, on: bool) {
@@ -46,19 +24,12 @@ pub fn led(p: &Painter, c: Pos2, r: f32, color: Color32, on: bool) {
     }
 }
 
-/// Façade de module 1U : dégradé, oreilles et vis, arêtes.
+/// Module de la chaîne : une surface plate, un filet en haut (charte Gaudio : des traits, pas des boîtes).
+/// Les marges latérales (`ear`) restent pour l'alignement, sans vis ni relief.
 pub fn rack_panel(p: &Painter, r: Rect, ear: f32) {
-    p.rect_filled(r.translate(vec2(0.0, 2.0)), 2.0, Color32::from_black_alpha(90));
-    vgradient(p, r, PANEL_TOP, PANEL_BOTTOM);
-    for x in [r.left(), r.right() - ear] {
-        let er = Rect::from_min_size(pos2(x, r.top()), vec2(ear, r.height()));
-        vgradient(p, er, EAR, PANEL_BOTTOM);
-        let cx = er.center().x;
-        screw(p, pos2(cx, r.top() + 11.0), 4.2);
-        screw(p, pos2(cx, r.bottom() - 11.0), 4.2);
-    }
-    p.line_segment([r.left_top(), r.right_top()], Stroke::new(1.0, HIGHLIGHT));
-    p.rect_stroke(r, 2.0, Stroke::new(1.0, PANEL_EDGE), egui::StrokeKind::Inside);
+    p.rect_filled(r, 0.0, PANEL_BOTTOM);
+    p.line_segment([r.left_top(), r.right_top()], Stroke::new(1.0, PANEL_EDGE.gamma_multiply(1.6)));
+    let _ = ear;
 }
 
 // ---------------------------------------------------------------------------
@@ -223,9 +194,7 @@ pub fn fader(ui: &mut Ui, id: egui::Id, value: &mut f32, min: f32, max: f32, siz
     // Capuchon
     let cy = to_y(*value);
     let cap = Rect::from_center_size(pos2(track.center().x, cy), vec2(size.x.min(34.0), 22.0));
-    p.rect_filled(cap.translate(vec2(0.0, 2.0)), 3.0, Color32::from_black_alpha(110));
-    vgradient(&p, cap.shrink2(vec2(0.0, 1.0)), Color32::from_rgb(0xC9, 0xCD, 0xD2), Color32::from_rgb(0x6E, 0x75, 0x7E));
-    p.rect_stroke(cap, 3.0, Stroke::new(1.0, PANEL_EDGE), egui::StrokeKind::Inside);
+    p.rect_filled(cap, 2.0, if resp.dragged() || resp.hovered() { INK } else { INK_DIM });
     p.line_segment(
         [pos2(cap.left() + 3.0, cy), pos2(cap.right() - 3.0, cy)],
         Stroke::new(2.0, if resp.dragged() || resp.hovered() { LAMP } else { CHASSIS_DEEP }),
@@ -238,59 +207,59 @@ pub fn led_switch(ui: &mut Ui, on: bool, color: Color32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
     let p = ui.painter();
     let c = rect.center();
-    p.circle_filled(c, 11.0, if resp.hovered() { HIGHLIGHT } else { EAR });
+    if resp.hovered() {
+        p.circle_filled(c, 11.0, HIGHLIGHT);
+    }
     p.circle_stroke(c, 11.0, Stroke::new(1.0, PANEL_EDGE));
     led(p, c, 5.0, color, on);
     resp
 }
 
-/// Bouton « matériel » : poussoir rectangulaire.
+/// Bouton : surface plate et filet ; au survol, l'encre s'inverse comme les liens du site.
 pub fn hw_button(ui: &mut Ui, text: &str, lit: Option<Color32>) -> Response {
-    let font = FontId::new(15.0, strong());
+    let font = FontId::new(13.0, strong());
     let galley = ui.painter().layout_no_wrap(text.to_string(), font, INK);
     let size = vec2(galley.size().x + 22.0, 28.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let p = ui.painter();
     let pressed = resp.is_pointer_button_down_on();
-    p.rect_filled(rect.translate(vec2(0.0, 1.5)), 3.0, Color32::from_black_alpha(100));
-    match lit {
-        Some(c) => vgradient(p, rect.shrink(1.0), c, c.gamma_multiply(0.72)),
-        None if pressed => vgradient(p, rect.shrink(1.0), PANEL_BOTTOM, PANEL_TOP),
-        None if resp.hovered() => vgradient(p, rect.shrink(1.0), HIGHLIGHT, PANEL_TOP),
-        None => vgradient(p, rect.shrink(1.0), PANEL_TOP, PANEL_BOTTOM),
+    let inverted = lit.is_none() && (resp.hovered() || pressed);
+    let fill = match lit {
+        Some(c) => c,
+        None if pressed => INK_DIM,
+        None if resp.hovered() => INK,
+        None => PANEL_BOTTOM,
+    };
+    p.rect_filled(rect, 2.0, fill);
+    if lit.is_none() && !inverted {
+        p.rect_stroke(rect, 2.0, Stroke::new(1.0, PANEL_EDGE.gamma_multiply(1.6)), egui::StrokeKind::Inside);
     }
-    p.rect_stroke(rect, 3.0, Stroke::new(1.0, PANEL_EDGE), egui::StrokeKind::Inside);
-    let text_color = if lit.is_some() { CHASSIS_DEEP } else { INK };
+    let text_color = if lit.is_some() || inverted { CHASSIS_DEEP } else { INK };
     p.text(
         rect.center() + vec2(0.0, if pressed { 1.0 } else { 0.0 }),
         egui::Align2::CENTER_CENTER,
         text,
-        FontId::new(15.0, strong()),
+        FontId::new(13.0, strong()),
         text_color,
     );
     resp
 }
 
-/// Bouton de scène rétroéclairé : numéro et nom, allumé quand la scène est active.
+/// Bouton de scène : numéro et nom, allumé (ambre) quand la scène est active.
 pub fn scene_button(ui: &mut Ui, number: usize, name: &str, lit: bool, width: f32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 54.0), Sense::click());
     let p = ui.painter();
-    p.rect_filled(rect.translate(vec2(0.0, 2.0)), 4.0, Color32::from_black_alpha(110));
-    if lit {
-        p.rect_filled(rect.expand(3.0), 6.0, LAMP.gamma_multiply(0.12));
-        vgradient(p, rect.shrink(1.0), Color32::from_rgb(0xFF, 0xD2, 0x7A), LAMP);
-    } else if resp.hovered() {
-        vgradient(p, rect.shrink(1.0), HIGHLIGHT, PANEL_BOTTOM);
-    } else {
-        vgradient(p, rect.shrink(1.0), PANEL_TOP, PANEL_BOTTOM);
+    // Scène active : à plat, couleur « en cours » de la charte ; sinon surface et filet.
+    p.rect_filled(rect, 2.0, if lit { LAMP } else if resp.hovered() { HIGHLIGHT } else { PANEL_BOTTOM });
+    if !lit {
+        p.rect_stroke(rect, 2.0, Stroke::new(1.0, PANEL_EDGE.gamma_multiply(1.6)), egui::StrokeKind::Inside);
     }
-    p.rect_stroke(rect, 4.0, Stroke::new(1.0, if lit { Color32::from_rgb(0xB8, 0x7E, 0x1E) } else { PANEL_EDGE }), egui::StrokeKind::Inside);
     let (num_c, name_c) = if lit { (Color32::from_rgb(0x6B, 0x45, 0x05), CHASSIS_DEEP) } else { (LAMP.gamma_multiply(0.85), INK) };
     p.text(rect.left_top() + vec2(10.0, 7.0), egui::Align2::LEFT_TOP, number.to_string(), FontId::monospace(12.0), num_c);
     // Nom tronqué proprement s'il est trop long.
     let max_w = rect.width() - 20.0;
     let mut shown = name.to_string();
-    let font = FontId::new(18.0, strong());
+    let font = FontId::new(16.0, strong());
     while shown.chars().count() > 1 && p.layout_no_wrap(shown.clone(), font.clone(), name_c).size().x > max_w {
         shown.pop();
         shown = shown.trim_end().to_string();
@@ -343,7 +312,7 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, enabled: bool) -> Response {
 
 /// Largeur qu'occupera un `hw_button` pour ce texte (mise en page anticipée).
 pub fn hw_button_width(ui: &Ui, text: &str) -> f32 {
-    ui.painter().layout_no_wrap(text.to_string(), FontId::new(15.0, strong()), INK).size().x + 22.0
+    ui.painter().layout_no_wrap(text.to_string(), FontId::new(13.0, strong()), INK).size().x + 22.0
 }
 
 /// Barre de progression fine (jamais déformée, même à 0 %).
