@@ -1,5 +1,5 @@
-//! Identité visuelle : un châssis d'aluminium anodisé, des sérigraphies crème,
-//! des LED dont chaque couleur a un sens (vert : signal, ambre : proche du
+//! Identité visuelle Gaudio (voir CHARTE.md du projet maître) : le noir et la crème du site gaudio.pro,
+//! des filets plutôt que des boîtes, et des LED dont chaque couleur a un sens (vert : signal, ambre : proche du
 //! maximum, rouge : saturation) et l'ambre « lampe » pour la scène active.
 
 use std::sync::Arc;
@@ -7,28 +7,28 @@ use std::sync::Arc;
 use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, FontId, TextStyle};
 
 // Châssis et façades
-pub const CHASSIS: Color32 = Color32::from_rgb(0x1E, 0x23, 0x2A);
-pub const CHASSIS_DEEP: Color32 = Color32::from_rgb(0x16, 0x1A, 0x20);
-pub const PANEL_TOP: Color32 = Color32::from_rgb(0x34, 0x3B, 0x45);
-pub const PANEL_BOTTOM: Color32 = Color32::from_rgb(0x27, 0x2D, 0x35);
-pub const PANEL_EDGE: Color32 = Color32::from_rgb(0x0F, 0x12, 0x16);
-pub const HIGHLIGHT: Color32 = Color32::from_rgb(0x4A, 0x52, 0x5E);
-pub const EAR: Color32 = Color32::from_rgb(0x3D, 0x44, 0x4F);
-pub const GROOVE: Color32 = Color32::from_rgb(0x10, 0x13, 0x17);
+pub const CHASSIS: Color32 = Color32::from_rgb(0x12, 0x12, 0x12);
+pub const CHASSIS_DEEP: Color32 = Color32::from_rgb(0x0B, 0x0B, 0x0B);
+pub const PANEL_TOP: Color32 = Color32::from_rgb(0x25, 0x25, 0x23);
+pub const PANEL_BOTTOM: Color32 = Color32::from_rgb(0x1B, 0x1B, 0x1A);
+pub const PANEL_EDGE: Color32 = Color32::from_rgb(0x33, 0x32, 0x2F);
+pub const HIGHLIGHT: Color32 = Color32::from_rgb(0x34, 0x33, 0x30);
+pub const EAR: Color32 = Color32::from_rgb(0x1B, 0x1B, 0x1A);
+pub const GROOVE: Color32 = Color32::from_rgb(0x0B, 0x0B, 0x0B);
 
 // Sérigraphie
-pub const INK: Color32 = Color32::from_rgb(0xE4, 0xDE, 0xD2);
+pub const INK: Color32 = Color32::from_rgb(0xF3, 0xF1, 0xEA);
 /// Texte secondaire : ≥ 5:1 sur toutes les surfaces (façades comprises).
-pub const INK_DIM: Color32 = Color32::from_rgb(0xB3, 0xAE, 0xA5);
+pub const INK_DIM: Color32 = Color32::from_rgb(0xB9, 0xB7, 0xB0);
 /// Texte discret : ≥ 4,5:1 sur le châssis et la baie (pas sur les façades).
-pub const INK_FAINT: Color32 = Color32::from_rgb(0x9C, 0x98, 0x8F);
+pub const INK_FAINT: Color32 = Color32::from_rgb(0xA5, 0xA3, 0x9C);
 /// Traits et repères non textuels.
-pub const TICK: Color32 = Color32::from_rgb(0x66, 0x66, 0x64);
+pub const TICK: Color32 = Color32::from_rgb(0x5E, 0x5C, 0x57);
 
 // LED
-pub const LED_GREEN: Color32 = Color32::from_rgb(0x4C, 0xD0, 0x7D);
+pub const LED_GREEN: Color32 = Color32::from_rgb(0x27, 0xD8, 0x5E);
 pub const LED_AMBER: Color32 = Color32::from_rgb(0xF2, 0xB3, 0x3D);
-pub const LED_RED: Color32 = Color32::from_rgb(0xFF, 0x51, 0x48);
+pub const LED_RED: Color32 = Color32::from_rgb(0xFF, 0x3B, 0x30);
 pub const LAMP: Color32 = LED_AMBER;
 
 pub fn strong() -> FontFamily {
@@ -105,9 +105,9 @@ pub fn install(ctx: &egui::Context) {
             &mut v.widgets.open,
             &mut v.widgets.noninteractive,
         ] {
-            w.corner_radius = egui::CornerRadius::same(3);
+            w.corner_radius = egui::CornerRadius::same(2);
         }
-        v.window_corner_radius = egui::CornerRadius::same(4);
-        v.menu_corner_radius = egui::CornerRadius::same(3);
+        v.window_corner_radius = egui::CornerRadius::same(2);
+        v.menu_corner_radius = egui::CornerRadius::same(2);
     });
 }

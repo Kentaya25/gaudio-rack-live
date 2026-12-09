@@ -33,12 +33,12 @@ pub fn run() -> Result<()> {
     }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("RackLive")
+            .with_title("Gaudio Rack Live")
             .with_inner_size([1180.0, 720.0])
             .with_min_inner_size([860.0, 520.0]),
         ..Default::default()
     };
-    eframe::run_native("RackLive", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+    eframe::run_native("Gaudio Rack Live", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
         .map_err(|e| anyhow!("{e}"))
 }
 
@@ -568,7 +568,7 @@ impl App {
                     .clicked()
                 {
                     let dir = dirs::desktop_dir().unwrap_or_else(session::config_dir);
-                    let path = dir.join("RackLive-diagnostic.txt");
+                    let path = dir.join("Gaudio-Rack-Live-diagnostic.txt");
                     match std::fs::write(&path, &report) {
                         Ok(()) => {
                             self.rack.info(format!("Diagnostic enregistré : {}", path.display()));

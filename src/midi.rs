@@ -13,7 +13,7 @@ pub fn list_ports() -> Vec<String> {
 }
 
 pub fn connect(name: &str, tx: Sender<u8>, wake: impl Fn() + Send + 'static) -> anyhow::Result<MidiIn> {
-    let m = midir::MidiInput::new("RackLive")?;
+    let m = midir::MidiInput::new("Gaudio Rack Live")?;
     let port = m
         .ports()
         .into_iter()

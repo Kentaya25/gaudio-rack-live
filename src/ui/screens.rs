@@ -37,7 +37,18 @@ impl App {
                 ui.painter().line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(1.0, PANEL_EDGE));
                 let narrow = ui.available_width() < 1060.0;
                 ui.horizontal_centered(|ui| {
-                    ui.label(RichText::new("RackLive").font(FontId::new(26.0, strong())).color(INK));
+                    // Marque Gaudio : trois anneaux de la trichromie nuit, légèrement décalés (comme le logo du site).
+                    let (mark, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
+                    let c = mark.center();
+                    for (d, col) in [
+                        (vec2(-1.6, -0.8), Color32::from_rgb(0xFF, 0x3B, 0x30)),
+                        (vec2(1.5, -0.4), Color32::from_rgb(0x27, 0xD8, 0x5E)),
+                        (vec2(0.2, 1.6), Color32::from_rgb(0x2F, 0x6B, 0xFF)),
+                    ] {
+                        ui.painter().circle_stroke(c + d, 8.5, Stroke::new(2.2, col.gamma_multiply(0.9)));
+                    }
+                    ui.label(RichText::new("Gaudio").font(FontId::new(15.0, egui::FontFamily::Proportional)).color(INK_FAINT));
+                    ui.label(RichText::new("Rack Live").font(FontId::new(26.0, strong())).color(INK));
                     ui.add_space(if narrow { 10.0 } else { 18.0 });
 
                     let running = self.rack.engine.running.clone();
@@ -474,7 +485,7 @@ impl App {
         // Rails perforés de chaque côté.
         for x in [bay.left() + 4.0, bay.right() - 4.0 - 10.0] {
             let rail = Rect::from_min_size(pos2(x, bay.top()), vec2(10.0, bay.height()));
-            p.rect_filled(rail, 0.0, Color32::from_rgb(0x2E, 0x34, 0x3C));
+            p.rect_filled(rail, 0.0, PANEL_EDGE);
             let mut y = bay.top() + 8.0;
             while y < bay.bottom() - 4.0 {
                 p.rect_filled(Rect::from_center_size(pos2(rail.center().x, y), vec2(4.0, 6.0)), 1.0, CHASSIS_DEEP);

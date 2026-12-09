@@ -350,7 +350,7 @@ impl Rack {
             }
         }
         p.editor = None;
-        let title = format!("{} — RackLive", p.entry.name);
+        let title = format!("{} — Gaudio Rack Live", p.entry.name);
         let res = match p.controller() {
             Some(c) => crate::editor::EditorWindow::open(c, &title, owner),
             None => Err(anyhow!("ce plugin n'a pas d'interface")),

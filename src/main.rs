@@ -81,7 +81,7 @@ fn main() {
     }
 
     if let Err(e) = app::run() {
-        eprintln!("RackLive n'a pas pu démarrer : {e:#}");
+        eprintln!("Gaudio Rack Live n'a pas pu démarrer : {e:#}");
         std::process::exit(1);
     }
 }

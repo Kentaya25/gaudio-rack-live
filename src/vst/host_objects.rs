@@ -29,7 +29,7 @@ impl IHostApplicationTrait for HostApp {
         if name.is_null() {
             return vst3::Steinberg::kInvalidArgument;
         }
-        copy_to_tchar("RackLive", &mut *name);
+        copy_to_tchar("Gaudio Rack Live", &mut *name);
         vst3::Steinberg::kResultOk
     }
 

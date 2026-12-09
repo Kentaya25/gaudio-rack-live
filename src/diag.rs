@@ -142,7 +142,7 @@ impl Diag {
             s.push_str(&t);
             s.push('\n');
         };
-        line(format!("RackLive {} — diagnostic", env!("CARGO_PKG_VERSION")));
+        line(format!("Gaudio Rack Live {} — diagnostic", env!("CARGO_PKG_VERSION")));
         line(format!(
             "Réglages : pilote {} · entrée {} (G {} / D {}) · sortie {} (G {} / D {}) · {} Hz · tampon {}",
             a.host,
