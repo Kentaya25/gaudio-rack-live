@@ -146,7 +146,7 @@ impl Diag {
         line(format!(
             "Réglages : pilote {} · entrée {} (G {} / D {}) · sortie {} (G {} / D {}) · {} Hz · tampon {}",
             a.host,
-            a.input.as_deref().unwrap_or("aucune"),
+            match a.input.as_deref() { None => "aucune", Some("") => "par défaut", Some(n) => n },
             a.in_l + 1,
             a.in_r + 1,
             a.output.as_deref().unwrap_or("par défaut"),
@@ -157,8 +157,9 @@ impl Diag {
         ));
         match &rack.engine.running {
             Some(n) => line(format!(
-                "Moteur : démarré · entrée {} {} can. {:?} · sortie {} {} can. {:?} · {} Hz · tampon {:?} · bloc max {}",
-                n.in_device.as_deref().unwrap_or("aucune"), n.in_channels, n.in_format, n.out_device, n.out_channels, n.out_format, n.sample_rate, n.buffer, n.max_block
+                "Moteur : démarré · entrée {} {} can. {:?} {} Hz · sortie {} {} can. {:?} {} Hz · tampon {:?} · bloc max {}{}",
+                n.in_device.as_deref().unwrap_or("aucune"), n.in_channels, n.in_format, n.in_rate, n.out_device, n.out_channels, n.out_format, n.sample_rate, n.buffer, n.max_block,
+                if n.notes.is_empty() { String::new() } else { format!("\nAjustements : {}", n.notes.join(" ; ")) }
             )),
             None => line("Moteur : arrêté".into()),
         }

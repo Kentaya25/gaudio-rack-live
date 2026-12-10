@@ -25,6 +25,25 @@ Pilotes audio : **WASAPI** (toutes les cartes son) et **ASIO** (latence minimale
 En ligne de commande, `RackLive.exe --list-devices` liste les pilotes et les
 périphériques, avec leurs noms exacts et leurs nombres de canaux.
 
+## Nouveautés de la version 0.5 : compatible avec presque tout le matériel
+
+- **Conversion de fréquence automatique** : l'entrée et la sortie peuvent avoir
+  des fréquences différentes (micro USB à 44,1 kHz, sortie à 48 kHz…) et des
+  horloges qui dérivent. RackLive rééchantillonne en douceur, sans trous ni clics.
+  En ASIO, avec un seul pilote, le signal passe directement, sans conversion ni
+  latence ajoutée.
+- **Fréquence « Auto »** (par défaut) : RackLive prend celle du périphérique.
+- **Périphériques retrouvés avec tolérance** : si Windows renomme une carte (par
+  exemple « 2- USB Audio »), RackLive la retrouve quand même. Si elle n'existe pas
+  avec le pilote choisi, il prend le périphérique par défaut au lieu de refuser,
+  et le signale.
+- Changer de pilote remet les choix de périphériques à zéro (périphériques par
+  défaut du nouveau pilote). En ASIO, les entrées sont actives d'office.
+- Peu de canaux : si la carte en a moins que demandé, RackLive utilise les premiers.
+- Tous les formats PCM sont gérés : entiers de 8 à 64 bits, signés ou non, et
+  flottants 32 et 64 bits.
+- Aucun plugin trouvé : la liste de gauche affiche les dossiers parcourus.
+
 ## Nouveautés de la version 0.4 : nouvelle interface
 
 - Design inspiré du matériel de studio : chaque plugin est un module de rack 1U,
@@ -89,7 +108,8 @@ Rien d'autre à installer. Les réglages sont enregistrés dans
      sur **Mono** (même canal à gauche et à droite).
    - **Sortie** : ce qui part vers OBS (la sortie de ton interface, ou un câble
      audio virtuel comme VB-Cable).
-   - **Fréquence** : la même que dans les paramètres son de Windows (souvent 48000 Hz).
+   - **Fréquence** : « Auto » convient presque toujours (RackLive prend celle
+     du périphérique et convertit si l'entrée en utilise une autre).
    - **Tampon** : 256, c'est un bon début. Monte à 512 si tu entends des craquements.
 2. **Appliquer et démarrer**.
 3. RackLive analyse tes plugins VST3 en arrière-plan, et ils apparaissent au fur

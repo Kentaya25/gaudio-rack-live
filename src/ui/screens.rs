@@ -276,7 +276,22 @@ impl App {
                     .collect();
                 egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(ui.available_height() - 64.0).show(ui, |ui| {
                     if self.classes.is_empty() && self.scan_rx.is_none() {
-                        ui.label(RichText::new("Aucun plugin VST3 trouvé. Ajoute un dossier dans Réglages audio.").color(INK_DIM));
+                        ui.label(RichText::new("Aucun plugin VST3 trouvé. Dossiers parcourus :").color(INK));
+                        for dir in crate::vst::scan::search_paths(&self.rack.session.extra_vst3_paths) {
+                            let exists = dir.is_dir();
+                            ui.label(
+                                RichText::new(format!("{} {}", if exists { "•" } else { "×" }, dir.display()))
+                                    .size(13.0)
+                                    .color(if exists { INK_DIM } else { INK_FAINT }),
+                            )
+                            .on_hover_text(if exists { "Dossier présent, mais sans fichier .vst3" } else { "Ce dossier n'existe pas sur ce PC" });
+                        }
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new("Si tes plugins sont ailleurs, ajoute leur dossier dans Réglages audio. Les plugins VST2 (.dll) et 32 bits ne sont pas pris en charge.")
+                                .size(13.0)
+                                .color(INK_DIM),
+                        );
                     } else if list.is_empty() && !f.is_empty() {
                         ui.label(RichText::new("Aucun résultat.").color(INK_DIM));
                     }

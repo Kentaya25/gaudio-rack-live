@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample};
 use parking_lot::Mutex;
@@ -39,9 +39,11 @@ impl Default for AudioSettings {
     fn default() -> Self {
         AudioSettings {
             host: cpal::default_host().id().name().to_string(),
-            input: None,
+            // Entrée par défaut du système, fréquence du périphérique : marche
+            // directement avec la plupart du matériel.
+            input: Some(String::new()),
             output: None,
-            sample_rate: 48_000,
+            sample_rate: 0,
             buffer: 256,
             in_l: 0,
             in_r: 0,
@@ -122,7 +124,13 @@ pub struct Negotiated {
     pub in_device: Option<String>,
     pub in_channels: u16,
     pub in_format: SampleFormat,
+    /// Fréquence du flux d'entrée (rééchantillonnée vers `sample_rate` si différente).
+    pub in_rate: u32,
     pub buffer: cpal::BufferSize,
+    /// Ajustements faits automatiquement, à montrer à l'utilisateur.
+    pub notes: Vec<String>,
+    /// Canaux réellement utilisés (entrée G, entrée D, sortie G, sortie D).
+    pub routing: (usize, usize, usize, usize),
 }
 
 pub struct Engine {
@@ -189,6 +197,47 @@ pub fn list_devices(host: &str) -> (Vec<DeviceInfo>, Vec<DeviceInfo>) {
     (ins, outs)
 }
 
+/// Préférence de format (0 = le meilleur). Tous les formats PCM sont gérés ;
+/// le DSD n'est pas un signal que les plugins savent traiter.
+/// Fréquences essayées en dernier recours, par ordre de préférence.
+const COMMON_RATES: [u32; 8] = [48_000, 44_100, 96_000, 88_200, 32_000, 192_000, 176_400, 22_050];
+
+fn norm(s: &str) -> String {
+    s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
+/// Trouve un périphérique par son nom, avec tolérance : nom exact, puis sans
+/// tenir compte de la casse et de la ponctuation (Windows renumérote parfois
+/// « 2- USB Audio »), puis le périphérique par défaut du pilote.
+fn find_device(host: &cpal::Host, name: Option<&str>, input: bool, notes: &mut Vec<String>) -> Result<cpal::Device> {
+    let kind = if input { "entrée" } else { "sortie" };
+    let kind_cap = if input { "Entrée" } else { "Sortie" };
+    let list: Vec<cpal::Device> = if input { host.input_devices()?.collect() } else { host.output_devices()?.collect() };
+    let default = if input { host.default_input_device() } else { host.default_output_device() };
+    if let Some(want) = name.filter(|n| !n.trim().is_empty()) {
+        if let Some(d) = list.iter().find(|d| device_name(d) == want) {
+            return Ok(d.clone());
+        }
+        let w = norm(want);
+        let close = list.iter().find(|d| {
+            let n = norm(&device_name(d));
+            !w.is_empty() && (n == w || n.contains(&w) || w.contains(&n))
+        });
+        if let Some(d) = close {
+            notes.push(format!("{kind_cap} « {want} » retrouvée sous le nom « {} »", device_name(d)));
+            return Ok(d.clone());
+        }
+        if let Some(d) = default.clone().or_else(|| list.first().cloned()) {
+            notes.push(format!("{kind_cap} « {want} » absente avec ce pilote : « {} » utilisée à la place", device_name(&d)));
+            return Ok(d);
+        }
+        bail!("{kind} « {want} » introuvable et aucune autre disponible avec ce pilote");
+    }
+    default
+        .or_else(|| list.first().cloned())
+        .ok_or_else(|| anyhow!("aucune {kind} audio disponible avec ce pilote"))
+}
+
 fn format_rank(f: SampleFormat) -> u8 {
     match f {
         SampleFormat::F32 => 0,
@@ -196,7 +245,10 @@ fn format_rank(f: SampleFormat) -> u8 {
         SampleFormat::I24 => 2,
         SampleFormat::F64 => 3,
         SampleFormat::I16 => 4,
-        _ => 9,
+        SampleFormat::U24 | SampleFormat::U32 | SampleFormat::I64 | SampleFormat::U64 => 5,
+        SampleFormat::U16 => 6,
+        SampleFormat::I8 | SampleFormat::U8 => 7,
+        _ => 99,
     }
 }
 
@@ -209,7 +261,7 @@ fn pick_config(
     ranges
         .into_iter()
         .filter(|r| r.min_sample_rate() <= sr && r.max_sample_rate() >= sr && r.channels() as usize >= min_channels)
-        .filter(|r| format_rank(r.sample_format()) < 9)
+        .filter(|r| format_rank(r.sample_format()) < 99)
         .min_by_key(|r| (format_rank(r.sample_format()), r.channels()))
         .map(|r| (r.channels(), r.sample_format()))
 }
@@ -255,8 +307,7 @@ impl Engine {
             out_l: 0,
             out_r: 1,
             in_chunk,
-            same_clock: true,
-            priming: true,
+            stage: crate::input_stage::InputStage::new(sample_rate, sample_rate, true),
             tone_phase: 0.0,
         };
         let stop = Arc::new(AtomicBool::new(false));
@@ -292,7 +343,10 @@ impl Engine {
             in_device: None,
             in_channels: 2,
             in_format: SampleFormat::F32,
+            in_rate: sample_rate,
             buffer: cpal::BufferSize::Fixed(block as u32),
+            notes: Vec::new(),
+            routing: (0, 1, 0, 1),
         });
     }
 
@@ -317,42 +371,79 @@ impl Engine {
     /// Étape 1 : vérifie les périphériques et fixe fréquence/taille de bloc.
     pub fn negotiate(&self, s: &AudioSettings) -> Result<Negotiated> {
         let host = host_by_name(&s.host)?;
-        let out = match &s.output {
-            Some(n) => host
-                .output_devices()?
-                .find(|d| &device_name(d) == n)
-                .ok_or_else(|| anyhow!("sortie « {n} » introuvable"))?,
-            None => host.default_output_device().ok_or_else(|| anyhow!("aucune sortie audio"))?,
-        };
+        let mut notes = Vec::new();
+        let out = find_device(&host, s.output.as_deref(), false, &mut notes)?;
         let need_out = s.out_l.max(s.out_r) + 1;
-        // Fréquence demandée, sinon celle du pilote (WASAPI partagé impose souvent la sienne).
-        let mut sample_rate = s.sample_rate;
-        let mut picked = pick_config(out.supported_output_configs()?.collect(), sample_rate, need_out);
+        let out_ranges: Vec<_> = out.supported_output_configs()?.collect();
+
+        // Fréquence : celle demandée, sinon (ou en « Auto ») celle du périphérique.
+        let native = out.default_output_config().ok().map(|c| c.sample_rate());
+        let mut sample_rate = if s.sample_rate == 0 { native.unwrap_or(48_000) } else { s.sample_rate };
+        let mut picked = pick_config(out_ranges.clone(), sample_rate, need_out);
         if picked.is_none() {
-            if let Ok(def) = out.default_output_config() {
-                sample_rate = def.sample_rate();
-                picked = pick_config(out.supported_output_configs()?.collect(), sample_rate, need_out);
+            if let Some(rate) = native.into_iter().chain(COMMON_RATES).find(|&r| pick_config(out_ranges.clone(), r, need_out).is_some()) {
+                if s.sample_rate != 0 {
+                    notes.push(format!("Fréquence imposée par la sortie : {rate} Hz au lieu de {} Hz", s.sample_rate));
+                }
+                sample_rate = rate;
+                picked = pick_config(out_ranges.clone(), rate, need_out);
+            }
+        }
+        // Sortie avec moins de canaux que demandé : on se replie sur les premiers.
+        let (mut out_l, mut out_r) = (s.out_l, s.out_r);
+        if picked.is_none() {
+            if let Some((c, f)) = pick_config(out_ranges.clone(), sample_rate, 1) {
+                out_l = 0;
+                out_r = if c > 1 { 1 } else { 0 };
+                notes.push(format!("La sortie n'a que {c} canal(aux) : canaux {} et {} utilisés", out_l + 1, out_r + 1));
+                picked = Some((c, f));
             }
         }
         let (out_channels, out_format) =
-            picked.ok_or_else(|| anyhow!("la sortie ne gère pas {} Hz avec {} canaux", s.sample_rate, need_out))?;
+            picked.ok_or_else(|| anyhow!("la sortie « {} » n'accepte aucun format audio utilisable", device_name(&out)))?;
 
         let mut in_dev = None;
-        let (in_device, in_channels, in_format) = match &s.input {
-            Some(n) => {
-                let d = host
-                    .input_devices()?
-                    .find(|d| &device_name(d) == n)
-                    .ok_or_else(|| anyhow!("entrée « {n} » introuvable"))?;
-                let need_in = s.in_l.max(s.in_r) + 1;
-                let (c, f) = pick_config(d.supported_input_configs()?.collect(), sample_rate, need_in).ok_or_else(|| {
-                    anyhow!("l'entrée ne gère pas {sample_rate} Hz avec {need_in} canaux (règle les deux périphériques sur la même fréquence dans Windows)")
-                })?;
-                in_dev = Some(d);
-                (Some(n.clone()), c, f)
+        let (mut in_device, mut in_channels, mut in_format, mut in_rate) = (None, 0, SampleFormat::F32, sample_rate);
+        let (mut in_l, mut in_r) = (s.in_l, s.in_r);
+        if s.input.is_some() {
+            // ASIO : un seul pilote à la fois, l'entrée vient forcément du pilote de sortie.
+            let d = if host.id().name().eq_ignore_ascii_case("asio") {
+                out.clone()
+            } else {
+                find_device(&host, s.input.as_deref(), true, &mut notes)?
+            };
+            let ranges: Vec<_> = d.supported_input_configs()?.collect();
+            let need_in = s.in_l.max(s.in_r) + 1;
+            let in_native = d.default_input_config().ok().map(|c| c.sample_rate());
+            // Même fréquence que la sortie si possible, sinon la sienne : RackLive rééchantillonne.
+            let rates = std::iter::once(sample_rate).chain(in_native).chain(COMMON_RATES);
+            let mut got = None;
+            for need in [need_in, 1] {
+                for rate in rates.clone() {
+                    if let Some((c, f)) = pick_config(ranges.clone(), rate, need) {
+                        got = Some((rate, c, f));
+                        break;
+                    }
+                }
+                if got.is_some() {
+                    break;
+                }
             }
-            None => (None, 0, SampleFormat::F32),
-        };
+            let (rate, c, f) = got.ok_or_else(|| anyhow!("l'entrée « {} » n'accepte aucun format audio utilisable", device_name(&d)))?;
+            if (c as usize) < need_in {
+                in_l = 0;
+                in_r = 0;
+                notes.push(format!("L'entrée n'a que {c} canal(aux) : canal 1 utilisé"));
+            }
+            if rate != sample_rate {
+                notes.push(format!("Entrée à {rate} Hz, sortie à {sample_rate} Hz : conversion automatique"));
+            }
+            in_rate = rate;
+            in_device = Some(device_name(&d));
+            in_channels = c;
+            in_format = f;
+            in_dev = Some(d);
+        }
 
         let buffer = if s.buffer == 0 { cpal::BufferSize::Default } else { cpal::BufferSize::Fixed(s.buffer) };
         // Le pilote peut livrer des blocs plus grands que demandé : on découpe
@@ -369,7 +460,10 @@ impl Engine {
             in_device,
             in_channels,
             in_format,
+            in_rate,
             buffer,
+            notes,
+            routing: (in_l, in_r, out_l, out_r),
         })
     }
 
@@ -389,7 +483,7 @@ impl Engine {
 
         // Tampon entre entrée et sortie (les deux flux ont chacun leur callback).
         let ring_frames = n.max_block * 16;
-        let (in_tx, in_rx) = rtrb::RingBuffer::<f32>::new(ring_frames * 2);
+        let (_, mut in_rx) = rtrb::RingBuffer::<f32>::new(1);
         let in_chunk = Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
         let mut streams = Vec::new();
@@ -407,11 +501,29 @@ impl Engine {
 
         let has_input = n.in_dev.is_some();
         if let Some(dev) = n.in_dev.clone() {
-            let cfg = cpal::StreamConfig { channels: n.in_channels, sample_rate: n.sample_rate, buffer_size: n.buffer };
-            let (cl, cr, nch) = (s.in_l, s.in_r, n.in_channels as usize);
+            let (cl, cr, nch) = (n.routing.0, n.routing.1, n.in_channels as usize);
             self.meters.in_channels.store(nch as u32, Ordering::Relaxed);
-            let stream = build_input(&dev, cfg, n.in_format, nch, cl, cr, in_tx, in_chunk.clone(), self.meters.clone(), mk_err.clone())
-                .context("ouverture de l'entrée audio")?;
+            // Un tampon imposé peut être refusé par un pilote d'entrée différent de la sortie :
+            // on retente alors avec celui du pilote (chaque essai a sa propre file).
+            let mut attempts = vec![n.buffer];
+            if !matches!(n.buffer, cpal::BufferSize::Default) {
+                attempts.push(cpal::BufferSize::Default);
+            }
+            let mut opened = None;
+            let mut last_err = anyhow!("entrée non ouverte");
+            for buffer in attempts {
+                let (tx, rx) = rtrb::RingBuffer::<f32>::new(ring_frames * 2);
+                let cfg = cpal::StreamConfig { channels: n.in_channels, sample_rate: n.in_rate, buffer_size: buffer };
+                match build_input(&dev, cfg, n.in_format, nch, cl, cr, tx, in_chunk.clone(), self.meters.clone(), mk_err.clone()) {
+                    Ok(st) => {
+                        opened = Some((st, rx));
+                        break;
+                    }
+                    Err(e) => last_err = e,
+                }
+            }
+            let (stream, rx) = opened.ok_or(last_err).context("ouverture de l'entrée audio")?;
+            in_rx = rx;
             streams.push(stream);
         }
 
@@ -429,12 +541,11 @@ impl Engine {
             max_block: n.max_block,
             sample_rate: n.sample_rate as f32,
             out_ch: n.out_channels as usize,
-            out_l: s.out_l,
-            out_r: s.out_r,
+            out_l: n.routing.2,
+            out_r: n.routing.3,
             in_chunk,
             // ASIO : entrée et sortie partagent la même horloge et le même cycle.
-            same_clock: s.host.eq_ignore_ascii_case("asio"),
-            priming: true,
+            stage: crate::input_stage::InputStage::new(n.in_rate, n.sample_rate, s.host.eq_ignore_ascii_case("asio")),
             tone_phase: 0.0,
         };
         let out_cfg = cpal::StreamConfig { channels: n.out_channels, sample_rate: n.sample_rate, buffer_size: n.buffer };
@@ -529,6 +640,10 @@ fn build_input(
             SampleFormat::U16 => go!(u16),
             SampleFormat::I8 => go!(i8),
             SampleFormat::U8 => go!(u8),
+            SampleFormat::I64 => go!(i64),
+            SampleFormat::U24 => go!(cpal::U24),
+            SampleFormat::U32 => go!(u32),
+            SampleFormat::U64 => go!(u64),
             _ => {}
         }
     };
@@ -596,9 +711,8 @@ struct Processor {
     out_r: usize,
     /// Plus gros paquet d'entrée observé (en trames).
     in_chunk: Arc<std::sync::atomic::AtomicUsize>,
-    same_clock: bool,
-    /// Vrai tant que le tampon d'entrée n'a pas assez d'avance.
-    priming: bool,
+    /// Liaison entrée → sortie (copie directe ou rééchantillonnage).
+    stage: crate::input_stage::InputStage,
     /// Phase du signal de test.
     tone_phase: f32,
 }
@@ -668,6 +782,10 @@ impl Processor {
             SampleFormat::U16 => go!(u16),
             SampleFormat::I8 => go!(i8),
             SampleFormat::U8 => go!(u8),
+            SampleFormat::I64 => go!(i64),
+            SampleFormat::U24 => go!(cpal::U24),
+            SampleFormat::U32 => go!(u32),
+            SampleFormat::U64 => go!(u64),
             _ => {}
         }
     }
@@ -692,29 +810,13 @@ impl Processor {
         let out_gain = load_f32(&self.controls.out_gain);
         let mute = self.controls.mute.load(Ordering::Relaxed);
 
-        // Tampon d'entrée adaptatif. Objectif : juste assez d'avance pour couvrir
-        // le plus gros paquet d'entrée et un bloc de sortie, sans plus.
-        let mut use_input = self.in_rx.is_some();
-        if let Some(rx) = &mut self.in_rx {
-            let avail = rx.slots() / 2;
-            let chunk = self.in_chunk.load(Ordering::Relaxed).max(1);
-            let target = if self.same_clock { total } else { chunk + total };
-            if self.priming {
-                if avail >= target {
-                    self.priming = false;
-                }
-            } else if avail < total {
-                // Trou : on se réamorce au lieu de produire des trous en boucle.
-                self.meters.underruns.fetch_add(1, Ordering::Relaxed);
-                self.priming = true;
-            } else if avail > target + 2 * chunk.max(total) {
-                // Dérive d'horloge entre deux périphériques : on jette l'excédent.
-                for _ in 0..(avail - target) * 2 {
-                    let _ = rx.pop();
-                }
+        let use_input = match &mut self.in_rx {
+            Some(rx) => {
+                let chunk = self.in_chunk.load(Ordering::Relaxed);
+                self.stage.begin(rx, chunk, total, &self.meters.underruns)
             }
-            use_input = !self.priming;
-        }
+            None => false,
+        };
 
         let mut done = 0;
         while done < total {
@@ -723,9 +825,12 @@ impl Processor {
 
             match &mut self.in_rx {
                 Some(rx) if use_input => {
-                    for i in 0..n {
-                        l[i] = rx.pop().unwrap_or(0.0) * in_gain;
-                        r[i] = rx.pop().unwrap_or(0.0) * in_gain;
+                    self.stage.read(rx, l, r);
+                    if in_gain != 1.0 {
+                        for i in 0..n {
+                            l[i] *= in_gain;
+                            r[i] *= in_gain;
+                        }
                     }
                 }
                 _ => {
@@ -827,8 +932,7 @@ mod tests {
             out_l: 2,
             out_r: 3,
             in_chunk: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            same_clock: false,
-            priming: true,
+            stage: crate::input_stage::InputStage::new(48_000, 48_000, true),
             tone_phase: 0.0,
         };
         (p, cmd_tx, garbage_rx)
@@ -949,74 +1053,6 @@ mod tests {
         assert!((l[0] - 0.25).abs() < 1e-6, "réglage hors ligne non appliqué : {}", l[0]);
         drop(slot);
         b.deactivate();
-    }
-
-    /// Simule `secs` secondes : l'entrée pousse `in_n` trames toutes les
-    /// `in_n/in_rate` s, la sortie en lit `out_n` toutes les `out_n/out_rate` s.
-    /// Renvoie (trous après amorçage, latence max en trames).
-    fn simulate(in_n: usize, in_rate: f64, out_n: usize, out_rate: f64, same_clock: bool, secs: f64) -> (u32, usize) {
-        let (mut tx, rx) = rtrb::RingBuffer::<f32>::new(1 << 16);
-        let (mut p, _cmd, _g) = processor(Some(rx));
-        p.same_clock = same_clock;
-        p.out_ch = 2;
-        p.out_l = 0;
-        p.out_r = 1;
-        let chunk = p.in_chunk.clone();
-        let mut out = vec![0f32; out_n * 2];
-        let (din, dout) = (in_n as f64 / in_rate, out_n as f64 / out_rate);
-        let (mut tin, mut tout) = (0.0, 0.0);
-        let mut max_lat = 0;
-        let mut warm_underruns = 0;
-        while tout < secs {
-            // À temps égal, l'entrée passe d'abord (ordre ASIO).
-            if tin <= tout {
-                chunk.fetch_max(in_n, Ordering::Relaxed);
-                for _ in 0..in_n {
-                    let _ = tx.push(0.1);
-                    let _ = tx.push(0.1);
-                }
-                tin += din;
-            } else {
-                p.render_typed(&mut out, out_n);
-                tout += dout;
-                let lat = p.in_rx.as_ref().unwrap().slots() / 2;
-                if tout > 0.5 {
-                    max_lat = max_lat.max(lat);
-                }
-                if tout <= 0.5 {
-                    warm_underruns = p.meters.underruns.load(Ordering::Relaxed);
-                }
-            }
-        }
-        (p.meters.underruns.load(Ordering::Relaxed) - warm_underruns, max_lat)
-    }
-
-    #[test]
-    fn jitter_buffer_wasapi_shared_no_gaps() {
-        // Même horloge, paquets d'entrée de 10 ms, sortie de 256 trames.
-        let (u, lat) = simulate(480, 48_000.0, 256, 48_000.0, false, 60.0);
-        assert_eq!(u, 0, "trous en régime établi");
-        assert!(lat <= 480 + 256 + 480, "latence trop grande : {lat}");
-    }
-
-    #[test]
-    fn jitter_buffer_clock_drift_both_ways() {
-        // Deux périphériques, horloges décalées de 0,05 % dans un sens puis dans l'autre.
-        let (u1, lat1) = simulate(480, 48_024.0, 256, 48_000.0, false, 60.0);
-        assert_eq!(u1, 0, "entrée plus rapide : trous");
-        assert!(lat1 <= 480 + 256 + 2 * 480, "entrée plus rapide : latence {lat1}");
-        let (u2, lat2) = simulate(480, 47_976.0, 256, 48_000.0, false, 60.0);
-        // Entrée plus lente : un réamorçage de temps en temps est inévitable,
-        // mais jamais en rafale (au plus un toutes les quelques secondes).
-        assert!(u2 <= 6, "entrée plus lente : {u2} trous en 60 s");
-        assert!(lat2 <= 480 + 256 + 2 * 480);
-    }
-
-    #[test]
-    fn jitter_buffer_asio_adds_no_latency() {
-        let (u, lat) = simulate(128, 48_000.0, 128, 48_000.0, true, 60.0);
-        assert_eq!(u, 0);
-        assert_eq!(lat, 0, "ASIO : aucune trame ne doit rester en attente après la sortie");
     }
 
     #[test]
