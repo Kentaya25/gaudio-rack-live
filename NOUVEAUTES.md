@@ -7,6 +7,25 @@
 - Les réglages de RackLive sont repris au premier lancement ; l'ancien dossier n'est pas modifié.
 - Licence GPL-3.0 (MIT auparavant).
 
+## Version 0.5
+
+- **Conversion de fréquence automatique** : l'entrée et la sortie peuvent avoir
+  des fréquences différentes (micro USB à 44,1 kHz, sortie à 48 kHz…) et des
+  horloges qui dérivent. RackLive rééchantillonne en douceur, sans trous ni clics.
+  En ASIO, avec un seul pilote, le signal passe directement, sans conversion ni
+  latence ajoutée.
+- **Fréquence « Auto »** (par défaut) : RackLive prend celle du périphérique.
+- **Périphériques retrouvés avec tolérance** : si Windows renomme une carte (par
+  exemple « 2- USB Audio »), RackLive la retrouve quand même. Si elle n'existe pas
+  avec le pilote choisi, il prend le périphérique par défaut au lieu de refuser,
+  et le signale.
+- Changer de pilote remet les choix de périphériques à zéro (périphériques par
+  défaut du nouveau pilote). En ASIO, les entrées sont actives d'office.
+- Peu de canaux : si la carte en a moins que demandé, RackLive utilise les premiers.
+- Tous les formats PCM sont gérés : entiers de 8 à 64 bits, signés ou non, et
+  flottants 32 et 64 bits.
+- Aucun plugin trouvé : la liste de gauche affiche les dossiers parcourus.
+
 ## Version 0.4
 
 - Design inspiré du matériel de studio : chaque plugin est un module de rack 1U,

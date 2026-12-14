@@ -47,7 +47,8 @@ Rien d'autre à installer. Les réglages sont enregistrés dans
    - **Entrée** : ton interface audio. Pour un micro, choisis son canal puis clique
      sur **Mono** (même canal à gauche et à droite).
    - **Sortie** : ce qui part vers OBS (la sortie de ton interface).
-   - **Fréquence** : la même que dans les paramètres son de Windows (souvent 48000 Hz).
+   - **Fréquence** : « Auto » convient presque toujours (celle du périphérique, avec
+     conversion si l'entrée en utilise une autre).
    - **Tampon** : 256, c'est un bon début. Monte à 512 si tu entends des craquements.
 2. **Appliquer et démarrer**.
 3. Gaudio Rack Live analyse tes plugins VST3 en arrière-plan, et ils apparaissent au fur

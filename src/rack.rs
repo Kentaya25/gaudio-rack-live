@@ -187,8 +187,8 @@ impl Rack {
 
     fn try_start(&mut self, settings: &AudioSettings) -> Result<()> {
         let neg = self.engine.negotiate(settings)?;
-        if neg.sample_rate != settings.sample_rate {
-            self.info(format!("Fréquence imposée par le pilote : {} Hz", neg.sample_rate));
+        for note in neg.notes.clone() {
+            self.info(note);
         }
         let mut slots: Vec<Box<AudioSlot>> = Vec::new();
         let mut errors = Vec::new();

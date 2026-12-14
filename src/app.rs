@@ -270,6 +270,9 @@ impl App {
                 let fails = self.cache.failures().len();
                 let _ = session::write_json(&session::plugin_cache_path(), &self.cache);
                 let n = self.classes.len();
+                if n == 0 {
+                    self.rack.info("Aucun plugin VST3 trouvé : la liste de gauche montre les dossiers parcourus");
+                } else {
                 self.rack.info(format!(
                     "{}{n} plugin{} disponible{}{}",
                     if cancelled { "Analyse arrêtée · " } else { "" },
@@ -277,6 +280,7 @@ impl App {
                     if n > 1 { "s" } else { "" },
                     if fails > 0 { format!(", {fails} fichier(s) ignoré(s)") } else { String::new() }
                 ));
+                }
             }
         }
         while let Ok(pc) = self.midi_rx.try_recv() {
@@ -375,11 +379,22 @@ impl App {
         egui::Window::new("Réglages audio").collapsible(false).resizable(false).open(&mut open).show(ctx, |ui| {
             egui::Grid::new("audio_grid").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
                 ui.label("Pilote");
+                let before = self.draft.host.clone();
                 egui::ComboBox::from_id_salt("host").selected_text(self.draft.host.clone()).width(260.0).show_ui(ui, |ui| {
                     for h in &self.hosts {
                         ui.selectable_value(&mut self.draft.host, h.clone(), h);
                     }
                 });
+                if self.draft.host != before {
+                    // Les périphériques d'un pilote n'existent pas dans un autre :
+                    // on repart des périphériques par défaut du nouveau pilote.
+                    self.draft.output = None;
+                    self.draft.input = Some(String::new());
+                    self.draft.in_l = 0;
+                    self.draft.in_r = 0;
+                    self.draft.out_l = 0;
+                    self.draft.out_r = 1;
+                }
                 ui.end_row();
 
                 let (ins, outs) = self.devices.clone();
@@ -388,15 +403,21 @@ impl App {
                 if asio {
                     // Un seul pilote ASIO à la fois : l'entrée vient forcément du même pilote.
                     let mut use_in = self.draft.input.is_some();
-                    if ui.checkbox(&mut use_in, "Utiliser les entrées du pilote ASIO choisi en sortie").changed() || use_in {
-                        self.draft.input = if use_in { self.draft.output.clone() } else { None };
+                    if ui.checkbox(&mut use_in, "Utiliser les entrées du pilote ASIO choisi en sortie").changed() {
+                        self.draft.input = if use_in { Some(String::new()) } else { None };
                     }
                 } else {
+                    let shown = match self.draft.input.as_deref() {
+                        None => "Aucune".to_string(),
+                        Some("") => "Par défaut".to_string(),
+                        Some(n) => n.to_string(),
+                    };
                     egui::ComboBox::from_id_salt("in")
-                        .selected_text(self.draft.input.clone().unwrap_or_else(|| "Aucune".into()))
+                        .selected_text(shown)
                         .width(260.0)
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut self.draft.input, None, "Aucune");
+                            ui.selectable_value(&mut self.draft.input, Some(String::new()), "Par défaut");
                             for d in &ins {
                                 ui.selectable_value(&mut self.draft.input, Some(d.name.clone()), format!("{} ({} can.)", d.name, d.channels));
                             }
@@ -447,9 +468,10 @@ impl App {
                 ui.end_row();
 
                 ui.label("Fréquence");
-                egui::ComboBox::from_id_salt("sr").selected_text(format!("{} Hz", self.draft.sample_rate)).show_ui(ui, |ui| {
-                    for sr in [44_100, 48_000, 88_200, 96_000] {
-                        ui.selectable_value(&mut self.draft.sample_rate, sr, format!("{sr} Hz"));
+                let sr_label = |sr: u32| if sr == 0 { "Auto (celle du périphérique)".to_string() } else { format!("{sr} Hz") };
+                egui::ComboBox::from_id_salt("sr").selected_text(sr_label(self.draft.sample_rate)).width(260.0).show_ui(ui, |ui| {
+                    for sr in [0, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 32_000] {
+                        ui.selectable_value(&mut self.draft.sample_rate, sr, sr_label(sr));
                     }
                 });
                 ui.end_row();
@@ -459,7 +481,7 @@ impl App {
                     if b == 0 {
                         "Auto (pilote)".to_string()
                     } else {
-                        format!("{b} échantillons ({:.1} ms)", b as f32 * 1000.0 / sr as f32).replace('.', ",")
+                        format!("{b} échantillons ({:.1} ms)", b as f32 * 1000.0 / if sr == 0 { 48_000 } else { sr } as f32).replace('.', ",")
                     }
                 };
                 egui::ComboBox::from_id_salt("buf")

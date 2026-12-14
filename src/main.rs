@@ -5,6 +5,7 @@ mod app;
 mod diag;
 mod editor;
 mod engine;
+mod input_stage;
 mod midi;
 mod rack;
 mod selftest;
