@@ -580,7 +580,7 @@ impl App {
                 }
                 if ui
                     .button("Enregistrer sur le Bureau")
-                    .on_hover_text("Crée RackLive-diagnostic.txt, à glisser dans la conversation")
+                    .on_hover_text("Crée Gaudio-Rack-Live-diagnostic.txt, à glisser dans la conversation")
                     .clicked()
                 {
                     let dir = dirs::desktop_dir().unwrap_or_else(session::config_dir);

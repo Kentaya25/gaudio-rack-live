@@ -61,7 +61,7 @@ impl Problem {
                  Vérifie aussi que le micro est bien branché et que son gain n'est pas à zéro."
                 .into(),
             Problem::WrongChannel(c) => format!(
-                "Le signal arrive sur le canal {}, mais RackLive écoute le canal {}.",
+                "Le signal arrive sur le canal {}, mais Gaudio Rack Live écoute le canal {}.",
                 c + 1,
                 a.in_l + 1
             ),
