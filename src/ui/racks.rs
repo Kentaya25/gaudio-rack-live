@@ -98,19 +98,26 @@ impl App {
                     let r = ui.available_rect_before_wrap();
                     ui.painter().line_segment([pos2(r.left(), r.top() + 10.0), pos2(r.left(), r.bottom() - 10.0)], Stroke::new(1.0, PANEL_EDGE));
                     ui.add_space(10.0);
-                    egui::ScrollArea::horizontal()
-                        .auto_shrink([false, true])
-                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                        .show(ui, |ui| {
-                            ui.horizontal_centered(|ui| {
-                                for k in 0..self.rack.chains.len() {
-                                    self.rack_tab(ui, k, actions);
-                                }
-                                if widgets::hw_button(ui, "+ Rack", None).hint("Ajouter un rack vide (première entrée libre)").clicked() {
-                                    actions.push(Action::AddRack);
-                                }
-                            });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        // Toujours visible, même avec beaucoup de racks.
+                        if widgets::hw_button(ui, "+ Rack", None).hint("Ajouter un rack vide (première entrée libre)").clicked() {
+                            actions.push(Action::AddRack);
+                        }
+                        ui.add_space(8.0);
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            egui::ScrollArea::horizontal()
+                                .id_salt("rack_tabs_scroll")
+                                .auto_shrink([false, true])
+                                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+                                .show(ui, |ui| {
+                                    ui.horizontal_centered(|ui| {
+                                        for k in 0..self.rack.chains.len() {
+                                            self.rack_tab(ui, k, actions);
+                                        }
+                                    });
+                                });
                         });
+                    });
                 });
             });
         self.confirm_rack_removal(ui.ctx(), actions);
@@ -134,7 +141,9 @@ impl App {
             }
         }
         let font = FontId::new(14.5, strong());
-        let text_w = ui.painter().layout_no_wrap(cfg.name.clone(), font.clone(), INK).size().x;
+        // Un nom très long ne mange pas toute la barre : raccourci, le nom entier s'affiche au survol.
+        let shown_name = fit(ui.painter(), &cfg.name, &font, 190.0);
+        let text_w = ui.painter().layout_no_wrap(shown_name.clone(), font.clone(), INK).size().x;
         let marks = usize::from(cfg.mute) + usize::from(cfg.solo);
         let w = text_w + 30.0 + marks as f32 * 16.0;
         let (r, resp) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click());
@@ -146,7 +155,11 @@ impl App {
         }
         let lit = cfg.on && !cfg.mute;
         p.rect_filled(Rect::from_min_size(r.min + vec2(0.0, 0.0), vec2(5.0, r.height())), 1.0, if lit { color } else { TICK });
-        p.text(pos2(r.left() + 14.0, r.center().y), Align2::LEFT_CENTER, &cfg.name, font, if cfg.on { INK } else { INK_FAINT });
+        p.text(pos2(r.left() + 14.0, r.center().y), Align2::LEFT_CENTER, &shown_name, font, if cfg.on { INK } else { INK_FAINT });
+        if selected && self.scroll_to_tab {
+            resp.scroll_to_me(None);
+            self.scroll_to_tab = false;
+        }
         let mut x = r.left() + 18.0 + text_w;
         for (on, label, c) in [(cfg.mute, "M", LED_RED), (cfg.solo, "S", LAMP)] {
             if on {
@@ -266,13 +279,22 @@ impl App {
         let p = ui.painter().clone();
         p.rect_filled(r, 3.0, PANEL_BOTTOM);
         p.rect_filled(Rect::from_min_size(r.min, vec2(6.0, r.height())), 1.0, if cfg.on { color } else { TICK });
-        ui.scope_builder(UiBuilder::new().max_rect(r.shrink2(vec2(18.0, 0.0)).translate(vec2(4.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
-            let name_resp = ui.add(egui::Label::new(RichText::new(&cfg.name).font(FontId::new(19.0, strong())).color(INK)).sense(Sense::click()));
-            if name_resp.hint("Double-clic : renommer").double_clicked() {
-                self.renaming_rack = Some((k, cfg.name.clone()));
+        ui.scope_builder(UiBuilder::new().max_rect(r.shrink2(vec2(18.0, 0.0)).translate(vec2(4.0, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
+            // Commandes d'abord : elles gardent toujours leur place, les textes prennent le reste.
+            if toggle(ui, "SOLO", cfg.solo, LAMP, 48.0).hint("Solo : seuls les racks en solo sonnent").clicked() {
+                actions.push(Action::RackSolo(k, !cfg.solo));
             }
-            ui.add_space(10.0);
-            let mut detail = self.route_text(k);
+            if toggle(ui, "COUPER", cfg.mute, LED_RED, 62.0).hint("Coupe la sortie de ce rack").clicked() {
+                actions.push(Action::RackMute(k, !cfg.mute));
+            }
+            if toggle(ui, "ON", cfg.on, LED_GREEN, 40.0)
+                .hint("Allumé : la chaîne traite le son · éteint : le signal passe sans traitement")
+                .clicked()
+            {
+                actions.push(Action::RackOn(k, !cfg.on));
+            }
+            ui.add_space(14.0);
+            let mut detail = if cfg.on { self.route_text(k) } else { format!("Éteint · {}", self.route_text(k)) };
             if latency > 0 {
                 detail += &format!(" · latence {}", ms(latency, sr));
             }
@@ -282,27 +304,27 @@ impl App {
             if self.rack.engine.is_running() && several {
                 detail += &format!(" · CPU {} %", (cpu * 100.0).round() as i32);
             }
-            let route = ui.add(egui::Label::new(RichText::new(detail).color(INK_DIM)).sense(Sense::click()));
-            if route.hint("Clic : changer l'entrée et les sorties (page Routage)").clicked() {
+            // Deux lignes : le nom, puis les branchements ; chacune raccourcie à la place qui reste.
+            let lr = ui.available_rect_before_wrap();
+            let name_r = Rect::from_min_size(pos2(lr.left(), r.top() + 6.0), vec2(lr.width(), 24.0));
+            let detail_r = Rect::from_min_size(pos2(lr.left(), r.top() + 30.0), vec2(lr.width(), 17.0));
+            let name_font = FontId::new(18.0, strong());
+            let small = FontId::new(13.0, egui::FontFamily::Proportional);
+            let name_resp = ui.interact(name_r, ui.scope_id().with(("rack_name", cfg.id)), Sense::click());
+            let route = ui.interact(detail_r, ui.scope_id().with(("rack_route", cfg.id)), Sense::click());
+            let p = ui.painter();
+            p.text(name_r.left_center(), Align2::LEFT_CENTER, fit(p, &cfg.name, &name_font, lr.width()), name_font, if cfg.on { INK } else { INK_DIM });
+            let detail_col = if !cfg.on { LED_AMBER } else if route.hovered() { INK } else { INK_DIM };
+            p.text(detail_r.left_center(), Align2::LEFT_CENTER, fit(p, &detail, &small, lr.width()), small, detail_col);
+            if name_resp.hint(format!("{} · double-clic : renommer", cfg.name)).double_clicked() {
+                self.renaming_rack = Some((k, cfg.name.clone()));
+            }
+            let why = if cfg.on { "" } else { "Rack éteint : le son passe sans traitement · " };
+            if route.hint(format!("{why}{detail} · clic : changer l'entrée et les sorties (page Routage)")).clicked() {
                 self.view = View::Routing;
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if toggle(ui, "SOLO", cfg.solo, LAMP, 48.0).hint("Solo : seuls les racks en solo sonnent").clicked() {
-                    actions.push(Action::RackSolo(k, !cfg.solo));
-                }
-                if toggle(ui, "COUPER", cfg.mute, LED_RED, 62.0).hint("Coupe la sortie de ce rack").clicked() {
-                    actions.push(Action::RackMute(k, !cfg.mute));
-                }
-                if toggle(ui, "ON", cfg.on, LED_GREEN, 40.0)
-                    .hint("Allumé : la chaîne traite le son · éteint : le signal passe sans traitement")
-                    .clicked()
-                {
-                    actions.push(Action::RackOn(k, !cfg.on));
-                }
-            });
         });
     }
-
     // -----------------------------------------------------------------------
     // Vue d'ensemble
     // -----------------------------------------------------------------------
@@ -347,13 +369,17 @@ impl App {
         let name_r = Rect::from_min_size(r.min + vec2(10.0, 12.0), vec2(r.width() - 20.0, 26.0));
         let resp = ui.interact(name_r, ui.scope_id().with(("ov_name", k)), Sense::click());
         let font = FontId::new(16.5, strong());
-        p.text(name_r.left_center(), Align2::LEFT_CENTER, fit(&p, &cfg.name, &font, name_r.width()), font, if resp.hovered() { color } else { INK });
+        p.text(name_r.left_center(), Align2::LEFT_CENTER, fit(&p, &cfg.name, &font, name_r.width()), font, if resp.hovered() { color } else if cfg.on { INK } else { INK_FAINT });
         if resp.hint("Clic : ouvrir ce rack").clicked() {
             actions.push(Action::SelectRack(k));
         }
         let small = FontId::new(12.0, egui::FontFamily::Proportional);
         let outs: Vec<String> = cfg.outs.iter().map(|o| pair_label(o.l, o.r)).collect();
-        p.text(r.left_top() + vec2(10.0, 44.0), Align2::LEFT_TOP, format!("Entrée {}", pair_label(cfg.in_l, cfg.in_r)), small.clone(), INK_DIM);
+        if cfg.on {
+            p.text(r.left_top() + vec2(10.0, 44.0), Align2::LEFT_TOP, format!("Entrée {}", pair_label(cfg.in_l, cfg.in_r)), small.clone(), INK_DIM);
+        } else {
+            p.text(r.left_top() + vec2(10.0, 44.0), Align2::LEFT_TOP, "Éteint : sans traitement", small.clone(), LED_AMBER);
+        }
         p.text(
             r.left_top() + vec2(10.0, 60.0),
             Align2::LEFT_TOP,
@@ -400,7 +426,7 @@ impl App {
                 FontId::monospace(11.0),
                 if db == 0.0 { INK_FAINT } else { LAMP },
             );
-            p.text(pos2(r.right() - 12.0, meters_top + 18.0), Align2::RIGHT_TOP, "dB", FontId::new(10.5, egui::FontFamily::Proportional), INK_FAINT);
+            p.text(pos2(r.right() - 12.0, meters_top + 18.0), Align2::RIGHT_TOP, "dB vol.", FontId::new(10.5, egui::FontFamily::Proportional), INK_FAINT);
         }
 
         // Plugins : LED = bypass, nom = interface.
@@ -423,8 +449,15 @@ impl App {
                     let led_r = Rect::from_center_size(pos2(row.left() + 9.0, row.center().y), vec2(18.0, 18.0));
                     let led = ui.interact(led_r, ui.scope_id().with(("ov_led", k, i)), Sense::click());
                     let pp = ui.painter();
-                    widgets::led(pp, led_r.center(), 4.0, if *faulted { LED_RED } else { LED_GREEN }, !bypass || *faulted);
-                    if led.hint(if *bypass { "Contourné : clic pour réactiver" } else { "Actif : clic pour contourner" }).clicked() {
+                    widgets::led(pp, led_r.center(), 4.0, if *faulted { LED_RED } else { LED_GREEN }, (!bypass && cfg.on) || *faulted);
+                    let led_hint = if !cfg.on {
+                        "Rack éteint : la chaîne est contournée · clic : contourner ou réactiver ce plugin"
+                    } else if *bypass {
+                        "Contourné : clic pour réactiver"
+                    } else {
+                        "Actif : clic pour contourner"
+                    };
+                    if led.hint(led_hint).clicked() {
                         actions.push(Action::Bypass(k, i, !bypass));
                     }
                     let name_r = Rect::from_min_max(pos2(row.left() + 22.0, row.top()), row.max);
@@ -434,7 +467,7 @@ impl App {
                         pp.rect_filled(name_r, 2.0, HIGHLIGHT);
                     }
                     let f = FontId::new(13.0, egui::FontFamily::Proportional);
-                    pp.text(name_r.left_center() + vec2(4.0, 0.0), Align2::LEFT_CENTER, fit(pp, name, &f, name_r.width() - 8.0), f, if *bypass { INK_FAINT } else { INK });
+                    pp.text(name_r.left_center() + vec2(4.0, 0.0), Align2::LEFT_CENTER, fit(pp, name, &f, name_r.width() - 8.0), f, if *bypass || !cfg.on { INK_FAINT } else { INK });
                     if nr.hint(if *has_editor { format!("{name} · clic : ouvrir l'interface") } else { name.clone() }).clicked() && *has_editor {
                         actions.push(Action::Editor(k, i));
                     }

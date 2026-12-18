@@ -117,6 +117,16 @@ impl App {
                             actions.push(Action::StartAudio);
                         }
                         ui.add_space(if narrow { 6.0 } else { 14.0 });
+                        if widgets::hw_button(ui, if narrow { "Scène" } else { "Mode scène" }, None)
+                            .hint("Plein écran pour le concert : scènes, GO, coupure (F11 ; Échap pour revenir)")
+                            .clicked()
+                        {
+                            let ctx = ui.ctx().clone();
+                            self.set_stage(&ctx, true);
+                        }
+                        if widgets::hw_button(ui, "MIDI", None).hint("Commandes MIDI apprises : pédalier, GO, scènes, bypass, racks").clicked() {
+                            self.show_midi = true;
+                        }
                         if widgets::hw_button(ui, "Diagnostic", None).clicked() {
                             self.show_diag = true;
                         }
@@ -602,6 +612,12 @@ impl App {
                 let dash = Stroke::new(1.0, TICK);
                 let pp = ui.painter();
                 pp.add(egui::Shape::dashed_line(&[r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()], dash, 6.0, 5.0));
+                let (msg, col) = if n == 0 {
+                    ("Rack vide : double-clique sur un plugin de la liste à gauche pour l'ajouter", INK_DIM)
+                } else {
+                    ("Double-clique sur un plugin de la liste pour l'ajouter en bout de chaîne", INK_FAINT)
+                };
+                pp.text(r.center(), Align2::CENTER_CENTER, msg, FontId::new(14.0, egui::FontFamily::Proportional), col);
                 slot.hint("Emplacement libre : double-clique sur un plugin à gauche pour l'ajouter en bout de chaîne");
                 ui.add_space(12.0);
             });
@@ -632,9 +648,12 @@ impl App {
         ui.scope_builder(UiBuilder::new().max_rect(inner).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
             // LED d'alimentation = bypass.
             let led_color = if faulted { LED_RED } else if nans > 0 { LED_AMBER } else { LED_GREEN };
-            let led_on = !bypass || faulted;
+            let rack_on = self.rack.session.racks[k].on;
+            let led_on = (!bypass && rack_on) || faulted;
             let resp = widgets::led_switch(ui, led_on, led_color).hint(if faulted {
                 "Module en erreur : il est contourné pour protéger la sortie. Clic pour réessayer."
+            } else if !rack_on {
+                "Rack éteint : toute la chaîne est contournée (bouton ON en haut). Clic : contourner ou réactiver ce plugin"
             } else if bypass {
                 "Contourné (bypass) : clic pour réactiver"
             } else {

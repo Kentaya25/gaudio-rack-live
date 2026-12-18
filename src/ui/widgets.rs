@@ -168,7 +168,7 @@ pub fn fader(ui: &mut Ui, id: egui::Id, value: &mut f32, min: f32, max: f32, siz
     // Repère du 0 dB (position neutre du fader).
     let y0 = to_y(0.0f32.clamp(min, max));
     p.line_segment([pos2(track.left() - 8.0, y0), pos2(track.right() + 8.0, y0)], Stroke::new(1.0, INK_DIM));
-    p.text(pos2(track.right() + 10.0, y0), egui::Align2::LEFT_CENTER, "0", FontId::monospace(10.0), INK_DIM);
+
     p.rect_filled(track, 2.5, GROOVE);
     p.rect_stroke(track, 2.5, Stroke::new(1.0, PANEL_EDGE), egui::StrokeKind::Outside);
 

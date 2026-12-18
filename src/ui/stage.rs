@@ -278,12 +278,14 @@ impl App {
         }
         let active = self.rack.session.active_snapshot;
         let gap = 12.0;
-        let (cols, rows) = (3usize, 3usize);
-        let tw = (area.width() - gap * (cols as f32 - 1.0)) / cols as f32;
-        let th = ((area.height() - gap * (rows as f32 - 1.0)) / rows as f32).min(220.0);
         // Plus de 9 scènes : la grille montre la page de la scène en cours.
         let start = active.unwrap_or(0).min(n.saturating_sub(1)) / 9 * 9;
-        for slot in 0..9 {
+        // Trois colonnes fixes (chaque scène garde sa place) ; seulement les rangées utiles.
+        let cols = 3usize;
+        let rows = (n - start).min(9).div_ceil(cols).max(1);
+        let tw = (area.width() - gap * (cols as f32 - 1.0)) / cols as f32;
+        let th = ((area.height() - gap * (rows as f32 - 1.0)) / rows as f32).min(220.0);
+        for slot in 0..rows * cols {
             let k = start + slot;
             let (cx, cy) = (slot % cols, slot / cols);
             let r = Rect::from_min_size(pos2(area.left() + cx as f32 * (tw + gap), area.top() + cy as f32 * (th + gap)), vec2(tw, th));

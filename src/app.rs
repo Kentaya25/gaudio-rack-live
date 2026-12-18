@@ -135,6 +135,8 @@ struct App {
     rack_meters: std::collections::HashMap<u64, [MeterState; 4]>,
     renaming_rack: Option<(usize, String)>,
     confirm_remove_rack: Option<usize>,
+    /// Faire défiler la barre des onglets jusqu'au rack choisi.
+    scroll_to_tab: bool,
 }
 
 /// Pages du mode réglages.
@@ -215,6 +217,7 @@ impl App {
             rack_meters: Default::default(),
             renaming_rack: None,
             confirm_remove_rack: None,
+            scroll_to_tab: false,
         };
         app.start_scan(false);
         if let Some(port) = app.rack.session.midi_input.clone() {
@@ -278,11 +281,17 @@ impl App {
                 Action::Bypass(k, i, b) => self.rack.set_bypass(k, i, b),
                 Action::Editor(k, i) => self.rack.toggle_editor(k, i, self.owner),
                 Action::AddRack => match self.rack.add_rack() {
-                    Ok(_) => self.view = View::Rack,
+                    Ok(_) => {
+                        self.view = View::Rack;
+                        self.scroll_to_tab = true;
+                    }
                     Err(e) => self.rack.info(format!("Impossible d'ajouter un rack : {e:#}")),
                 },
                 Action::DuplicateRack(k) => match self.rack.duplicate_rack(k) {
-                    Ok(_) => self.view = View::Rack,
+                    Ok(_) => {
+                        self.view = View::Rack;
+                        self.scroll_to_tab = true;
+                    }
                     Err(e) => self.rack.info(format!("Copie impossible : {e:#}")),
                 },
                 Action::RemoveRack(k) => {
@@ -295,6 +304,7 @@ impl App {
                 Action::SelectRack(k) => {
                     self.rack.set_current(k);
                     self.view = View::Rack;
+                    self.scroll_to_tab = true;
                     self.confirm_remove = None;
                 }
                 Action::RackOn(k, b) => self.rack.set_rack_on(k, b),
