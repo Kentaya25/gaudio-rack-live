@@ -2,10 +2,12 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod control;
 mod diag;
 mod editor;
 mod engine;
 mod input_stage;
+mod journal;
 mod midi;
 mod rack;
 mod selftest;

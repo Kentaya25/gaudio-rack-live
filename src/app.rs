@@ -9,9 +9,10 @@ use anyhow::{anyhow, Result};
 use eframe::egui::{self, Color32, RichText};
 
 use crate::engine::{self, AudioSettings, DeviceInfo};
+use crate::control::{self, Incoming, Target};
 use crate::midi::{self, MidiIn};
 use crate::rack::Rack;
-use crate::session::{self, Session};
+use crate::session::{self, Scope, Session};
 use crate::vst::module::ClassEntry;
 use crate::vst::scan::{self, PluginCache, ScanEvent};
 
@@ -19,6 +20,8 @@ use crate::vst::scan::{self, PluginCache, ScanEvent};
 mod screens;
 #[path = "ui/stage.rs"]
 mod stage;
+#[path = "ui/live.rs"]
+mod live;
 
 use crate::ui::theme;
 use crate::ui::widgets::{self, Icon, MeterState};
@@ -57,6 +60,12 @@ enum Action {
     SnapUpdate(usize),
     SnapDelete(usize),
     SnapMove(usize, usize),
+    /// Commande de jeu : GO, précédente, coupure, bypass.
+    Run(Target),
+    SetScope(usize, u64, Scope),
+    SetSafe(u64, bool),
+    Learn(Target),
+    EditScene(usize),
     StartAudio,
     StopAudio,
     ApplySettings(AudioSettings),
@@ -81,8 +90,17 @@ struct App {
     devices_host: String,
     midi_ports: Vec<String>,
     midi: Option<MidiIn>,
-    midi_tx: Sender<u8>,
-    midi_rx: Receiver<u8>,
+    midi_tx: Sender<[u8; 3]>,
+    midi_rx: Receiver<[u8; 3]>,
+    /// Commande en attente d'apprentissage : le prochain message MIDI lui est associé.
+    learning: Option<Target>,
+    show_midi: bool,
+    /// Scène ouverte dans la fenêtre de modification (portée, note).
+    editing_scene: Option<usize>,
+    /// Mode scène verrouillé : impossible d'en sortir ou de fermer par erreur.
+    stage_locked: bool,
+    unlock_since: Option<std::time::Instant>,
+    diag_tab: usize,
     meter_states: [MeterState; 4],
     owner: Option<isize>,
     renaming: Option<(usize, String)>,
@@ -111,6 +129,11 @@ impl App {
         let first_launch = !session::session_path().exists();
         let sess: Session = session::read_json(&session::session_path()).unwrap_or_default();
         let mut rack = Rack::new(sess);
+        let abrupt = crate::journal::previous_run_ended_abruptly();
+        rack.info(format!("Démarrage de Gaudio Rack Live {}", env!("CARGO_PKG_VERSION")));
+        if abrupt {
+            rack.info("La séance précédente s'est arrêtée sans fermeture normale (plantage, fin de tâche ou coupure de courant)");
+        }
         rack.begin_restore();
 
         let cache: PluginCache = session::read_json(&session::plugin_cache_path()).unwrap_or_default();
@@ -137,6 +160,12 @@ impl App {
             midi: None,
             midi_tx,
             midi_rx,
+            learning: None,
+            show_midi: false,
+            editing_scene: None,
+            stage_locked: false,
+            unlock_since: None,
+            diag_tab: 0,
             meter_states: Default::default(),
             owner: window_handle(cc),
             renaming: None,
@@ -204,8 +233,19 @@ impl App {
                 Action::SnapNew => self.rack.snapshot_new(),
                 Action::SnapRecall(i) => self.rack.snapshot_recall(i),
                 Action::SnapUpdate(i) => self.rack.snapshot_update(i),
-                Action::SnapDelete(i) => self.rack.snapshot_delete(i),
-                Action::SnapMove(a, b) => self.rack.snapshot_move(a, b),
+                Action::SnapDelete(i) => {
+                    self.rack.snapshot_delete(i);
+                    self.editing_scene = None;
+                }
+                Action::SnapMove(a, b) => {
+                    self.rack.snapshot_move(a, b);
+                    self.editing_scene = None;
+                }
+                Action::Run(t) => self.rack.run(t),
+                Action::SetScope(s, uid, scope) => self.rack.snapshot_set_scope(s, uid, scope),
+                Action::SetSafe(uid, safe) => self.rack.set_recall_safe(uid, safe),
+                Action::Learn(t) => self.start_learning(t),
+                Action::EditScene(i) => self.editing_scene = Some(i),
                 Action::StartAudio => {
                     if let Err(e) = self.rack.start_audio() {
                         self.rack.info(format!("Démarrage audio impossible : {e:#}"));
@@ -284,11 +324,87 @@ impl App {
                 }
             }
         }
-        while let Ok(pc) = self.midi_rx.try_recv() {
-            if self.rack.session.midi_program_change && (pc as usize) < self.rack.session.snapshots.len() {
-                self.rack.snapshot_recall(pc as usize);
+        while let Ok(msg) = self.midi_rx.try_recv() {
+            match control::decode(&msg) {
+                Incoming::Program(pc) => {
+                    if self.rack.session.midi_program_change && (pc as usize) < self.rack.session.snapshots.len() {
+                        self.rack.snapshot_recall(pc as usize);
+                    }
+                }
+                Incoming::Press(trigger) => {
+                    if let Some(target) = self.learning.take() {
+                        control::learn(&mut self.rack.session.midi_bindings, trigger, target);
+                        let what = self.target_label(target);
+                        self.rack.info(format!("MIDI appris : {} → {what}", trigger.label()));
+                        self.rack.mark_dirty();
+                    } else if let Some(target) = control::find(&self.rack.session.midi_bindings, trigger) {
+                        self.rack.run(target);
+                    }
+                }
+                Incoming::Other => {}
             }
         }
+    }
+
+    /// Nom lisible d'une commande (fenêtre MIDI, journal).
+    fn target_label(&self, t: Target) -> String {
+        match t {
+            Target::Next => "Scène suivante (GO)".into(),
+            Target::Previous => "Scène précédente".into(),
+            Target::Mute => "Couper la sortie".into(),
+            Target::Scene(k) => match self.rack.session.snapshots.get(k) {
+                Some(s) => format!("Scène {} « {} »", k + 1, s.name),
+                None => format!("Scène {}", k + 1),
+            },
+            Target::Bypass(uid) => match self.rack.plugins.iter().find(|p| p.uid == uid) {
+                Some(p) => format!("Bypass de {}", p.entry.name),
+                None => "Bypass d'un plugin retiré".into(),
+            },
+        }
+    }
+
+    /// Lance l'apprentissage MIDI d'une commande.
+    fn start_learning(&mut self, t: Target) {
+        if self.midi.is_none() {
+            self.rack.info("Choisis d'abord ton contrôleur MIDI dans Réglages audio");
+            self.show_settings = true;
+            self.draft = self.rack.session.audio.clone();
+            return;
+        }
+        let what = self.target_label(t);
+        self.learning = Some(t);
+        self.show_midi = true;
+        self.rack.status(format!("Appuie sur la pédale ou la touche MIDI pour « {what} »"));
+    }
+
+    /// Raccourcis clavier de jeu (hors saisie de texte). Les touches sont consommées
+    /// pour qu'un bouton qui a le focus ne les reçoive pas en plus.
+    fn shortcuts(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        use egui::{Key, Modifiers};
+        let n = self.rack.session.snapshots.len();
+        ctx.input_mut(|i| {
+            let digits = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
+            for (k, key) in digits.iter().enumerate() {
+                if i.consume_key(Modifiers::NONE, *key) && k < n {
+                    actions.push(Action::SnapRecall(k));
+                }
+            }
+            // GO : Espace, Page suivante ou flèche droite (les télécommandes de présentation
+            // envoient Page suivante / Page précédente : une pédale à petit prix).
+            for key in [Key::Space, Key::PageDown, Key::ArrowRight] {
+                if i.consume_key(Modifiers::NONE, key) {
+                    actions.push(Action::Run(Target::Next));
+                }
+            }
+            for key in [Key::PageUp, Key::ArrowLeft] {
+                if i.consume_key(Modifiers::NONE, key) {
+                    actions.push(Action::Run(Target::Previous));
+                }
+            }
+        });
     }
 }
 
@@ -298,7 +414,7 @@ impl eframe::App for App {
         if self.rack.is_restoring() {
             let left = self.rack.restore_step();
             let total = self.rack.restore_total;
-            self.rack.info(format!("Chargement de la session : {}/{total}", total - left));
+            self.rack.status(format!("Chargement de la session : {}/{total}", total - left));
             ui.ctx().request_repaint();
         } else if self.pending_autostart {
             self.pending_autostart = false;
@@ -317,32 +433,23 @@ impl eframe::App for App {
 
         let mut actions: Vec<Action> = Vec::new();
 
-        // Raccourcis : 1 à 9 rappellent les snapshots (hors saisie de texte).
-        if ctx.memory(|m| m.focused().is_none()) {
-            ctx.input(|i| {
-                let keys = [
-                    egui::Key::Num1,
-                    egui::Key::Num2,
-                    egui::Key::Num3,
-                    egui::Key::Num4,
-                    egui::Key::Num5,
-                    egui::Key::Num6,
-                    egui::Key::Num7,
-                    egui::Key::Num8,
-                    egui::Key::Num9,
-                ];
-                for (k, key) in keys.iter().enumerate() {
-                    if i.key_pressed(*key) && k < self.rack.session.snapshots.len() {
-                        actions.push(Action::SnapRecall(k));
-                    }
-                }
-            });
-        }
+        // Raccourcis : 1 à 9 rappellent les scènes, Espace = GO.
+        self.shortcuts(&ctx, &mut actions);
 
-        // F11 : bascule mode scène / réglages ; Échap quitte le mode scène.
+        // F11 : bascule mode scène / réglages ; Échap quitte le mode scène (ou annule l'apprentissage MIDI).
         let (f11, esc) = ctx.input(|i| (i.key_pressed(egui::Key::F11), i.key_pressed(egui::Key::Escape)));
-        if f11 || (esc && self.stage) {
+        if esc && self.learning.is_some() {
+            self.learning = None;
+            self.rack.status("Apprentissage MIDI annulé");
+        } else if (f11 || (esc && self.stage)) && !(self.stage && self.stage_locked) {
             self.set_stage(&ctx, !self.stage);
+        } else if (f11 || esc) && self.stage {
+            self.rack.status("Mode scène verrouillé : maintiens le bouton « Déverrouiller » pour en sortir");
+        }
+        // Verrouillé : la fenêtre ne se ferme pas par erreur (Alt+F4, croix).
+        if self.stage && self.stage_locked && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.rack.info("Fermeture refusée : le mode scène est verrouillé");
         }
 
         if self.stage {
@@ -361,6 +468,12 @@ impl eframe::App for App {
         }
         if self.show_diag {
             self.diag_window(&ctx);
+        }
+        if self.show_midi {
+            self.midi_window(&ctx);
+        }
+        if self.editing_scene.is_some() {
+            self.scene_window(&ctx, &mut actions);
         }
         self.apply(actions);
     }
@@ -550,6 +663,9 @@ impl App {
             {
                 self.rack.mark_dirty();
             }
+            if ui.button("Commandes MIDI (pédalier, GO, bypass)…").clicked() {
+                self.show_midi = true;
+            }
             ui.separator();
             ui.label(RichText::new("Dossiers VST3 supplémentaires").strong());
             let mut remove = None;
@@ -595,6 +711,35 @@ impl App {
         let report = self.diag.report(&self.rack);
         let mut open = true;
         egui::Window::new("Diagnostic").open(&mut open).default_width(640.0).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.diag_tab, 0, "Trajet du signal");
+                ui.selectable_value(&mut self.diag_tab, 1, "Journal");
+            });
+            ui.separator();
+            if self.diag_tab == 1 {
+                ui.label("Ce qui s'est passé depuis le lancement : scènes, coupures, pannes. Tout est aussi gardé dans journal.txt.");
+                ui.horizontal(|ui| {
+                    if ui.button("Montrer le fichier").clicked() {
+                        #[cfg(windows)]
+                        let _ = std::process::Command::new("explorer")
+                            .arg(format!("/select,{}", session::config_dir().join("journal.txt").display()))
+                            .spawn();
+                    }
+                    if ui.button("Copier").clicked() {
+                        let text: String = self.rack.journal.iter().map(|(t, m)| format!("{t}  {m}\n")).collect();
+                        ui.ctx().copy_text(text);
+                    }
+                });
+                egui::ScrollArea::vertical().max_height(380.0).stick_to_bottom(true).show(ui, |ui| {
+                    for (t, m) in &self.rack.journal {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(t).monospace().color(MUTED));
+                            ui.label(m);
+                        });
+                    }
+                });
+                return;
+            }
             ui.label("Ce texte décrit le trajet du signal. Copie-le et colle-le dans la conversation d'assistance.");
             ui.horizontal(|ui| {
                 if ui.button(RichText::new("Copier le diagnostic").strong()).clicked() {

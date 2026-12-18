@@ -20,18 +20,35 @@ pub struct SlotConfig {
     pub ctrl: String,
 }
 
+/// Ce qu'une scène modifie sur un plugin.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Scope {
+    /// Réglages et bypass.
+    #[default]
+    Full,
+    /// Seulement allumé ou contourné : les réglages restent tels quels.
+    BypassOnly,
+    /// La scène ne touche pas à ce plugin.
+    Ignore,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SnapEntry {
     pub uid: u64,
     pub bypass: bool,
     pub comp: String,
     pub ctrl: String,
+    #[serde(default)]
+    pub scope: Scope,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Snapshot {
     pub name: String,
     pub entries: Vec<SnapEntry>,
+    /// Pense-bête affiché en mode scène (« couplet 2 : reverb longue »).
+    #[serde(default)]
+    pub note: String,
 }
 
 fn one() -> f32 {
@@ -63,6 +80,12 @@ pub struct Session {
     pub midi_program_change: bool,
     #[serde(default)]
     pub next_uid: u64,
+    /// Plugins protégés : aucune scène ne les modifie (identifiants des modules).
+    #[serde(default)]
+    pub recall_safe: Vec<u64>,
+    /// Commandes MIDI apprises (pédalier, contrôleur).
+    #[serde(default)]
+    pub midi_bindings: Vec<crate::control::Binding>,
 }
 
 impl Default for Session {
@@ -78,11 +101,19 @@ impl Default for Session {
             midi_input: None,
             midi_program_change: true,
             next_uid: 1,
+            recall_safe: Vec::new(),
+            midi_bindings: Vec::new(),
         }
     }
 }
 
 pub fn config_dir() -> PathBuf {
+    // Profil d'essai (développement) : réglages rangés à part, sans toucher à la vraie session.
+    if let Some(dir) = std::env::var_os("GAUDIO_RACK_LIVE_PROFIL").filter(|d| !d.is_empty()) {
+        let d = PathBuf::from(dir);
+        let _ = std::fs::create_dir_all(&d);
+        return d;
+    }
     let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
     let d = base.join("Gaudio Rack Live");
     adopt_previous(&base.join("RackLive"), &d);
@@ -105,6 +136,26 @@ fn adopt_previous(old: &Path, new: &Path) {
                 let _ = std::fs::copy(e.path(), new.join(e.file_name()));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod compat_tests {
+    use super::*;
+
+    /// Une session de la version 0.5 (sans portée, note, protection ni MIDI appris) se relit telle quelle.
+    #[test]
+    fn reads_a_0_5_session() {
+        let json = r#"{"slots":[],"snapshots":[{"name":"Couplet","entries":[{"uid":3,"bypass":true,"comp":"AA==","ctrl":""}]}],
+                       "active_snapshot":0,"midi_program_change":true,"next_uid":4}"#;
+        let s: Session = serde_json::from_str(json).unwrap();
+        let e = &s.snapshots[0].entries[0];
+        assert_eq!(e.scope, Scope::Full, "les anciennes scènes modifient tout, comme avant");
+        assert!(s.snapshots[0].note.is_empty());
+        assert!(s.recall_safe.is_empty() && s.midi_bindings.is_empty());
+        // Et la nouvelle forme fait l'aller-retour.
+        let back: Session = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.snapshots[0].name, "Couplet");
     }
 }
 

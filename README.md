@@ -2,7 +2,7 @@
 
 Hôte de plugins VST3 léger pour le live et le stream, sous Windows.
 Une entrée → une chaîne de plugins → une sortie, avec des scènes rappelables
-à la souris, au clavier (1 à 9) ou en MIDI (Program Change).
+à la souris, au clavier (1 à 9, Espace pour GO) ou au pédalier MIDI.
 Pilotes audio : **WASAPI** (toutes les cartes son) et **ASIO** (latence minimale).
 
 ![Fenêtre principale](docs/capture.png)
@@ -80,18 +80,50 @@ Les réglages sont enregistrés dans
 - **Capturer une scène** : enregistre les réglages de tous les plugins
   ainsi que leur bypass.
 - **Rappeler** : clic sur le nom, ou touches **1 à 9** du clavier.
-- Clic droit sur une scène : renommer, remplacer par les réglages actuels, déplacer, supprimer.
+- **GO** : **Espace**, **Page suivante** ou flèche droite passe à la scène suivante ;
+  **Page précédente** ou flèche gauche revient en arrière. Une télécommande de
+  présentation (qui envoie Page suivante / précédente) fait une pédale à petit prix.
+  GO ne revient jamais tout seul au début de la liste.
+- Clic droit sur une scène : renommer, **modifier**, apprendre une commande MIDI,
+  remplacer par les réglages actuels, déplacer, supprimer.
+- **Modifier une scène** : une note (pense-bête affiché en mode scène) et, pour chaque
+  plugin, ce que la scène change : *réglages et bypass*, *bypass seulement* ou
+  *ne pas toucher*.
+- **Protéger un plugin** (clic droit sur le module) : aucune scène ne le modifie.
+  Pratique pour un limiteur de sortie.
+- **Rappel léger** : un plugin déjà réglé comme dans la scène n'est pas rechargé,
+  seul son bypass change. Le rappel est alors instantané et inaudible.
 - Double-clic sur un nom pour le renommer.
-- **MIDI** : choisis ton contrôleur. Un Program Change 0 rappelle la scène 1,
-  un Program Change 1 rappelle la scène 2, et ainsi de suite.
 
 Les scènes suivent les plugins, pas leur position : tu peux réordonner la chaîne
 sans casser tes scènes.
 
+### Commandes MIDI
+
+Choisis ton contrôleur dans **Réglages audio**, puis ouvre **Commandes MIDI** :
+clique sur « Apprendre » en face d'une commande (scène suivante, précédente,
+couper la sortie, une scène, le bypass d'un plugin), puis appuie sur ta pédale ou ta
+touche. Une note, ou un CC à 64 et plus, déclenche la commande. Un Program Change 0
+rappelle toujours la scène 1, un Program Change 1 la scène 2, et ainsi de suite.
+
 ### Mode scène
 
-**F11** passe en plein écran pour jouer : grandes tuiles de scènes, état de la chaîne, gros vu-mètres et
-bouton **Couper la sortie**. Rien ne s'y modifie par erreur. **Échap** ou **F11** pour revenir aux réglages.
+**F11** passe en plein écran pour jouer : scène en cours avec sa note, scène suivante
+et gros bouton **GO**, tuiles de scènes, état de la chaîne, gros vu-mètres et
+bouton **Couper la sortie**. Rien ne s'y modifie par erreur. **Échap** ou **F11** pour
+revenir aux réglages.
+
+**Verrouiller** bloque Échap, F11 et la fermeture de la fenêtre (Alt+F4, croix) pendant
+le concert ; les scènes, GO et la coupure restent actifs. Pour déverrouiller,
+maintiens le bouton 1,5 seconde.
+
+### Journal
+
+**Diagnostic › Journal** liste ce qui s'est passé depuis le lancement : scènes
+rappelées (avec leur durée), coupures audio, pannes de carte, commandes MIDI.
+Tout est aussi gardé dans `journal.txt`, dans le dossier des réglages. Si la séance
+précédente s'est arrêtée brutalement (plantage, coupure de courant), Gaudio Rack Live
+le signale au lancement suivant.
 
 ### Envoyer le son vers OBS
 
@@ -132,8 +164,8 @@ d'état est vérifiée. Les plugins en échec sont signalés.
 - **WASAPI partagé** ajoute environ 10 à 20 ms de latence. Pour le stream, c'est
   sans importance. Pour un retour casque, utilise ASIO : en ASIO, Gaudio Rack Live
   n'ajoute aucune latence en plus de celle du pilote.
-- Une seule chaîne stéréo. Pas encore de MIDI vers les plugins (seuls les Program
-  Change servent aux scènes).
+- Une seule chaîne stéréo. Pas encore de MIDI vers les plugins (le MIDI sert aux
+  scènes, au GO, à la coupure et aux bypass).
 
 ## Compiler soi-même (optionnel)
 

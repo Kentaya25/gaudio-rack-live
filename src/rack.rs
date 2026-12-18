@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, Result};
 
 use crate::engine::{AudioSettings, Command, Engine, MAX_CHAIN};
-use crate::session::{self, b64, unb64, Session, SlotConfig, SnapEntry, Snapshot};
+use crate::control::{self, Target};
+use crate::session::{self, b64, unb64, Scope, Session, SlotConfig, SnapEntry, Snapshot};
 use crate::vst::module::ClassEntry;
 use crate::vst::plugin::{AudioSlot, PluginInstance};
 
@@ -18,6 +19,11 @@ pub struct Rack {
     pub plugins: Vec<PluginInstance>,
     pub session: Session,
     pub log: Vec<(Instant, String)>,
+    /// Événements datés (heure, message), aussi écrits dans journal.txt.
+    pub journal: std::collections::VecDeque<(String, String)>,
+    /// Coupures audio déjà notées dans le journal.
+    cuts_logged: u32,
+    last_cuts_note: Instant,
     /// Plugins retirés dont le slot audio n'est pas encore revenu.
     zombies: Vec<PluginInstance>,
     last_restart_try: Option<Instant>,
@@ -39,6 +45,20 @@ pub fn db_to_gain(db: f32) -> f32 {
     }
 }
 
+fn plural(n: usize) -> &'static str {
+    if n > 1 {
+        "s"
+    } else {
+        ""
+    }
+}
+
+/// Faut-il recharger l'état d'un plugin pour qu'il corresponde à la scène ?
+/// Un état vide dans la scène ne change rien (le plugin ne l'a pas fourni à la capture).
+pub fn needs_reload(scene_comp: &[u8], scene_ctrl: &[u8], cur_comp: &[u8], cur_ctrl: &[u8]) -> bool {
+    (!scene_comp.is_empty() && scene_comp != cur_comp) || (!scene_ctrl.is_empty() && scene_ctrl != cur_ctrl)
+}
+
 impl Rack {
     pub fn new(session: Session) -> Rack {
         let mut r = Rack {
@@ -46,6 +66,9 @@ impl Rack {
             plugins: Vec::new(),
             session,
             log: Vec::new(),
+            journal: Default::default(),
+            cuts_logged: 0,
+            last_cuts_note: Instant::now(),
             zombies: Vec::new(),
             last_restart_try: None,
             retry_delay: Duration::from_secs(3),
@@ -59,7 +82,20 @@ impl Rack {
         r
     }
 
+    /// Message affiché en bas de l'écran et noté dans le journal.
     pub fn info(&mut self, msg: impl Into<String>) {
+        let m = msg.into();
+        let (date, time) = crate::journal::now();
+        crate::journal::append(&date, &time, &m);
+        self.journal.push_back((time, m.clone()));
+        if self.journal.len() > 500 {
+            self.journal.pop_front();
+        }
+        self.status(m);
+    }
+
+    /// Message passager (progression) : affiché, mais pas noté dans le journal.
+    pub fn status(&mut self, msg: impl Into<String>) {
         let m = msg.into();
         log::info!("{m}");
         self.log.push((Instant::now(), m));
@@ -305,6 +341,7 @@ impl Rack {
         let mut inst = self.plugins.remove(i);
         inst.editor = None;
         let name = inst.entry.name.clone();
+        let uid = inst.uid;
         if inst.is_active() && !self.pull_from_audio(inst.uid) {
             // Le thread audio ne l'a pas encore rendu : on le garde de côté.
             inst.flags.bypass.store(true, Ordering::Relaxed);
@@ -312,6 +349,8 @@ impl Rack {
         } else {
             drop(inst);
         }
+        self.session.recall_safe.retain(|u| *u != uid);
+        self.session.midi_bindings.retain(|b| b.target != Target::Bypass(uid));
         self.info(format!("Retiré : {name}"));
         self.mark_dirty();
         self.save();
@@ -385,28 +424,33 @@ impl Rack {
     // Snapshots
     // -----------------------------------------------------------------------
 
+    fn capture_one(p: &PluginInstance, scope: Scope) -> SnapEntry {
+        let (c, k) = p.get_states();
+        SnapEntry { uid: p.uid, bypass: p.flags.bypass.load(Ordering::Relaxed), comp: b64(&c), ctrl: b64(&k), scope }
+    }
+
     fn capture(&self) -> Vec<SnapEntry> {
-        self.plugins
-            .iter()
-            .map(|p| {
-                let (c, k) = p.get_states();
-                SnapEntry { uid: p.uid, bypass: p.flags.bypass.load(Ordering::Relaxed), comp: b64(&c), ctrl: b64(&k) }
-            })
-            .collect()
+        self.plugins.iter().map(|p| Self::capture_one(p, Scope::Full)).collect()
     }
 
     pub fn snapshot_new(&mut self) {
         let n = self.session.snapshots.len() + 1;
         let entries = self.capture();
-        self.session.snapshots.push(Snapshot { name: format!("Scène {n}"), entries });
+        self.session.snapshots.push(Snapshot { name: format!("Scène {n}"), entries, note: String::new() });
         self.session.active_snapshot = Some(self.session.snapshots.len() - 1);
         self.info(format!("Scène {n} capturée"));
         self.save();
     }
 
     pub fn snapshot_update(&mut self, idx: usize) {
-        let entries = self.capture();
+        let mut entries = self.capture();
         if let Some(s) = self.session.snapshots.get_mut(idx) {
+            // La portée choisie pour chaque plugin est gardée ; les nouveaux plugins entrent en entier.
+            for e in entries.iter_mut() {
+                if let Some(old) = s.entries.iter().find(|o| o.uid == e.uid) {
+                    e.scope = old.scope;
+                }
+            }
             s.entries = entries;
             let name = s.name.clone();
             self.session.active_snapshot = Some(idx);
@@ -437,19 +481,114 @@ impl Rack {
         }
     }
 
+    /// Rappel d'une scène. Seuls les plugins dans sa portée et non protégés changent.
+    /// Rappel léger : un plugin dont les réglages sont déjà ceux de la scène n'est pas
+    /// rechargé (pas de suspension, rien d'audible) ; seul son bypass est appliqué.
     pub fn snapshot_recall(&mut self, idx: usize) {
         let Some(snap) = self.session.snapshots.get(idx).cloned() else { return };
         let t0 = Instant::now();
+        let (mut reloaded, mut protected) = (0usize, 0usize);
         for e in &snap.entries {
-            if let Some(i) = self.plugins.iter().position(|p| p.uid == e.uid) {
-                let (c, k) = (unb64(&e.comp), unb64(&e.ctrl));
-                self.with_suspended(i, |p| p.set_states(&c, &k));
-                self.plugins[i].flags.bypass.store(e.bypass, Ordering::Relaxed);
+            if e.scope == Scope::Ignore {
+                continue;
             }
+            let Some(i) = self.plugins.iter().position(|p| p.uid == e.uid) else { continue };
+            if self.session.recall_safe.contains(&e.uid) {
+                protected += 1;
+                continue;
+            }
+            if e.scope == Scope::Full {
+                let (c, k) = (unb64(&e.comp), unb64(&e.ctrl));
+                let (cur_c, cur_k) = self.plugins[i].get_states();
+                if needs_reload(&c, &k, &cur_c, &cur_k) {
+                    self.with_suspended(i, |p| p.set_states(&c, &k));
+                    reloaded += 1;
+                }
+            }
+            self.plugins[i].flags.bypass.store(e.bypass, Ordering::Relaxed);
         }
         self.session.active_snapshot = Some(idx);
         self.mark_dirty();
-        self.info(format!("Scène « {} » rappelée ({} ms)", snap.name, t0.elapsed().as_millis()));
+        let mut msg = format!("Scène {} « {} » rappelée en {} ms", idx + 1, snap.name, t0.elapsed().as_millis());
+        if reloaded > 0 {
+            msg += &format!(", {reloaded} plugin{} rechargé{}", plural(reloaded), plural(reloaded));
+        }
+        if protected > 0 {
+            msg += &format!(", {protected} protégé{}", plural(protected));
+        }
+        self.info(msg);
+    }
+
+    /// GO : scène suivante (jamais de retour automatique au début).
+    pub fn scene_next(&mut self) {
+        let n = self.session.snapshots.len();
+        match control::next_scene(self.session.active_snapshot, n) {
+            Some(k) => self.snapshot_recall(k),
+            None if n == 0 => self.info("Aucune scène à rappeler"),
+            None => self.info("Dernière scène : pas de suivante"),
+        }
+    }
+
+    pub fn scene_previous(&mut self) {
+        match control::previous_scene(self.session.active_snapshot, self.session.snapshots.len()) {
+            Some(k) => self.snapshot_recall(k),
+            None => self.info("Pas de scène précédente"),
+        }
+    }
+
+    /// Change ce qu'une scène modifie sur un plugin. Un plugin absent de la scène
+    /// y entre avec ses réglages actuels.
+    pub fn snapshot_set_scope(&mut self, idx: usize, uid: u64, scope: Scope) {
+        let Some(p) = self.plugins.iter().find(|p| p.uid == uid) else { return };
+        let Some(s) = self.session.snapshots.get_mut(idx) else { return };
+        match s.entries.iter_mut().find(|e| e.uid == uid) {
+            Some(e) => e.scope = scope,
+            None if scope != Scope::Ignore => s.entries.push(Self::capture_one(p, scope)),
+            None => {}
+        }
+        self.mark_dirty();
+    }
+
+    pub fn is_recall_safe(&self, uid: u64) -> bool {
+        self.session.recall_safe.contains(&uid)
+    }
+
+    /// Protège un plugin : plus aucune scène ne le modifie (limiteur de sortie…).
+    pub fn set_recall_safe(&mut self, uid: u64, safe: bool) {
+        self.session.recall_safe.retain(|u| *u != uid);
+        if safe {
+            self.session.recall_safe.push(uid);
+        }
+        if let Some(p) = self.plugins.iter().find(|p| p.uid == uid) {
+            let name = p.entry.name.clone();
+            self.info(if safe { format!("{name} protégé : les scènes ne le modifient plus") } else { format!("{name} n'est plus protégé") });
+        }
+        self.mark_dirty();
+    }
+
+    pub fn toggle_mute(&mut self) {
+        let m = !self.engine.controls.mute.load(Ordering::Relaxed);
+        self.engine.controls.mute.store(m, Ordering::Relaxed);
+        self.info(if m { "Sortie coupée" } else { "Sortie rétablie" });
+    }
+
+    /// Exécute une commande (touche, pédale MIDI).
+    pub fn run(&mut self, target: Target) {
+        match target {
+            Target::Next => self.scene_next(),
+            Target::Previous => self.scene_previous(),
+            Target::Scene(k) if k < self.session.snapshots.len() => self.snapshot_recall(k),
+            Target::Scene(k) => self.info(format!("Scène {} : elle n'existe pas", k + 1)),
+            Target::Mute => self.toggle_mute(),
+            Target::Bypass(uid) => {
+                if let Some(i) = self.plugins.iter().position(|p| p.uid == uid) {
+                    let b = !self.plugins[i].flags.bypass.load(Ordering::Relaxed);
+                    self.set_bypass(i, b);
+                    let name = self.plugins[i].entry.name.clone();
+                    self.info(format!("{name} {}", if b { "contourné" } else { "réactivé" }));
+                }
+            }
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -509,6 +648,22 @@ impl Rack {
             }
         }
 
+        // Coupures audio : notées dans le journal, regroupées (au plus une ligne toutes les 10 s).
+        let m = &self.engine.meters;
+        let cuts = m.underruns.load(Ordering::Relaxed) + m.xruns.load(Ordering::Relaxed);
+        if cuts < self.cuts_logged {
+            self.cuts_logged = 0; // compteurs remis à zéro (redémarrage audio)
+        }
+        if cuts > self.cuts_logged && self.last_cuts_note.elapsed() > Duration::from_secs(10) {
+            let new = cuts - self.cuts_logged;
+            self.cuts_logged = cuts;
+            self.last_cuts_note = Instant::now();
+            let (date, time) = crate::journal::now();
+            let msg = format!("{new} coupure{} audio (total {cuts})", plural(new as usize));
+            crate::journal::append(&date, &time, &msg);
+            self.journal.push_back((time, msg));
+        }
+
         if self.dirty && self.last_autosave.elapsed() > Duration::from_secs(5) {
             self.save();
         }
@@ -546,6 +701,20 @@ impl Rack {
             p.editor = None;
         }
         self.stop_audio();
+        self.info(crate::journal::CLOSED);
+    }
+}
+
+#[cfg(test)]
+mod reload_tests {
+    use super::needs_reload;
+
+    #[test]
+    fn light_recall_only_when_states_match() {
+        assert!(!needs_reload(b"abc", b"", b"abc", b"xyz"), "contrôleur absent de la scène : ignoré");
+        assert!(needs_reload(b"abc", b"", b"abd", b""));
+        assert!(needs_reload(b"abc", b"k1", b"abc", b"k2"));
+        assert!(!needs_reload(b"", b"", b"abc", b"k"), "scène sans état : rien à recharger");
     }
 }
 

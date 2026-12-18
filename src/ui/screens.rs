@@ -7,6 +7,7 @@ use std::time::Duration;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Frame, Margin, Rect, RichText, Sense, Stroke, UiBuilder};
 
 use super::{Action, App};
+use crate::control::Target;
 use crate::engine;
 use crate::ui::theme::*;
 use crate::ui::widgets::{self, Icon, MeterState};
@@ -162,14 +163,15 @@ impl App {
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
                         ui.label(RichText::new("Scènes").font(FontId::new(16.0, strong())).color(INK));
-                        ui.label(RichText::new("touches 1 à 9").size(13.0).color(INK_FAINT));
+                        ui.label(RichText::new("1 à 9 · Espace : GO").size(13.0).color(INK_FAINT));
                     });
                     ui.add_space(10.0);
                     let active = self.rack.session.active_snapshot;
                     let n = self.rack.session.snapshots.len();
+                    let right_w = widgets::hw_button_width(ui, "Précédente") + widgets::hw_button_width(ui, "GO  Suivante") + 24.0;
                     egui::ScrollArea::horizontal()
                         .auto_shrink([false, true])
-                        .max_width(ui.available_width() - 190.0)
+                        .max_width(ui.available_width() - right_w)
                         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                         .show(ui, |ui| {
                         ui.horizontal(|ui| {
@@ -191,8 +193,10 @@ impl App {
                                         continue;
                                     }
                                 }
+                                let note = self.rack.session.snapshots[i].note.clone();
+                                let hint = "Clic : rappeler · double-clic : renommer · clic droit : modifier, MIDI, déplacer, supprimer";
                                 let resp = widgets::scene_button(ui, i + 1, &name, active == Some(i), 150.0)
-                                    .on_hover_text("Clic : rappeler · clic droit : renommer, mettre à jour, déplacer, supprimer");
+                                    .on_hover_text(if note.trim().is_empty() { hint.to_string() } else { format!("{}\n\n{hint}", note.trim()) });
                                 if resp.clicked() {
                                     actions.push(Action::SnapRecall(i));
                                 }
@@ -210,6 +214,14 @@ impl App {
                                     }
                                     if ui.button("Renommer").clicked() {
                                         self.renaming = Some((i, name.clone()));
+                                        ui.close();
+                                    }
+                                    if ui.button("Modifier : ce qu'elle change, note…").clicked() {
+                                        actions.push(Action::EditScene(i));
+                                        ui.close();
+                                    }
+                                    if ui.button("Apprendre une commande MIDI").clicked() {
+                                        actions.push(Action::Learn(Target::Scene(i)));
                                         ui.close();
                                     }
                                     ui.separator();
@@ -237,13 +249,30 @@ impl App {
                         });
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                        ui.add_space(0.0);
-                        if widgets::hw_button(ui, "Capturer une scène", None)
-                            .on_hover_text("Enregistre les réglages et le bypass de tous les modules")
-                            .clicked()
-                        {
-                            actions.push(Action::SnapNew);
-                        }
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 6.0;
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                                if widgets::hw_button(ui, "Capturer une scène", None)
+                                    .on_hover_text("Enregistre les réglages et le bypass de tous les modules")
+                                    .clicked()
+                                {
+                                    actions.push(Action::SnapNew);
+                                }
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                                let next = crate::control::next_scene(active, n);
+                                let go = widgets::hw_button(ui, "GO  Suivante", next.map(|_| LED_GREEN)).on_hover_text(match next {
+                                    Some(k) => format!("Rappelle la scène {} « {} » (Espace)", k + 1, self.rack.session.snapshots[k].name),
+                                    None => "Pas de scène suivante".to_string(),
+                                });
+                                if go.clicked() {
+                                    actions.push(Action::Run(Target::Next));
+                                }
+                                if widgets::hw_button(ui, "Précédente", None).on_hover_text("Page précédente ou flèche gauche").clicked() {
+                                    actions.push(Action::Run(Target::Previous));
+                                }
+                            });
+                        });
                     });
                 });
             });
@@ -588,6 +617,8 @@ impl App {
         let vendor = plug.entry.vendor.clone();
         let editor_open = plug.editor.is_some();
         let has_editor = plug.has_editor();
+        let uid = plug.uid;
+        let safe = self.rack.is_recall_safe(uid);
         let latency_ms = self.rack.engine.running.as_ref().map(|nn| plug.latency as f32 * 1000.0 / nn.sample_rate as f32).unwrap_or(0.0);
 
         let inner = Rect::from_min_max(pos2(r.left() + EAR + 10.0, r.top()), pos2(r.right() - EAR - 8.0, r.bottom()));
@@ -647,6 +678,19 @@ impl App {
                     ui.close();
                 }
                 ui.separator();
+                if ui
+                    .button(if safe { "Ne plus protéger des scènes" } else { "Protéger des scènes" })
+                    .on_hover_text("Protégé : aucune scène ne modifie ce plugin (pratique pour un limiteur de sortie)")
+                    .clicked()
+                {
+                    actions.push(Action::SetSafe(uid, !safe));
+                    ui.close();
+                }
+                if ui.button("Apprendre une commande MIDI (bypass)").clicked() {
+                    actions.push(Action::Learn(Target::Bypass(uid)));
+                    ui.close();
+                }
+                ui.separator();
                 if ui.add_enabled(i > 0, egui::Button::new("Monter")).clicked() {
                     actions.push(Action::Move(i, i - 1));
                     ui.close();
@@ -677,7 +721,7 @@ impl App {
             } else {
                 name_resp.on_hover_text("Clic droit : actions");
             }
-            let sub = if faulted {
+            let mut sub = if faulted {
                 "en erreur, contourné".to_string()
             } else if nans > 0 {
                 "valeurs invalides contournées".to_string()
@@ -688,6 +732,9 @@ impl App {
             } else {
                 vendor.clone()
             };
+            if safe {
+                sub += ", protégé des scènes";
+            }
             // Sous-titre coupé à la largeur du nom, jamais sous les boutons.
             p.with_clip_rect(nr.expand2(vec2(0.0, 12.0))).text(
                 pos2(nr.left(), nr.center().y + 12.0),

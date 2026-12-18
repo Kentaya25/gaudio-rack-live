@@ -1,7 +1,26 @@
 # Nouveautés
 
-## Prochaine version : Gaudio Rack Live
+## Version 0.6 : Gaudio Rack Live, compagnon de scène
 
+- **GO** : Espace, Page suivante ou flèche droite rappelle la scène suivante ; Page
+  précédente ou flèche gauche, la précédente. Boutons « Précédente » et « GO Suivante »
+  sous les scènes.
+- **Scènes plus fines** : pour chaque plugin, une scène change les réglages et le bypass,
+  le bypass seulement, ou rien du tout. Chaque scène a une note (pense-bête).
+- **Plugins protégés** : clic droit sur un module, « Protéger des scènes ». Aucune scène
+  ne le modifie plus.
+- **Rappel léger** : un plugin déjà réglé comme dans la scène n'est pas rechargé ; le
+  temps de rappel et le nombre de plugins rechargés s'affichent.
+- **Commandes MIDI apprises** : scène suivante, précédente, coupure, une scène précise,
+  bypass d'un plugin. « Apprendre », puis appuyer sur la pédale (note ou CC).
+- **Mode scène** : bandeau « en cours » avec la note, scène suivante et gros bouton GO ;
+  au-delà de 9 scènes, la grille suit la scène en cours.
+- **Verrouillage du mode scène** : Échap, F11 et la fermeture de la fenêtre sont bloqués ;
+  on déverrouille en maintenant le bouton 1,5 s.
+- **Journal** daté (Diagnostic › Journal, et journal.txt) : scènes, coupures, pannes,
+  commandes. Un arrêt brutal de la séance précédente est signalé au lancement.
+- Correction : un nom de scène trop long pouvait figer l'affichage du mode scène.
+- Les sessions 0.5 se relisent telles quelles (les anciennes scènes modifient tout, comme avant).
 - Nouveau nom, et visuel commun aux outils Gaudio (police Inter Tight).
 - Mode scène en plein écran (F11).
 - Les réglages de RackLive sont repris au premier lancement ; l'ancien dossier n'est pas modifié.
