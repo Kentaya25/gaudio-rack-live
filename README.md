@@ -54,8 +54,8 @@ Les réglages sont enregistrés dans
      carte en fournit un. En ASIO, choisis ton pilote, puis coche « Utiliser les
      entrées » : un seul pilote ASIO peut être actif à la fois, donc l'entrée et
      la sortie viennent du même.
-   - **Entrée** : ton interface audio. Pour un micro, choisis son canal puis clique
-     sur **Mono** (même canal à gauche et à droite).
+   - **Entrée** : ton interface audio. Le canal du micro se choisit ensuite dans la page
+     **Routage** (un canal en mono, ou une paire en stéréo).
    - **Sortie** : ce qui part vers OBS (la sortie de ton interface).
    - **Fréquence** : « Auto » convient presque toujours (celle du périphérique, avec
      conversion si l'entrée en utilise une autre).
@@ -76,6 +76,22 @@ Les réglages sont enregistrés dans
   (avec confirmation).
 - **Couper** (en haut à droite) : coupe instantanément toute la sortie.
 - Les vu-mètres affichent l'entrée et la sortie en dBFS. Le trait marque -18 dBFS.
+
+### Plusieurs racks
+
+- **+ Rack** ajoute un rack vide (sur la première entrée libre). Chaque rack a son nom, sa
+  couleur, sa chaîne de plugins, son gain d'entrée et son volume. Clic sur un onglet : ce rack ;
+  double-clic : renommer ; clic droit : couleur, dupliquer, déplacer, retirer, commandes MIDI.
+- **ON** éteint le traitement (le signal passe tel quel), **COUPER** coupe le rack, **SOLO**
+  ne laisse sonner que les racks en solo.
+- **Routage** : pour chaque rack, une entrée (un canal en mono ou une paire en stéréo) et une ou
+  plusieurs sorties. Une même entrée peut nourrir plusieurs racks ; plusieurs racks sur une même
+  sortie s'additionnent.
+- **Aligner les sorties** (coché par défaut) : sur une même sortie, les racks rapides sont
+  retardés pour attendre le plus lent, sinon le mélange sonne « creux » (filtre en peigne). Le
+  retard ajouté s'affiche dans Routage. Décoche-la si chaque rack part vers une sortie à part et
+  que tu veux la latence la plus basse partout (retours de scène).
+- **Vue d'ensemble** : tous les racks côte à côte, avec leurs niveaux et leurs plugins.
 
 ### Scènes
 

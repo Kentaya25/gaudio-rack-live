@@ -131,10 +131,11 @@ le rack le plus lent décale le son et crée un filtre en peigne.
 
 #### Étapes
 
-1. **Moteur et routage** : plusieurs racks dans le moteur, une entrée vers plusieurs racks,
+1. ✓ (0.7.0) **Moteur et routage** : plusieurs racks dans le moteur, une entrée vers plusieurs racks,
    sorties qui s'additionnent, « Aligner les sorties ». L'écran actuel reste celui du rack choisi.
-2. **Vue d'ensemble et page Routage**, couleur par rack.
-3. **Scènes et MIDI par rack**, mode scène multi-racks.
+2. ✓ (0.7.0) **Vue d'ensemble et page Routage**, couleur par rack.
+3. En partie (0.7.0) : MIDI pour allumer ou couper un rack, scènes qui couvrent tous les racks,
+   mode scène avec un bandeau par rack. Reste : scènes limitées à un rack, solo en MIDI.
 4. **Revisite graphique** de l'ensemble (voir « En attente »).
 5. Plus tard : envois vers un rack d'effets partagé ; plugins isolés en option.
 
@@ -199,20 +200,19 @@ Trois étapes, de la plus simple à la plus lourde :
 | Version | Thème | Contenu | Taille |
 |---|---|---|---|
 | **0.6** ✓ (0.6.1 publiée) | Compagnon de scène | Scènes avec portée, protection, rappel léger et notes ; bouton GO ; *MIDI learn* (scènes, bypass, coupure) ; verrouillage du mode scène ; journal | moyenne |
-| **0.7** | Spectacle | Fichier de spectacle (export, import, versions) ; setlist ; presets de plugins et de racks ; contrôles rapides | moyenne |
-| **0.8** | Fiabilité prouvée | Page Santé et liste « prêt pour le live » ; mode répétition et rapport d'endurance ; gardien et démarrage sans risque | moyenne |
-| **0.9** | Confort | Télécommande sur téléphone ; second écran ; fondus entre scènes | moyenne |
-| **1.0** | Multi-racks | Plusieurs racks (une entrée vers plusieurs racks, plusieurs racks vers une sortie), routage, « Aligner les sorties », vue d'ensemble ; envois et plugins isolés ensuite (plan en 3.4) | grosse |
+| **0.7** ✓ (0.7.0) | Multi-racks | Plusieurs racks (une entrée vers plusieurs racks, plusieurs racks vers une sortie), routage, « Aligner les sorties », vue d'ensemble ; envois et plugins isolés ensuite (plan en 3.4) | grosse |
+| **0.8** | Spectacle | Fichier de spectacle (export, import, versions) ; setlist ; presets de plugins et de racks ; contrôles rapides | moyenne |
+| **0.9** | Fiabilité prouvée | Page Santé et liste « prêt pour le live » ; mode répétition et rapport d'endurance ; gardien et démarrage sans risque | moyenne |
+| **1.0** | Confort | Télécommande sur téléphone ; second écran ; fondus entre scènes | moyenne |
 
-La 0.6 apporte le plus pour un usage en solo (voix, stream) avec le moins de risque pour le moteur,
-qui ne change pas. Le multi-racks vient en dernier, quand le reste est solide.
+Le multi-racks devait venir en dernier ; Guillaume a décidé le 18/12 de l'avancer : il arrive en 0.7.
 
 ### En attente (demandé par Guillaume le 18/12)
 
-- **Meilleure gestion des racks** : plusieurs racks, chacun avec une allure un peu différente pour les reconnaître d'un coup d'œil. Plan détaillé en 3.4.
+- ~~Meilleure gestion des racks~~ : fait en 0.7.0 (plan en 3.4).
 - **Revisite graphique** de l'interface.
 
-À reprendre quand Guillaume le décide ; rien n'est commencé.
+À reprendre quand Guillaume le décide.
 
 ## Sources
 

@@ -1,5 +1,26 @@
 # Nouveautés
 
+## Version 0.7.0 : plusieurs racks
+
+- **Plusieurs racks**, chacun avec son nom, sa couleur et sa chaîne de plugins.
+  « + Rack » ajoute un rack vide ; clic droit sur son onglet : renommer, couleur, dupliquer
+  (mêmes plugins et réglages), déplacer, retirer.
+- **N'importe quelle entrée** de la carte, en mono ou en stéréo. La même entrée peut nourrir
+  plusieurs racks (voix sèche d'un côté, voix traitée de l'autre).
+- **Plusieurs racks vers la même sortie** s'additionnent ; un rack peut aussi partir vers
+  plusieurs sorties.
+- **Par rack** : gain d'entrée, volume, ON (éteint, le signal passe sans traitement), coupure
+  et solo.
+- **Aligner les sorties** (coché par défaut) : sur une même sortie, les racks rapides attendent
+  le plus lent, pour éviter l'effet de filtre en peigne. Le retard ajouté s'affiche.
+- **Vue d'ensemble** : tous les racks en colonnes, avec leurs niveaux, leurs plugins (clic sur la
+  diode : bypass, clic sur le nom : interface), leur latence et leur charge.
+- **Routage** : l'entrée et les sorties de chaque rack, la case « Aligner les sorties », et un
+  résumé de ce qui arrive sur chaque sortie avec sa latence.
+- **Commandes MIDI** pour allumer ou couper un rack (clic droit sur l'onglet, ou fenêtre MIDI).
+- Les scènes et le mode scène couvrent tous les racks ; le mode scène affiche chaque rack dans sa couleur.
+- Les canaux ne se choisissent plus dans les Réglages audio : chaque rack a les siens (page Routage).
+- Une session 0.6 s'ouvre telle quelle dans « Rack 1 ».
 ## Version 0.6.1 : écran allégé
 
 - Écran allégé : les phrases d'aide permanentes disparaissent ; au survol, la petite ligne en bas dit à quoi sert l'élément (bulles d'aide comprises).
