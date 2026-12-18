@@ -29,12 +29,20 @@ périphériques, avec leurs noms exacts et leurs nombres de canaux.
 
 ## Installation
 
-1. Copie `racklive.exe` où tu veux (par exemple `C:\Program Files\Gaudio Rack Live\`).
+1. Télécharge `Installer-Gaudio-Rack-Live-<version>.exe` dans les *Releases* du dépôt.
 2. Double-clic. Comme l'exe n'est pas signé, Windows SmartScreen peut afficher
    « Windows a protégé votre ordinateur » : clique sur **Informations complémentaires**
    puis **Exécuter quand même**.
+3. L'appli s'installe pour ton compte Windows, sans droits administrateur
+   (`%LOCALAPPDATA%\Programs\Gaudio Rack Live`), avec un raccourci dans le menu Démarrer.
 
-Rien d'autre à installer. Les réglages sont enregistrés dans
+Pour la retirer : Paramètres Windows › Applications › Applications installées ›
+**Gaudio Rack Live** › Désinstaller. Ta session est gardée.
+
+Pour vérifier le fichier téléchargé : `Get-FileHash Installer-Gaudio-Rack-Live-<version>.exe`
+doit donner la même empreinte SHA-256 que le fichier `.sha256` publié à côté.
+
+Les réglages sont enregistrés dans
 `%APPDATA%\Gaudio Rack Live\` (`session.json`, plus une copie de secours `session.json.bak`).
 
 ## Premier lancement
@@ -137,6 +145,8 @@ d'état est vérifiée. Les plugins en échec sont signalés.
      puis `cargo build --release --features asio` (le SDK ASIO de Steinberg est
      téléchargé automatiquement).
 3. L'exe se trouve dans `target\release\racklive.exe`.
+4. Pour construire l'installateur : `powershell -File packaging\construire.ps1`,
+   qui produit `dist\Installer-Gaudio-Rack-Live-<version>.exe` et son empreinte.
 
 ## Tests
 
