@@ -1,6 +1,6 @@
 # Nouveautés
 
-## Prochaine version
+## Version 0.6.1 : écran allégé
 
 - Écran allégé : les phrases d'aide permanentes disparaissent ; au survol, la petite ligne en bas dit à quoi sert l'élément (bulles d'aide comprises).
 - Plus d'alerte « le signal arrive sur un autre canal » : tu sais ce que tu as branché.
