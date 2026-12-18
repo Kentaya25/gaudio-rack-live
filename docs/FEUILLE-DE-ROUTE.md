@@ -148,7 +148,7 @@ Trois étapes, de la plus simple à la plus lourde :
 
 | Version | Thème | Contenu | Taille |
 |---|---|---|---|
-| **0.6** ✓ | Compagnon de scène | Scènes avec portée, protection, rappel léger et notes ; bouton GO ; *MIDI learn* (scènes, bypass, coupure) ; verrouillage du mode scène ; journal | moyenne |
+| **0.6** ✓ (0.6.1 publiée) | Compagnon de scène | Scènes avec portée, protection, rappel léger et notes ; bouton GO ; *MIDI learn* (scènes, bypass, coupure) ; verrouillage du mode scène ; journal | moyenne |
 | **0.7** | Spectacle | Fichier de spectacle (export, import, versions) ; setlist ; presets de plugins et de racks ; contrôles rapides | moyenne |
 | **0.8** | Fiabilité prouvée | Page Santé et liste « prêt pour le live » ; mode répétition et rapport d'endurance ; gardien et démarrage sans risque | moyenne |
 | **0.9** | Confort | Télécommande sur téléphone ; second écran ; fondus entre scènes | moyenne |
@@ -156,6 +156,13 @@ Trois étapes, de la plus simple à la plus lourde :
 
 La 0.6 apporte le plus pour un usage en solo (voix, stream) avec le moins de risque pour le moteur,
 qui ne change pas. Le multi-racks vient en dernier, quand le reste est solide.
+
+### En attente (demandé par Guillaume le 18/12)
+
+- **Meilleure gestion des racks** : plusieurs racks, chacun avec une allure un peu différente pour les reconnaître d'un coup d'œil.
+- **Revisite graphique** de l'interface.
+
+À reprendre quand Guillaume le décide ; rien n'est commencé.
 
 ## Sources
 
