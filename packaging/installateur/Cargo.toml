@@ -1,0 +1,18 @@
+[package]
+name = "installer-gaudio-rack-live"
+description = "Installateur de Gaudio Rack Live : un seul exe, pour l'utilisateur courant, sans droits administrateur"
+version = "0.5.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+build = "build.rs"
+
+[[bin]]
+name = "Installer-Gaudio-Rack-Live"
+path = "src/main.rs"
+
+# Projet à part : il embarque l'exe de l'application, compilé avant lui (construire.ps1).
+[workspace]
+
+[profile.release]
+opt-level = "z"
+lto = true

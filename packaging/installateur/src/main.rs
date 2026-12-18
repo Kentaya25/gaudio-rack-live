@@ -1,0 +1,216 @@
+//! Installateur de Gaudio Rack Live : un seul exe qui contient l'application.
+//!
+//! Installation pour l'utilisateur courant, sans droits administrateur :
+//! `%LOCALAPPDATA%\Programs\Gaudio Rack Live`, raccourci dans le menu Démarrer, entrée dans
+//! « Applications installées » de Windows. Désinstallation (`--uninstall`) depuis les Paramètres de Windows ;
+//! la session et la liste des plugins (`%APPDATA%\Gaudio Rack Live`) sont gardées.
+
+#![windows_subsystem = "windows"]
+
+use std::ffi::c_void;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const NAME: &str = "Gaudio Rack Live";
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+const APP_EXE: &str = "Gaudio Rack Live.exe";
+const UNINSTALLER: &str = "Désinstaller.exe";
+const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Gaudio Rack Live";
+
+const FILES: [(&str, &[u8]); 2] = [
+    (APP_EXE, include_bytes!(concat!(env!("RACKLIVE_PAYLOAD"), "/racklive.exe"))),
+    ("LICENSE.txt", include_bytes!("../../../LICENSE")),
+];
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const MB_OK: u32 = 0x0;
+const MB_YESNO: u32 = 0x4;
+const MB_ICONINFORMATION: u32 = 0x40;
+const MB_ICONWARNING: u32 = 0x30;
+const MB_ICONQUESTION: u32 = 0x20;
+const IDYES: i32 = 6;
+const MOVEFILE_DELAY_UNTIL_REBOOT: u32 = 0x4;
+const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as i32 as isize;
+const KEY_WRITE: u32 = 0x20006;
+const REG_SZ: u32 = 1;
+const REG_DWORD: u32 = 4;
+
+#[link(name = "user32")]
+extern "system" {
+    fn MessageBoxW(hwnd: *mut c_void, text: *const u16, caption: *const u16, flags: u32) -> i32;
+}
+#[link(name = "kernel32")]
+extern "system" {
+    fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+}
+#[link(name = "advapi32")]
+extern "system" {
+    fn RegCreateKeyExW(
+        key: isize,
+        sub: *const u16,
+        reserved: u32,
+        class: *const u16,
+        options: u32,
+        sam: u32,
+        sec: *const c_void,
+        result: *mut isize,
+        disposition: *mut u32,
+    ) -> i32;
+    fn RegSetValueExW(key: isize, name: *const u16, reserved: u32, ty: u32, data: *const u8, len: u32) -> i32;
+    fn RegCloseKey(key: isize) -> i32;
+    fn RegDeleteTreeW(key: isize, sub: *const u16) -> i32;
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+fn message(text: &str, flags: u32) -> i32 {
+    unsafe { MessageBoxW(std::ptr::null_mut(), wide(text).as_ptr(), wide(NAME).as_ptr(), flags) }
+}
+
+fn ask(text: &str) -> bool {
+    message(text, MB_YESNO | MB_ICONQUESTION) == IDYES
+}
+
+fn main() {
+    let result = if std::env::args().any(|a| a == "--uninstall") { uninstall() } else { install() };
+    if let Err(e) = result {
+        message(&format!("L'opération n'a pas abouti :\n\n{e}"), MB_OK | MB_ICONWARNING);
+    }
+}
+
+fn env_dir(var: &str) -> Result<PathBuf, String> {
+    std::env::var_os(var).map(PathBuf::from).ok_or_else(|| format!("variable {var} absente"))
+}
+
+fn install_dir() -> Result<PathBuf, String> {
+    Ok(env_dir("LOCALAPPDATA")?.join("Programs").join(NAME))
+}
+
+fn start_menu_link() -> Result<PathBuf, String> {
+    Ok(env_dir("APPDATA")?.join(r"Microsoft\Windows\Start Menu\Programs").join(format!("{NAME}.lnk")))
+}
+
+fn close_app() {
+    let _ = Command::new("taskkill").args(["/F", "/IM", APP_EXE]).creation_flags(CREATE_NO_WINDOW).output();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+}
+
+fn put(path: &Path, data: &[u8]) -> Result<(), String> {
+    std::fs::write(path, data).map_err(|e| format!("{} : {e}", path.display()))
+}
+
+fn shortcut(link: &Path, target: &Path) -> Result<(), String> {
+    let ps = |s: &Path| s.display().to_string().replace('\'', "''");
+    let script = format!(
+        "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{}'); $s.TargetPath='{}'; $s.WorkingDirectory='{}'; $s.Description='Chaîne de plugins VST3 pour le live et le stream'; $s.Save()",
+        ps(link),
+        ps(target),
+        ps(target.parent().unwrap_or(target)),
+    );
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("raccourci : {e}"))?;
+    out.status.success().then_some(()).ok_or_else(|| format!("raccourci : {}", String::from_utf8_lossy(&out.stderr).trim()))
+}
+
+fn install() -> Result<(), String> {
+    let dir = install_dir()?;
+    let upgrade = dir.join(APP_EXE).exists();
+    let question = format!(
+        "{} Gaudio Rack Live {VERSION} pour ton compte Windows ?\n\n{}\n\n\
+         Tes réglages de RackLive sont repris au premier lancement, sans toucher à l'ancienne version.",
+        if upgrade { "Mettre à jour" } else { "Installer" },
+        dir.display()
+    );
+    if !ask(&question) {
+        return Ok(());
+    }
+    close_app();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{} : {e}", dir.display()))?;
+    for (name, data) in FILES {
+        put(&dir.join(name), data)?;
+    }
+    let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    put(&dir.join(UNINSTALLER), &std::fs::read(&me).map_err(|e| e.to_string())?)?;
+
+    let app = dir.join(APP_EXE);
+    shortcut(&start_menu_link()?, &app)?;
+    register_uninstall(&dir, &app)?;
+
+    if ask(&format!("Gaudio Rack Live {VERSION} est installé.\n\nOuvrir l'application maintenant ?")) {
+        let _ = Command::new(&app).current_dir(&dir).spawn();
+    }
+    Ok(())
+}
+
+fn register_uninstall(dir: &Path, app: &Path) -> Result<(), String> {
+    unsafe {
+        let mut key = 0isize;
+        let r = RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            wide(UNINSTALL_KEY).as_ptr(),
+            0,
+            std::ptr::null(),
+            0,
+            KEY_WRITE,
+            std::ptr::null(),
+            &mut key,
+            std::ptr::null_mut(),
+        );
+        if r != 0 {
+            return Err(format!("entrée « Applications installées » : code {r}"));
+        }
+        let uninstall = format!("\"{}\" --uninstall", dir.join(UNINSTALLER).display());
+        let size_kb = (FILES.iter().map(|f| f.1.len()).sum::<usize>() / 1024 * 2) as u32;
+        for (name, value) in [
+            ("DisplayName", NAME.to_owned()),
+            ("DisplayVersion", VERSION.to_owned()),
+            ("Publisher", "Gaudio".to_owned()),
+            ("DisplayIcon", app.display().to_string()),
+            ("InstallLocation", dir.display().to_string()),
+            ("UninstallString", uninstall),
+            ("URLInfoAbout", "https://gaudio.pro/outils.html".to_owned()),
+            ("HelpLink", "https://github.com/Kentaya25/gaudio-rack-live".to_owned()),
+        ] {
+            let v = wide(&value);
+            RegSetValueExW(key, wide(name).as_ptr(), 0, REG_SZ, v.as_ptr() as *const u8, (v.len() * 2) as u32);
+        }
+        for (name, value) in [("NoModify", 1u32), ("NoRepair", 1), ("EstimatedSize", size_kb)] {
+            RegSetValueExW(key, wide(name).as_ptr(), 0, REG_DWORD, &value as *const u32 as *const u8, 4);
+        }
+        RegCloseKey(key);
+    }
+    Ok(())
+}
+
+fn uninstall() -> Result<(), String> {
+    if !ask("Désinstaller Gaudio Rack Live ?\n\nTa session et ta liste de plugins sont gardées, pour une prochaine installation.") {
+        return Ok(());
+    }
+    close_app();
+    let dir = install_dir()?;
+    let _ = std::fs::remove_file(start_menu_link()?);
+    unsafe {
+        RegDeleteTreeW(HKEY_CURRENT_USER, wide(UNINSTALL_KEY).as_ptr());
+    }
+    for (name, _) in FILES {
+        let p = dir.join(name);
+        if p.exists() && std::fs::remove_file(&p).is_err() {
+            unsafe {
+                MoveFileExW(wide(&p.display().to_string()).as_ptr(), std::ptr::null(), MOVEFILE_DELAY_UNTIL_REBOOT);
+            }
+        }
+    }
+    // L'exe en cours ne peut pas s'effacer lui-même : un cmd détaché finit le travail.
+    let _ = Command::new("cmd")
+        .raw_arg(format!("/c ping -n 3 127.0.0.1 >nul & rmdir /s /q \"{}\"", dir.display()))
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+    message("Gaudio Rack Live est désinstallé.", MB_OK | MB_ICONINFORMATION);
+    Ok(())
+}

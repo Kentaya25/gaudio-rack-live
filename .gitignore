@@ -1,2 +1,4 @@
 /target
 *.exe
+/dist
+/packaging/installateur/target

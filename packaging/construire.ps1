@@ -1,0 +1,30 @@
+﻿# Construit l'installateur de Gaudio Rack Live : dist\Installer-Gaudio-Rack-Live-<version>.exe
+# Usage : powershell -File packaging\construire.ps1   (depuis le dossier du projet)
+# Prérequis de la version ASIO : LLVM (libclang), voir README.
+$ErrorActionPreference = "Stop"
+$root = Split-Path $PSScriptRoot -Parent
+Set-Location $root
+if (-not $env:LIBCLANG_PATH -and (Test-Path "C:\Program Files\LLVM\bin")) { $env:LIBCLANG_PATH = "C:\Program Files\LLVM\bin" }
+# Le SDK ASIO récent inclut « host/pc/asiolist.h » depuis la racine du SDK : on l'ajoute aux chemins (barres obliques pour bindgen).
+$sdk = if ($env:CPAL_ASIO_DIR) { $env:CPAL_ASIO_DIR } else { Join-Path $env:TEMP "asio_sdk" }
+$sdk = $sdk.Replace("\", "/")
+$env:CXXFLAGS = "-I$sdk"
+$env:BINDGEN_EXTRA_CLANG_ARGS = "-I$sdk"
+
+# Chemins de compilation neutres dans les exe (pas de dossier personnel).
+$env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=~ --remap-path-prefix=$root=."
+cargo build --release --features asio
+if ($LASTEXITCODE) { throw "échec de la compilation" }
+
+$env:RACKLIVE_PAYLOAD = Join-Path $root "target\release"
+cargo build --release --manifest-path packaging\installateur\Cargo.toml
+if ($LASTEXITCODE) { throw "échec de la compilation de l'installateur" }
+
+$version = (Select-String Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+New-Item -ItemType Directory -Force dist | Out-Null
+$out = "dist\Installer-Gaudio-Rack-Live-$version.exe"
+Copy-Item packaging\installateur\target\release\Installer-Gaudio-Rack-Live.exe $out -Force
+$hash = (Get-FileHash $out -Algorithm SHA256).Hash.ToLower()
+"$hash  $(Split-Path $out -Leaf)" | Out-File "$out.sha256" -Encoding ascii
+"$out  ($([math]::Round((Get-Item $out).Length / 1MB, 1)) Mo)"
+"SHA-256 : $hash"
