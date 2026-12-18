@@ -21,11 +21,14 @@ const WINDOW_S: f64 = 0.5;
 const LOOP_GAIN: f64 = 0.1;
 
 pub struct InputStage {
+    /// Nombre de canaux entrelacés dans le tampon d'entrée.
+    ch: usize,
     /// Rapport nominal : fréquence d'entrée / fréquence de sortie.
     ratio: f64,
     direct: bool,
     priming: bool,
-    hist: [[f32; 2]; 4],
+    /// Quatre trames d'historique par canal : `hist[k * ch + c]`.
+    hist: Vec<f32>,
     frac: f64,
     ratio_now: f64,
     in_rate: f64,
@@ -45,13 +48,15 @@ fn hermite(y0: f32, y1: f32, y2: f32, y3: f32, x: f32) -> f32 {
 }
 
 impl InputStage {
-    pub fn new(in_rate: u32, out_rate: u32, same_clock: bool) -> InputStage {
+    pub fn new(in_rate: u32, out_rate: u32, same_clock: bool, channels: usize) -> InputStage {
         let ratio = in_rate as f64 / out_rate.max(1) as f64;
+        let ch = channels.max(1);
         InputStage {
+            ch,
             ratio,
             direct: same_clock && in_rate == out_rate,
             priming: true,
-            hist: [[0.0; 2]; 4],
+            hist: vec![0.0; 4 * ch],
             frac: 0.0,
             ratio_now: ratio,
             in_rate: in_rate as f64,
@@ -73,7 +78,7 @@ impl InputStage {
     /// Une fois par callback de sortie : décide s'il y a assez d'avance.
     /// Renvoie vrai si l'entrée doit être lue pendant ce callback.
     pub fn begin(&mut self, rx: &mut rtrb::Consumer<f32>, chunk_in: usize, total_out: usize, underruns: &AtomicU32) -> bool {
-        let avail = (rx.slots() / 2) as f64;
+        let avail = (rx.slots() / self.ch) as f64;
         let target = self.target(chunk_in.max(1), total_out);
         if self.priming {
             if avail >= target {
@@ -95,8 +100,8 @@ impl InputStage {
         if avail > target + 6.0 * span {
             // Très gros retard (pilote bloqué un moment) : on revient à la cible d'un coup.
             let drop = (avail - target) as usize;
-            for _ in 0..drop * 2 {
-                let _ = rx.pop();
+            if let Ok(chunk) = rx.read_chunk(drop * self.ch) {
+                chunk.commit_all();
             }
             self.win_sum = 0.0;
             self.win_out = 0.0;
@@ -122,35 +127,40 @@ impl InputStage {
         true
     }
 
-    /// Produit `l.len()` trames de sortie à partir du tampon d'entrée.
-    pub fn read(&mut self, rx: &mut rtrb::Consumer<f32>, l: &mut [f32], r: &mut [f32]) {
-        let n = l.len().min(r.len());
+    /// Produit `n` trames de sortie par canal (`bufs[c][..n]`) à partir du tampon d'entrée.
+    pub fn read(&mut self, rx: &mut rtrb::Consumer<f32>, bufs: &mut [Vec<f32>], n: usize) {
+        let ch = self.ch;
         if self.direct {
             for i in 0..n {
-                l[i] = rx.pop().unwrap_or(0.0);
-                r[i] = rx.pop().unwrap_or(0.0);
+                for c in 0..ch {
+                    let v = rx.pop().unwrap_or(0.0);
+                    if let Some(b) = bufs.get_mut(c) {
+                        b[i] = v;
+                    }
+                }
             }
             return;
         }
         for i in 0..n {
             while self.frac >= 1.0 {
-                let next = match (rx.pop(), rx.pop()) {
-                    (Ok(a), Ok(b)) => [a, b],
-                    // Plus rien : on tient la dernière valeur (pas de clic).
-                    _ => self.hist[3],
-                };
-                self.hist = [self.hist[1], self.hist[2], self.hist[3], next];
+                // Plus rien : on tient la dernière valeur (pas de clic).
+                let have = rx.slots() >= ch;
+                self.hist.copy_within(ch.., 0);
+                for c in 0..ch {
+                    let last = self.hist[2 * ch + c];
+                    self.hist[3 * ch + c] = if have { rx.pop().unwrap_or(last) } else { last };
+                }
                 self.frac -= 1.0;
             }
             let x = self.frac as f32;
             let h = &self.hist;
-            l[i] = hermite(h[0][0], h[1][0], h[2][0], h[3][0], x);
-            r[i] = hermite(h[0][1], h[1][1], h[2][1], h[3][1], x);
+            for (c, b) in bufs.iter_mut().enumerate().take(ch) {
+                b[i] = hermite(h[c], h[ch + c], h[2 * ch + c], h[3 * ch + c], x);
+            }
             self.frac += self.ratio_now;
         }
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,14 +179,13 @@ mod tests {
         tone_hz: f32,
     ) -> (u32, usize, Vec<f32>) {
         let (mut tx, mut rx) = rtrb::RingBuffer::<f32>::new(1 << 17);
-        let mut st = InputStage::new(in_rate, out_rate, same_clock);
+        let mut st = InputStage::new(in_rate, out_rate, same_clock, 2);
         let under = AtomicU32::new(0);
         let (din, dout) = (in_n as f64 / in_clock, out_n as f64 / out_rate as f64);
         let (mut tin, mut tout) = (0.0, 0.0);
         let mut phase = 0.0f64;
         let mut out = Vec::new();
-        let mut l = vec![0f32; out_n];
-        let mut r = vec![0f32; out_n];
+        let mut bufs = vec![vec![0f32; out_n], vec![0f32; out_n]];
         let mut warm = 0;
         let mut max_lat = 0;
         while tout < secs {
@@ -190,11 +199,11 @@ mod tests {
                 tin += din;
             } else {
                 if st.begin(&mut rx, in_n, out_n, &under) {
-                    st.read(&mut rx, &mut l, &mut r);
+                    st.read(&mut rx, &mut bufs, out_n);
                 } else {
-                    l.fill(0.0);
+                    bufs[0].fill(0.0);
                 }
-                out.extend_from_slice(&l);
+                out.extend_from_slice(&bufs[0]);
                 tout += dout;
                 if tout <= 2.0 {
                     warm = under.load(Ordering::Relaxed);

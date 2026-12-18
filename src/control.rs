@@ -22,6 +22,10 @@ pub enum Target {
     Mute,
     /// Contourner ou réactiver un plugin (identifiant stable du module).
     Bypass(u64),
+    /// Allumer ou éteindre (contourner) un rack entier (identifiant du rack).
+    RackOn(u64),
+    /// Couper ou rétablir un rack.
+    RackMute(u64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -206,42 +206,62 @@ impl App {
         }
     }
 
-    /// La chaîne en une ligne : chaque plugin, allumé s'il traite le son.
+    /// Les chaînes en une ligne : chaque rack (sa couleur, allumé ou non), puis ses plugins,
+    /// allumés s'ils traitent le son.
     fn stage_chain(&mut self, ui: &mut egui::Ui) {
+        let several = self.rack.chains.len() > 1;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
-            if self.rack.plugins.is_empty() {
+            if self.rack.all_plugins().next().is_none() && !several {
                 ui.label(RichText::new("Aucun plugin dans la chaîne").size(17.0).color(INK_FAINT));
             }
-            for (i, plug) in self.rack.plugins.iter().enumerate() {
-                let bypass = plug.flags.bypass.load(Ordering::Relaxed);
-                let faulted = plug.flags.faulted.load(Ordering::Relaxed);
-                let (led, ink) = if faulted {
-                    (LED_RED, INK)
-                } else if bypass {
-                    (TICK, INK_FAINT)
-                } else {
-                    (LED_GREEN, INK)
-                };
-                let text = format!("{}  {}", i + 1, plug.entry.name);
-                let font = FontId::new(17.0, strong());
-                let w = ui.painter().layout_no_wrap(text.clone(), font.clone(), ink).size().x + 46.0;
-                let (r, resp) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
-                let p = ui.painter();
-                p.rect_stroke(r, 2.0, Stroke::new(1.0, PANEL_EDGE.gamma_multiply(1.6)), egui::StrokeKind::Inside);
-                widgets::led(p, pos2(r.left() + 18.0, r.center().y), 5.0, led, !bypass || faulted);
-                p.text(pos2(r.left() + 32.0, r.center().y), Align2::LEFT_CENTER, text, font, ink);
-                resp.hint(if faulted {
-                    "En défaut : le plugin a été isolé"
-                } else if bypass {
-                    "Contourné"
-                } else {
-                    "Actif"
-                });
+            for (ch, cfg) in self.rack.chains.iter().zip(&self.rack.session.racks) {
+                let rack_live = cfg.on && !cfg.mute;
+                if several {
+                    let font = FontId::new(17.0, strong());
+                    let color = rack_color(cfg.color);
+                    let state = if !cfg.on { "  éteint" } else if cfg.mute { "  coupé" } else { "" };
+                    let text = format!("{}{state}", cfg.name);
+                    let w = ui.painter().layout_no_wrap(text.clone(), font.clone(), INK).size().x + 30.0;
+                    let (r, resp) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
+                    let p = ui.painter();
+                    p.rect_filled(r, 2.0, if rack_live { color.gamma_multiply(0.22) } else { PANEL_BOTTOM });
+                    p.rect_filled(Rect::from_min_size(r.min, vec2(6.0, r.height())), 1.0, if rack_live { color } else { TICK });
+                    p.text(pos2(r.left() + 18.0, r.center().y), Align2::LEFT_CENTER, text, font, if rack_live { INK } else { INK_FAINT });
+                    resp.hint(if !cfg.on { "Rack éteint : sa chaîne est contournée" } else if cfg.mute { "Rack coupé" } else { "Rack actif" });
+                }
+                for (i, plug) in ch.plugins.iter().enumerate() {
+                    let bypass = plug.flags.bypass.load(Ordering::Relaxed) || !cfg.on;
+                    let faulted = plug.flags.faulted.load(Ordering::Relaxed);
+                    let (led, ink) = if faulted {
+                        (LED_RED, INK)
+                    } else if bypass {
+                        (TICK, INK_FAINT)
+                    } else {
+                        (LED_GREEN, INK)
+                    };
+                    let text = format!("{}  {}", i + 1, plug.entry.name);
+                    let font = FontId::new(17.0, strong());
+                    let w = ui.painter().layout_no_wrap(text.clone(), font.clone(), ink).size().x + 46.0;
+                    let (r, resp) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
+                    let p = ui.painter();
+                    p.rect_stroke(r, 2.0, Stroke::new(1.0, PANEL_EDGE.gamma_multiply(1.6)), egui::StrokeKind::Inside);
+                    widgets::led(p, pos2(r.left() + 18.0, r.center().y), 5.0, led, !bypass || faulted);
+                    p.text(pos2(r.left() + 32.0, r.center().y), Align2::LEFT_CENTER, text, font, ink);
+                    resp.hint(if faulted {
+                        "En défaut : le plugin a été isolé"
+                    } else if bypass {
+                        "Contourné"
+                    } else {
+                        "Actif"
+                    });
+                }
+                if several {
+                    ui.add_space(14.0);
+                }
             }
         });
     }
-
     /// Grille 3 × 3 des scènes, numéros comme sur le clavier.
     fn stage_scenes(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let area = ui.available_rect_before_wrap();

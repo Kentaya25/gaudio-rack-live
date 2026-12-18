@@ -1,22 +1,55 @@
-//! Le « rack » : la chaîne de plugins, le moteur audio, les snapshots et la
+//! Les racks : chaînes de plugins, branchements, moteur audio, scènes et
 //! sauvegarde. Toute la logique est ici ; l'interface ne fait qu'appeler ces méthodes.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
 
-use crate::engine::{AudioSettings, Command, Engine, MAX_CHAIN};
 use crate::control::{self, Target};
-use crate::session::{self, b64, unb64, Scope, Session, SlotConfig, SnapEntry, Snapshot};
+use crate::engine::{AudioSettings, Command, Engine, RackControls, RackDsp, Route, MAX_CHAIN, MAX_DELAY, MAX_OUTS, MAX_RACKS};
+use crate::session::{self, b64, unb64, OutPair, RackConfig, Scope, Session, SlotConfig, SnapEntry, Snapshot};
 use crate::vst::module::ClassEntry;
 use crate::vst::plugin::{AudioSlot, PluginInstance};
 
 use std::sync::atomic::Ordering;
 use vst3::Steinberg::Vst::RestartFlags_;
 
+/// Nombre de couleurs de rack (palette dans `ui::theme`).
+pub const RACK_COLORS: usize = 8;
+
+/// Un rack côté interface : ses plugins et ses commandes partagées avec le thread audio.
+/// Le nom, la couleur et les branchements sont dans `session.racks` (même ordre).
+pub struct Chain {
+    pub id: u64,
+    pub plugins: Vec<PluginInstance>,
+    pub controls: Arc<RackControls>,
+    /// Plugins introuvables au démarrage : gardés dans la session, jamais effacés.
+    missing: Vec<SlotConfig>,
+    /// Latence de la chaîne (échantillons) et retard ajouté à chaque sortie pour l'alignement.
+    pub latency: u32,
+    pub delays: [u32; MAX_OUTS],
+    /// Retards déjà transmis au moteur (`None` : à envoyer).
+    sent: Option<[u32; MAX_OUTS]>,
+}
+
+impl Chain {
+    fn new(id: u64) -> Chain {
+        Chain {
+            id,
+            plugins: Vec::new(),
+            controls: Arc::new(RackControls::default()),
+            missing: Vec::new(),
+            latency: 0,
+            delays: [0; MAX_OUTS],
+            sent: None,
+        }
+    }
+}
+
 pub struct Rack {
     pub engine: Engine,
-    pub plugins: Vec<PluginInstance>,
+    pub chains: Vec<Chain>,
     pub session: Session,
     pub log: Vec<(Instant, String)>,
     /// Événements datés (heure, message), aussi écrits dans journal.txt.
@@ -30,11 +63,9 @@ pub struct Rack {
     retry_delay: Duration,
     last_autosave: Instant,
     dirty: bool,
-    /// Plugins de la session encore à recharger (rechargement progressif au démarrage).
-    restore_queue: std::collections::VecDeque<SlotConfig>,
+    /// Plugins de la session encore à recharger (rechargement progressif au démarrage), avec leur rack.
+    restore_queue: std::collections::VecDeque<(u64, SlotConfig)>,
     pub restore_total: usize,
-    /// Plugins introuvables au démarrage : gardés dans la session, jamais effacés.
-    missing: Vec<SlotConfig>,
 }
 
 pub fn db_to_gain(db: f32) -> f32 {
@@ -59,11 +90,50 @@ pub fn needs_reload(scene_comp: &[u8], scene_ctrl: &[u8], cur_comp: &[u8], cur_c
     (!scene_comp.is_empty() && scene_comp != cur_comp) || (!scene_ctrl.is_empty() && scene_ctrl != cur_ctrl)
 }
 
+/// Retards d'alignement : chaque sortie de rack est retardée pour arriver en même temps
+/// que le rack le plus lent branché sur les mêmes canaux. `lat[k]` : latence du rack k.
+pub fn alignment(lat: &[u32], outs: &[&[OutPair]], align: bool) -> Vec<[u32; MAX_OUTS]> {
+    let mut slowest: std::collections::HashMap<usize, u32> = Default::default();
+    for (k, o) in outs.iter().enumerate() {
+        for p in o.iter() {
+            for c in [p.l, p.r] {
+                let e = slowest.entry(c).or_default();
+                *e = (*e).max(lat[k]);
+            }
+        }
+    }
+    outs.iter()
+        .enumerate()
+        .map(|(k, o)| {
+            let mut d = [0u32; MAX_OUTS];
+            if align {
+                for (j, p) in o.iter().take(MAX_OUTS).enumerate() {
+                    let target = slowest[&p.l].max(slowest[&p.r]);
+                    d[j] = (target - lat[k]).min(MAX_DELAY as u32);
+                }
+            }
+            d
+        })
+        .collect()
+}
+
+/// Nom lisible d'une paire de canaux (« 3-4 », ou « 5 » en mono).
+pub fn pair_label(l: usize, r: usize) -> String {
+    if l == r {
+        format!("{}", l + 1)
+    } else {
+        format!("{}-{}", l + 1, r + 1)
+    }
+}
+
 impl Rack {
-    pub fn new(session: Session) -> Rack {
+    pub fn new(mut session: Session) -> Rack {
+        session.adopt_single_chain();
+        session.current_rack = session.current_rack.min(session.racks.len() - 1);
+        let chains = session.racks.iter().map(|r| Chain::new(r.id)).collect();
         let mut r = Rack {
             engine: Engine::new(),
-            plugins: Vec::new(),
+            chains,
             session,
             log: Vec::new(),
             journal: Default::default(),
@@ -76,9 +146,10 @@ impl Rack {
             dirty: false,
             restore_queue: Default::default(),
             restore_total: 0,
-            missing: Vec::new(),
         };
-        r.apply_gains();
+        for k in 0..r.chains.len() {
+            r.apply_rack_controls(k);
+        }
         r
     }
 
@@ -104,8 +175,44 @@ impl Rack {
         }
     }
 
+    // -----------------------------------------------------------------------
+    // Accès
+    // -----------------------------------------------------------------------
+
+    /// Rack affiché à l'écran Rack.
+    pub fn cur(&self) -> usize {
+        self.session.current_rack.min(self.chains.len().saturating_sub(1))
+    }
+
+    /// Plugins du rack affiché.
+    pub fn plugins(&self) -> &[PluginInstance] {
+        &self.chains[self.cur()].plugins
+    }
+
+    pub fn all_plugins(&self) -> impl Iterator<Item = &PluginInstance> {
+        self.chains.iter().flat_map(|c| c.plugins.iter())
+    }
+
+    /// Rack et position d'un plugin.
+    pub fn locate(&self, uid: u64) -> Option<(usize, usize)> {
+        self.chains.iter().enumerate().find_map(|(k, c)| c.plugins.iter().position(|p| p.uid == uid).map(|i| (k, i)))
+    }
+
+    pub fn plugin(&self, uid: u64) -> Option<&PluginInstance> {
+        self.locate(uid).map(|(k, i)| &self.chains[k].plugins[i])
+    }
+
+    pub fn rack_index(&self, id: u64) -> Option<usize> {
+        self.chains.iter().position(|c| c.id == id)
+    }
+
     fn next_uid(&mut self) -> u64 {
-        let used: Vec<u64> = self.plugins.iter().map(|p| p.uid).chain(self.missing.iter().map(|m| m.uid)).collect();
+        let used: Vec<u64> = self
+            .chains
+            .iter()
+            .flat_map(|c| c.plugins.iter().map(|p| p.uid).chain(c.missing.iter().map(|m| m.uid)))
+            .chain(self.zombies.iter().map(|z| z.uid))
+            .collect();
         let mut u = self.session.next_uid.max(1);
         while used.contains(&u) {
             u += 1;
@@ -114,19 +221,46 @@ impl Rack {
         u
     }
 
-    pub fn apply_gains(&mut self) {
-        let c = &self.engine.controls;
-        c.in_gain.store(db_to_gain(self.session.in_gain_db).to_bits(), Ordering::Relaxed);
-        c.out_gain.store(db_to_gain(self.session.out_gain_db).to_bits(), Ordering::Relaxed);
+    /// Recopie gains, ON, coupure et solo du rack `k` vers le thread audio.
+    pub fn apply_rack_controls(&mut self, k: usize) {
+        let (Some(cfg), Some(ch)) = (self.session.racks.get(k), self.chains.get(k)) else { return };
+        let c = &ch.controls;
+        c.in_gain.store(db_to_gain(cfg.in_gain_db).to_bits(), Ordering::Relaxed);
+        c.out_gain.store(db_to_gain(cfg.out_gain_db).to_bits(), Ordering::Relaxed);
+        c.on.store(cfg.on, Ordering::Relaxed);
+        c.mute.store(cfg.mute, Ordering::Relaxed);
+        c.solo.store(cfg.solo, Ordering::Relaxed);
+    }
+
+    fn route_of(&self, k: usize) -> Route {
+        let cfg = &self.session.racks[k];
+        let outs: Vec<(usize, usize)> = cfg.outs.iter().map(|o| (o.l, o.r)).collect();
+        Route::new(cfg.in_l, cfg.in_r, &outs)
+    }
+
+    /// Canaux d'entrée et de sortie demandés par l'ensemble des racks.
+    fn channels_needed(&self) -> (usize, usize) {
+        let need_in = self.session.racks.iter().map(|r| r.in_l.max(r.in_r) + 1).max().unwrap_or(1);
+        let need_out = self.session.racks.iter().flat_map(|r| r.outs.iter().map(|o| o.l.max(o.r) + 1)).max().unwrap_or(2);
+        (need_in, need_out.max(2))
+    }
+
+    /// Le moteur en marche a-t-il ouvert assez de canaux pour ce rack ?
+    fn fits_running(&self, k: usize) -> bool {
+        let Some(n) = &self.engine.running else { return true };
+        let cfg = &self.session.racks[k];
+        let in_ok = n.in_device.is_none() || cfg.in_l.max(cfg.in_r) < n.in_channels as usize;
+        let out_ok = cfg.outs.iter().all(|o| o.l.max(o.r) < n.out_channels as usize);
+        in_ok && out_ok
     }
 
     // -----------------------------------------------------------------------
     // Session
     // -----------------------------------------------------------------------
 
-    /// Prépare le rechargement de la chaîne enregistrée (un plugin par appel de `restore_step`).
+    /// Prépare le rechargement des chaînes enregistrées (un plugin par appel de `restore_step`).
     pub fn begin_restore(&mut self) {
-        self.restore_queue = self.session.slots.clone().into();
+        self.restore_queue = self.session.racks.iter().flat_map(|r| r.slots.iter().map(move |s| (r.id, s.clone()))).collect();
         self.restore_total = self.restore_queue.len();
     }
 
@@ -136,27 +270,32 @@ impl Rack {
 
     /// Recharge le plugin suivant. Renvoie le nombre restant.
     pub fn restore_step(&mut self) -> usize {
-        if let Some(sc) = self.restore_queue.pop_front() {
+        if let Some((rack_id, sc)) = self.restore_queue.pop_front() {
+            let k = self.rack_index(rack_id).unwrap_or(0);
             match PluginInstance::load(&sc.entry, sc.uid) {
                 Ok(inst) => {
                     inst.flags.bypass.store(sc.bypass, Ordering::Relaxed);
                     inst.set_states(&unb64(&sc.comp), &unb64(&sc.ctrl));
-                    self.plugins.push(inst);
+                    self.chains[k].plugins.push(inst);
                 }
                 Err(e) => {
                     self.info(format!("{} introuvable ({e:#}) : gardé dans la session", sc.entry.name));
-                    self.missing.push(sc);
+                    self.chains[k].missing.push(sc);
                 }
             }
             if self.restore_queue.is_empty() {
-                let max_uid = self.plugins.iter().map(|p| p.uid).chain(self.missing.iter().map(|m| m.uid)).max();
+                let max_uid = self
+                    .chains
+                    .iter()
+                    .flat_map(|c| c.plugins.iter().map(|p| p.uid).chain(c.missing.iter().map(|m| m.uid)))
+                    .max();
                 self.session.next_uid = self.session.next_uid.max(max_uid.map_or(1, |u| u + 1));
             }
         }
         self.restore_queue.len()
     }
 
-    /// Recharge toute la chaîne d'un coup (tests).
+    /// Recharge toutes les chaînes d'un coup (tests).
     #[cfg(test)]
     pub fn restore(&mut self) {
         self.begin_restore();
@@ -172,21 +311,24 @@ impl Rack {
             // Session pas encore entièrement rechargée : on n'écrase rien.
             return;
         }
-        self.session.slots = self
-            .plugins
-            .iter()
-            .map(|p| {
-                let (c, k) = p.get_states();
-                SlotConfig {
-                    uid: p.uid,
-                    entry: p.entry.clone(),
-                    bypass: p.flags.bypass.load(Ordering::Relaxed),
-                    comp: b64(&c),
-                    ctrl: b64(&k),
-                }
-            })
-            .chain(self.missing.iter().cloned())
-            .collect();
+        for (k, ch) in self.chains.iter().enumerate() {
+            self.session.racks[k].slots = ch
+                .plugins
+                .iter()
+                .map(|p| {
+                    let (c, s) = p.get_states();
+                    SlotConfig {
+                        uid: p.uid,
+                        entry: p.entry.clone(),
+                        bypass: p.flags.bypass.load(Ordering::Relaxed),
+                        comp: b64(&c),
+                        ctrl: b64(&s),
+                    }
+                })
+                .chain(ch.missing.iter().cloned())
+                .collect();
+        }
+        self.session.slots.clear();
         if let Err(e) = session::write_json(&session::session_path(), &self.session) {
             self.info(format!("Échec de la sauvegarde : {e:#}"));
         }
@@ -222,17 +364,25 @@ impl Rack {
     }
 
     fn try_start(&mut self, settings: &AudioSettings) -> Result<()> {
-        let neg = self.engine.negotiate(settings)?;
+        let (need_in, need_out) = self.channels_needed();
+        let neg = self.engine.negotiate(settings, need_in, need_out)?;
         for note in neg.notes.clone() {
             self.info(note);
         }
-        let mut slots: Vec<Box<AudioSlot>> = Vec::new();
+        let mut dsps = Vec::new();
         let mut errors = Vec::new();
-        for p in self.plugins.iter_mut().take(MAX_CHAIN) {
-            match p.activate(neg.sample_rate as f64, neg.max_block) {
-                Ok(s) => slots.push(Box::new(s)),
-                Err(e) => errors.push(format!("{} : {e:#}", p.entry.name)),
+        for k in 0..self.chains.len() {
+            let route = self.route_of(k);
+            let ch = &mut self.chains[k];
+            let mut slots: Vec<Box<AudioSlot>> = Vec::new();
+            for p in ch.plugins.iter_mut().take(MAX_CHAIN) {
+                match p.activate(neg.sample_rate as f64, neg.max_block) {
+                    Ok(s) => slots.push(Box::new(s)),
+                    Err(e) => errors.push(format!("{} : {e:#}", p.entry.name)),
+                }
             }
+            ch.sent = None;
+            dsps.push(RackDsp::new(ch.id, ch.controls.clone(), route, slots, neg.max_block));
         }
         for e in errors {
             self.info(format!("Plugin non activé — {e}"));
@@ -247,13 +397,18 @@ impl Rack {
                 cpal::BufferSize::Default => "auto".into(),
             }
         );
-        if let Err(e) = self.engine.start(neg, settings, slots) {
-            for p in self.plugins.iter_mut() {
-                p.deactivate();
+        if let Err(e) = self.engine.start(neg, settings, dsps) {
+            for ch in self.chains.iter_mut() {
+                for p in ch.plugins.iter_mut() {
+                    p.deactivate();
+                }
             }
             return Err(e);
         }
-        self.send_order();
+        for k in 0..self.chains.len() {
+            self.send_order(k);
+        }
+        self.update_alignment();
         self.info(desc);
         Ok(())
     }
@@ -261,8 +416,10 @@ impl Rack {
     pub fn stop_audio(&mut self) {
         let was = self.engine.is_running();
         self.engine.stop();
-        for p in self.plugins.iter_mut() {
-            p.deactivate();
+        for ch in self.chains.iter_mut() {
+            for p in ch.plugins.iter_mut() {
+                p.deactivate();
+            }
         }
         // Une fois le moteur arrêté, plus aucun slot n'est utilisé.
         self.zombies.clear();
@@ -277,13 +434,15 @@ impl Rack {
         self.start_audio()
     }
 
-    fn send_order(&mut self) {
+    fn send_order(&mut self, k: usize) {
+        let ch = &self.chains[k];
         let mut arr = [0u64; MAX_CHAIN];
-        let n = self.plugins.len().min(MAX_CHAIN);
-        for (i, p) in self.plugins.iter().take(n).enumerate() {
+        let n = ch.plugins.len().min(MAX_CHAIN);
+        for (i, p) in ch.plugins.iter().take(n).enumerate() {
             arr[i] = p.uid;
         }
-        let _ = self.engine.send(Command::Order(arr, n));
+        let id = ch.id;
+        let _ = self.engine.send(Command::Order(id, arr, n));
     }
 
     /// Retire un slot du thread audio et attend qu'il revienne.
@@ -296,7 +455,7 @@ impl Rack {
         }
         let t0 = Instant::now();
         while t0.elapsed() < Duration::from_millis(1000) {
-            let g = self.engine.collect_garbage();
+            let (g, _) = self.engine.collect_garbage();
             let uids: Vec<u64> = g.iter().map(|s| s.uid).collect();
             drop(g);
             self.zombies.retain(|z| z.uid == uid || !uids.contains(&z.uid));
@@ -308,37 +467,323 @@ impl Rack {
         false
     }
 
+    /// Recalcule la latence de chaque rack et les retards d'alignement ; envoie ceux qui ont changé.
+    fn update_alignment(&mut self) {
+        let lat: Vec<u32> = self
+            .chains
+            .iter()
+            .zip(&self.session.racks)
+            .map(|(ch, cfg)| {
+                if !cfg.on {
+                    return 0;
+                }
+                ch.plugins
+                    .iter()
+                    .filter(|p| !p.flags.bypass.load(Ordering::Relaxed) && !p.flags.faulted.load(Ordering::Relaxed))
+                    .map(|p| p.latency)
+                    .sum()
+            })
+            .collect();
+        let outs: Vec<&[OutPair]> = self.session.racks.iter().map(|r| r.outs.as_slice()).collect();
+        let delays = alignment(&lat, &outs, self.session.align_outputs);
+        let running = self.engine.is_running();
+        for (k, d) in delays.into_iter().enumerate() {
+            self.chains[k].latency = lat[k];
+            self.chains[k].delays = d;
+            if running && self.chains[k].sent != Some(d) {
+                let id = self.chains[k].id;
+                if self.engine.send(Command::Delays(id, d)).is_ok() {
+                    self.chains[k].sent = Some(d);
+                }
+            }
+        }
+    }
+
     // -----------------------------------------------------------------------
-    // Chaîne
+    // Racks
     // -----------------------------------------------------------------------
 
+    pub fn set_current(&mut self, k: usize) {
+        if k < self.chains.len() && k != self.session.current_rack {
+            self.session.current_rack = k;
+            self.mark_dirty();
+        }
+    }
+
+    /// Ajoute un rack vide : première entrée libre, mêmes sorties que le rack affiché.
+    pub fn add_rack(&mut self) -> Result<usize> {
+        if self.chains.len() >= MAX_RACKS {
+            return Err(anyhow!("{MAX_RACKS} racks au plus"));
+        }
+        let id = self.session.racks.iter().map(|r| r.id).max().unwrap_or(0) + 1;
+        let mut n = self.chains.len() + 1;
+        while self.session.racks.iter().any(|r| r.name == format!("Rack {n}")) {
+            n += 1;
+        }
+        let used: Vec<usize> = self.session.racks.iter().flat_map(|r| [r.in_l, r.in_r]).collect();
+        let max_in = self.engine.running.as_ref().filter(|r| r.in_device.is_some()).map(|r| r.in_channels as usize).unwrap_or(usize::MAX).max(1);
+        let free = (0..max_in.min(64)).find(|c| !used.contains(c)).unwrap_or(0);
+        let outs = self.session.racks.get(self.cur()).map(|r| r.outs.clone()).unwrap_or_else(|| vec![OutPair { l: 0, r: 1 }]);
+        let color = self.chains.len() % RACK_COLORS;
+        let cfg = RackConfig::new(id, format!("Rack {n}"), color, (free, free), outs);
+        Ok(self.insert_rack(cfg, Vec::new()))
+    }
+
+    /// Range un rack (avec ses plugins déjà chargés) en fin de liste et le branche dans le moteur.
+    fn insert_rack(&mut self, cfg: RackConfig, mut plugins: Vec<PluginInstance>) -> usize {
+        let name = cfg.name.clone();
+        let mut ch = Chain::new(cfg.id);
+        self.session.racks.push(cfg);
+        let k = self.session.racks.len() - 1;
+        if let Some(n) = self.engine.running.clone() {
+            let mut slots = Vec::new();
+            for p in plugins.iter_mut() {
+                match p.activate(n.sample_rate as f64, n.max_block) {
+                    Ok(s) => slots.push(Box::new(s)),
+                    Err(e) => self.info(format!("Plugin non activé — {} : {e:#}", p.entry.name)),
+                }
+            }
+            let dsp = RackDsp::new(ch.id, ch.controls.clone(), self.route_of(k), slots, n.max_block);
+            if self.engine.send(Command::AddRack(dsp)).is_err() {
+                self.info("Le moteur audio est saturé : rack ajouté, il sonnera au prochain démarrage");
+            }
+        }
+        ch.plugins = plugins;
+        self.chains.push(ch);
+        self.apply_rack_controls(k);
+        let order_needed = !self.chains[k].plugins.is_empty();
+        if order_needed {
+            self.send_order(k);
+        }
+        self.session.current_rack = k;
+        if !self.fits_running(k) {
+            self.restart_for_channels();
+        }
+        self.update_alignment();
+        self.info(format!("{name} ajouté"));
+        self.mark_dirty();
+        self.save();
+        k
+    }
+
+    /// Copie d'un rack : mêmes branchements, mêmes plugins avec les mêmes réglages.
+    pub fn duplicate_rack(&mut self, k: usize) -> Result<usize> {
+        if k >= self.chains.len() {
+            return Err(anyhow!("rack inconnu"));
+        }
+        if self.chains.len() >= MAX_RACKS {
+            return Err(anyhow!("{MAX_RACKS} racks au plus"));
+        }
+        let mut cfg = self.session.racks[k].clone();
+        cfg.id = self.session.racks.iter().map(|r| r.id).max().unwrap_or(0) + 1;
+        cfg.name = format!("{} (copie)", cfg.name);
+        cfg.color = (cfg.color + 1) % RACK_COLORS;
+        cfg.slots.clear();
+        cfg.solo = false;
+        let sources: Vec<(ClassEntry, Vec<u8>, Vec<u8>, bool)> = self.chains[k]
+            .plugins
+            .iter()
+            .map(|p| {
+                let (c, s) = p.get_states();
+                (p.entry.clone(), c, s, p.flags.bypass.load(Ordering::Relaxed))
+            })
+            .collect();
+        let mut plugins = Vec::new();
+        for (entry, c, s, bypass) in sources {
+            let uid = self.next_uid();
+            match PluginInstance::load(&entry, uid) {
+                Ok(inst) => {
+                    inst.set_states(&c, &s);
+                    inst.flags.bypass.store(bypass, Ordering::Relaxed);
+                    plugins.push(inst);
+                }
+                Err(e) => self.info(format!("{} non copié : {e:#}", entry.name)),
+            }
+        }
+        Ok(self.insert_rack(cfg, plugins))
+    }
+
+    /// Retire un rack et ses plugins. Le dernier rack ne se retire pas.
+    pub fn remove_rack(&mut self, k: usize) -> Result<()> {
+        if self.chains.len() <= 1 {
+            return Err(anyhow!("il faut garder au moins un rack"));
+        }
+        if k >= self.chains.len() {
+            return Err(anyhow!("rack inconnu"));
+        }
+        let id = self.chains[k].id;
+        for p in self.chains[k].plugins.iter_mut() {
+            p.editor = None;
+        }
+        // Le thread audio rend le rack entier (avec ses slots) avant qu'on libère les plugins.
+        let mut back = !self.engine.is_running();
+        if !back && self.engine.send(Command::RemoveRack(id)).is_ok() {
+            let t0 = Instant::now();
+            while t0.elapsed() < Duration::from_millis(1000) {
+                let (slots, racks) = self.engine.collect_garbage();
+                drop(slots);
+                if racks.contains(&id) {
+                    back = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        let mut ch = self.chains.remove(k);
+        let cfg = self.session.racks.remove(k);
+        let uids: Vec<u64> = ch.plugins.iter().map(|p| p.uid).collect();
+        if back {
+            for p in ch.plugins.iter_mut() {
+                p.deactivate();
+            }
+        } else {
+            // Pas encore rendu par le thread audio : gardé de côté, coupé.
+            ch.controls.mute.store(true, Ordering::Relaxed);
+            self.zombies.append(&mut ch.plugins);
+        }
+        drop(ch);
+        self.session.recall_safe.retain(|u| !uids.contains(u));
+        self.session.midi_bindings.retain(|b| match b.target {
+            Target::Bypass(u) => !uids.contains(&u),
+            Target::RackOn(r) | Target::RackMute(r) => r != id,
+            _ => true,
+        });
+        if self.session.current_rack >= k && self.session.current_rack > 0 {
+            self.session.current_rack -= 1;
+        }
+        self.update_alignment();
+        self.info(format!("{} retiré", cfg.name));
+        self.mark_dirty();
+        self.save();
+        Ok(())
+    }
+
+    pub fn move_rack(&mut self, from: usize, to: usize) {
+        let n = self.chains.len();
+        if from >= n || to >= n || from == to {
+            return;
+        }
+        let cur_id = self.chains[self.cur()].id;
+        let c = self.chains.remove(from);
+        self.chains.insert(to, c);
+        let r = self.session.racks.remove(from);
+        self.session.racks.insert(to, r);
+        self.session.current_rack = self.rack_index(cur_id).unwrap_or(0);
+        self.mark_dirty();
+    }
+
+    pub fn rename_rack(&mut self, k: usize, name: &str) {
+        let t = name.trim();
+        if let (false, Some(r)) = (t.is_empty(), self.session.racks.get_mut(k)) {
+            r.name = t.to_string();
+            self.mark_dirty();
+        }
+    }
+
+    pub fn set_rack_color(&mut self, k: usize, color: usize) {
+        if let Some(r) = self.session.racks.get_mut(k) {
+            r.color = color % RACK_COLORS;
+            self.mark_dirty();
+        }
+    }
+
+    /// Change les branchements d'un rack. En marche : appliqué sans couper le son, sauf
+    /// si un canal n'est pas encore ouvert (la carte est alors rouverte).
+    pub fn set_rack_route(&mut self, k: usize, input: (usize, usize), outs: Vec<OutPair>) {
+        let Some(cfg) = self.session.racks.get_mut(k) else { return };
+        cfg.in_l = input.0;
+        cfg.in_r = input.1;
+        cfg.outs = outs.into_iter().take(MAX_OUTS).collect();
+        self.mark_dirty();
+        if self.engine.is_running() {
+            if self.fits_running(k) {
+                let id = self.chains[k].id;
+                let route = self.route_of(k);
+                if self.engine.send(Command::Route(id, route)).is_err() {
+                    self.restart_for_channels();
+                }
+            } else {
+                self.restart_for_channels();
+            }
+        }
+        self.update_alignment();
+    }
+
+    fn restart_for_channels(&mut self) {
+        self.info("Nouveaux canaux de la carte : redémarrage de l'audio");
+        if let Err(e) = self.start_audio() {
+            self.info(format!("Démarrage audio impossible : {e:#}"));
+            self.schedule_restart();
+        }
+    }
+
+    pub fn set_rack_on(&mut self, k: usize, on: bool) {
+        if let Some(r) = self.session.racks.get_mut(k) {
+            r.on = on;
+            self.apply_rack_controls(k);
+            self.update_alignment();
+            self.mark_dirty();
+        }
+    }
+
+    pub fn set_rack_mute(&mut self, k: usize, mute: bool) {
+        if let Some(r) = self.session.racks.get_mut(k) {
+            r.mute = mute;
+            self.apply_rack_controls(k);
+            self.mark_dirty();
+        }
+    }
+
+    pub fn set_rack_solo(&mut self, k: usize, solo: bool) {
+        if let Some(r) = self.session.racks.get_mut(k) {
+            r.solo = solo;
+            self.apply_rack_controls(k);
+            self.mark_dirty();
+        }
+    }
+
+    pub fn set_align(&mut self, on: bool) {
+        self.session.align_outputs = on;
+        self.update_alignment();
+        self.mark_dirty();
+        self.info(if on { "Sorties alignées : les racks rapides attendent le plus lent" } else { "Sorties non alignées : chaque rack sort au plus tôt" });
+    }
+
+    // -----------------------------------------------------------------------
+    // Chaîne d'un rack
+    // -----------------------------------------------------------------------
+
+    /// Ajoute un plugin en bout de chaîne du rack affiché.
     pub fn add_plugin(&mut self, entry: &ClassEntry) -> Result<()> {
-        if self.plugins.len() >= MAX_CHAIN {
+        let k = self.cur();
+        if self.chains[k].plugins.len() >= MAX_CHAIN {
             return Err(anyhow!("chaîne pleine ({MAX_CHAIN} plugins)"));
         }
         let uid = self.next_uid();
         let mut inst = PluginInstance::load(entry, uid)?;
         if let Some(n) = self.engine.running.clone() {
             let slot = inst.activate(n.sample_rate as f64, n.max_block)?;
-            if let Err(Command::Insert(s)) = self.engine.send(Command::Insert(Box::new(slot))) {
+            let id = self.chains[k].id;
+            if let Err(Command::Insert(_, s)) = self.engine.send(Command::Insert(id, Box::new(slot))) {
                 drop(s);
                 inst.deactivate();
                 return Err(anyhow!("le moteur audio est saturé, réessaie"));
             }
         }
         self.info(format!("Ajouté : {}", entry.name));
-        self.plugins.push(inst);
-        self.send_order();
+        self.chains[k].plugins.push(inst);
+        self.send_order(k);
+        self.update_alignment();
         self.mark_dirty();
         self.save();
         Ok(())
     }
 
-    pub fn remove_plugin(&mut self, i: usize) {
-        if i >= self.plugins.len() {
+    pub fn remove_plugin(&mut self, k: usize, i: usize) {
+        if k >= self.chains.len() || i >= self.chains[k].plugins.len() {
             return;
         }
-        let mut inst = self.plugins.remove(i);
+        let mut inst = self.chains[k].plugins.remove(i);
         inst.editor = None;
         let name = inst.entry.name.clone();
         let uid = inst.uid;
@@ -351,37 +796,42 @@ impl Rack {
         }
         self.session.recall_safe.retain(|u| *u != uid);
         self.session.midi_bindings.retain(|b| b.target != Target::Bypass(uid));
+        self.update_alignment();
         self.info(format!("Retiré : {name}"));
         self.mark_dirty();
         self.save();
     }
 
-    pub fn move_plugin(&mut self, from: usize, to: usize) {
-        if from >= self.plugins.len() || to >= self.plugins.len() || from == to {
+    pub fn move_plugin(&mut self, k: usize, from: usize, to: usize) {
+        let Some(ch) = self.chains.get_mut(k) else { return };
+        if from >= ch.plugins.len() || to >= ch.plugins.len() || from == to {
             return;
         }
-        let p = self.plugins.remove(from);
-        self.plugins.insert(to, p);
-        self.send_order();
+        let p = ch.plugins.remove(from);
+        ch.plugins.insert(to, p);
+        self.send_order(k);
         self.mark_dirty();
     }
 
-    pub fn set_bypass(&mut self, i: usize, b: bool) {
-        if let Some(p) = self.plugins.get(i) {
+    pub fn set_bypass(&mut self, k: usize, i: usize, b: bool) {
+        if let Some(p) = self.chains.get(k).and_then(|c| c.plugins.get(i)) {
             p.flags.bypass.store(b, Ordering::Relaxed);
+            self.update_alignment();
             self.mark_dirty();
         }
     }
 
-    pub fn reset_fault(&mut self, i: usize) {
-        if let Some(p) = self.plugins.get(i) {
+    pub fn reset_fault(&mut self, k: usize, i: usize) {
+        if let Some(p) = self.chains.get(k).and_then(|c| c.plugins.get(i)) {
             p.flags.faulted.store(false, Ordering::Relaxed);
             p.flags.nan_events.store(0, Ordering::Relaxed);
         }
     }
 
-    pub fn toggle_editor(&mut self, i: usize, owner: Option<isize>) {
-        let Some(p) = self.plugins.get_mut(i) else { return };
+    pub fn toggle_editor(&mut self, k: usize, i: usize, owner: Option<isize>) {
+        let rack_name = self.session.racks.get(k).map(|r| r.name.clone()).unwrap_or_default();
+        let several = self.chains.len() > 1;
+        let Some(p) = self.chains.get_mut(k).and_then(|c| c.plugins.get_mut(i)) else { return };
         if let Some(ed) = &p.editor {
             if !ed.is_closed() {
                 ed.focus();
@@ -389,7 +839,11 @@ impl Rack {
             }
         }
         p.editor = None;
-        let title = format!("{} — Gaudio Rack Live", p.entry.name);
+        let title = if several {
+            format!("{} — {rack_name} — Gaudio Rack Live", p.entry.name)
+        } else {
+            format!("{} — Gaudio Rack Live", p.entry.name)
+        };
         let res = match p.controller() {
             Some(c) => crate::editor::EditorWindow::open(c, &title, owner),
             None => Err(anyhow!("ce plugin n'a pas d'interface")),
@@ -403,10 +857,10 @@ impl Rack {
         }
     }
 
-    /// Exécute `f` pendant que le slot audio du plugin `i` est suspendu
+    /// Exécute `f` pendant que le slot audio du plugin est suspendu
     /// (le plugin n'est pas appelé en même temps depuis le thread audio).
-    fn with_suspended(&self, i: usize, f: impl FnOnce(&PluginInstance)) {
-        let p = &self.plugins[i];
+    fn with_suspended(&self, k: usize, i: usize, f: impl FnOnce(&PluginInstance)) {
+        let p = &self.chains[k].plugins[i];
         if self.engine.is_running() && p.is_active() {
             p.flags.suspend_req.store(true, Ordering::Release);
             let t0 = Instant::now();
@@ -421,7 +875,7 @@ impl Rack {
     }
 
     // -----------------------------------------------------------------------
-    // Snapshots
+    // Snapshots (toutes les chaînes : les plugins sont repérés par leur identifiant)
     // -----------------------------------------------------------------------
 
     fn capture_one(p: &PluginInstance, scope: Scope) -> SnapEntry {
@@ -430,7 +884,7 @@ impl Rack {
     }
 
     fn capture(&self) -> Vec<SnapEntry> {
-        self.plugins.iter().map(|p| Self::capture_one(p, Scope::Full)).collect()
+        self.all_plugins().map(|p| Self::capture_one(p, Scope::Full)).collect()
     }
 
     pub fn snapshot_new(&mut self) {
@@ -492,22 +946,23 @@ impl Rack {
             if e.scope == Scope::Ignore {
                 continue;
             }
-            let Some(i) = self.plugins.iter().position(|p| p.uid == e.uid) else { continue };
+            let Some((k, i)) = self.locate(e.uid) else { continue };
             if self.session.recall_safe.contains(&e.uid) {
                 protected += 1;
                 continue;
             }
             if e.scope == Scope::Full {
-                let (c, k) = (unb64(&e.comp), unb64(&e.ctrl));
-                let (cur_c, cur_k) = self.plugins[i].get_states();
-                if needs_reload(&c, &k, &cur_c, &cur_k) {
-                    self.with_suspended(i, |p| p.set_states(&c, &k));
+                let (c, s) = (unb64(&e.comp), unb64(&e.ctrl));
+                let (cur_c, cur_s) = self.chains[k].plugins[i].get_states();
+                if needs_reload(&c, &s, &cur_c, &cur_s) {
+                    self.with_suspended(k, i, |p| p.set_states(&c, &s));
                     reloaded += 1;
                 }
             }
-            self.plugins[i].flags.bypass.store(e.bypass, Ordering::Relaxed);
+            self.chains[k].plugins[i].flags.bypass.store(e.bypass, Ordering::Relaxed);
         }
         self.session.active_snapshot = Some(idx);
+        self.update_alignment();
         self.mark_dirty();
         let mut msg = format!("Scène {} « {} » rappelée en {} ms", idx + 1, snap.name, t0.elapsed().as_millis());
         if reloaded > 0 {
@@ -539,11 +994,11 @@ impl Rack {
     /// Change ce qu'une scène modifie sur un plugin. Un plugin absent de la scène
     /// y entre avec ses réglages actuels.
     pub fn snapshot_set_scope(&mut self, idx: usize, uid: u64, scope: Scope) {
-        let Some(p) = self.plugins.iter().find(|p| p.uid == uid) else { return };
+        let Some(entry) = self.plugin(uid).map(|p| Self::capture_one(p, scope)) else { return };
         let Some(s) = self.session.snapshots.get_mut(idx) else { return };
         match s.entries.iter_mut().find(|e| e.uid == uid) {
             Some(e) => e.scope = scope,
-            None if scope != Scope::Ignore => s.entries.push(Self::capture_one(p, scope)),
+            None if scope != Scope::Ignore => s.entries.push(entry),
             None => {}
         }
         self.mark_dirty();
@@ -559,8 +1014,7 @@ impl Rack {
         if safe {
             self.session.recall_safe.push(uid);
         }
-        if let Some(p) = self.plugins.iter().find(|p| p.uid == uid) {
-            let name = p.entry.name.clone();
+        if let Some(name) = self.plugin(uid).map(|p| p.entry.name.clone()) {
             self.info(if safe { format!("{name} protégé : les scènes ne le modifient plus") } else { format!("{name} n'est plus protégé") });
         }
         self.mark_dirty();
@@ -581,11 +1035,27 @@ impl Rack {
             Target::Scene(k) => self.info(format!("Scène {} : elle n'existe pas", k + 1)),
             Target::Mute => self.toggle_mute(),
             Target::Bypass(uid) => {
-                if let Some(i) = self.plugins.iter().position(|p| p.uid == uid) {
-                    let b = !self.plugins[i].flags.bypass.load(Ordering::Relaxed);
-                    self.set_bypass(i, b);
-                    let name = self.plugins[i].entry.name.clone();
+                if let Some((k, i)) = self.locate(uid) {
+                    let b = !self.chains[k].plugins[i].flags.bypass.load(Ordering::Relaxed);
+                    self.set_bypass(k, i, b);
+                    let name = self.chains[k].plugins[i].entry.name.clone();
                     self.info(format!("{name} {}", if b { "contourné" } else { "réactivé" }));
+                }
+            }
+            Target::RackOn(id) => {
+                if let Some(k) = self.rack_index(id) {
+                    let on = !self.session.racks[k].on;
+                    self.set_rack_on(k, on);
+                    let name = self.session.racks[k].name.clone();
+                    self.info(format!("{name} {}", if on { "allumé" } else { "éteint (contourné)" }));
+                }
+            }
+            Target::RackMute(id) => {
+                if let Some(k) = self.rack_index(id) {
+                    let m = !self.session.racks[k].mute;
+                    self.set_rack_mute(k, m);
+                    let name = self.session.racks[k].name.clone();
+                    self.info(format!("{name} {}", if m { "coupé" } else { "rétabli" }));
                 }
             }
         }
@@ -597,7 +1067,7 @@ impl Rack {
 
     pub fn tick(&mut self) {
         // Slots revenus du thread audio : on peut les libérer ici.
-        let garbage = self.engine.collect_garbage();
+        let (garbage, _) = self.engine.collect_garbage();
         if !garbage.is_empty() {
             let uids: Vec<u64> = garbage.iter().map(|s| s.uid).collect();
             drop(garbage);
@@ -606,21 +1076,28 @@ impl Rack {
 
         // Fenêtres fermées, paramètres de sortie, demandes de redémarrage.
         let mut reload = Vec::new();
-        for (i, p) in self.plugins.iter_mut().enumerate() {
-            if p.editor.as_ref().map(|e| e.is_closed()).unwrap_or(false) {
-                p.editor = None;
-            }
-            let flags = p.poll();
-            if flags & (RestartFlags_::kLatencyChanged as i32) != 0 {
-                p.refresh_latency();
-            }
-            if flags & ((RestartFlags_::kReloadComponent | RestartFlags_::kIoChanged) as i32) != 0 {
-                reload.push(i);
+        let mut latency_changed = false;
+        for (k, ch) in self.chains.iter_mut().enumerate() {
+            for (i, p) in ch.plugins.iter_mut().enumerate() {
+                if p.editor.as_ref().map(|e| e.is_closed()).unwrap_or(false) {
+                    p.editor = None;
+                }
+                let flags = p.poll();
+                if flags & (RestartFlags_::kLatencyChanged as i32) != 0 {
+                    p.refresh_latency();
+                    latency_changed = true;
+                }
+                if flags & ((RestartFlags_::kReloadComponent | RestartFlags_::kIoChanged) as i32) != 0 {
+                    reload.push((k, i));
+                }
             }
         }
-        for i in reload {
-            self.reactivate(i);
+        for (k, i) in reload {
+            self.reactivate(k, i);
         }
+        // Un plugin peut aussi passer en défaut tout seul : l'alignement suit.
+        let _ = latency_changed;
+        self.update_alignment();
 
         // Erreur de périphérique (interface USB débranchée…) : nouvel essai régulier.
         // Seules les vraies pannes arrivent ici (les micro-coupures sont juste comptées).
@@ -674,18 +1151,19 @@ impl Rack {
         self.last_restart_try = Some(Instant::now());
     }
 
-    fn reactivate(&mut self, i: usize) {
+    fn reactivate(&mut self, k: usize, i: usize) {
         let Some(n) = self.engine.running.clone() else { return };
-        let uid = self.plugins[i].uid;
+        let uid = self.chains[k].plugins[i].uid;
         if !self.pull_from_audio(uid) {
             return;
         }
-        let p = &mut self.plugins[i];
+        let id = self.chains[k].id;
+        let p = &mut self.chains[k].plugins[i];
         p.deactivate();
         match p.activate(n.sample_rate as f64, n.max_block) {
             Ok(slot) => {
-                let _ = self.engine.send(Command::Insert(Box::new(slot)));
-                self.send_order();
+                let _ = self.engine.send(Command::Insert(id, Box::new(slot)));
+                self.send_order(k);
             }
             Err(e) => {
                 let name = p.entry.name.clone();
@@ -697,8 +1175,10 @@ impl Rack {
     /// Fermeture : sauvegarde, coupe l'audio, ferme les fenêtres.
     pub fn shutdown(&mut self) {
         self.save();
-        for p in self.plugins.iter_mut() {
-            p.editor = None;
+        for ch in self.chains.iter_mut() {
+            for p in ch.plugins.iter_mut() {
+                p.editor = None;
+            }
         }
         self.stop_audio();
         self.info(crate::journal::CLOSED);
@@ -719,6 +1199,60 @@ mod reload_tests {
 }
 
 #[cfg(test)]
+mod rack_tests {
+    use super::*;
+
+    fn pair(l: usize, r: usize) -> OutPair {
+        OutPair { l, r }
+    }
+
+    #[test]
+    fn fast_racks_wait_for_the_slowest_on_the_same_output() {
+        // Rack 0 : 512 échantillons de latence vers 3-4 ; rack 1 : 64 vers 3-4 et 1-2 ;
+        // rack 2 : rien vers 5 (mono), seul sur sa sortie.
+        let outs_a = [pair(2, 3)];
+        let outs_b = [pair(2, 3), pair(0, 1)];
+        let outs_c = [pair(4, 4)];
+        let outs: Vec<&[OutPair]> = vec![&outs_a, &outs_b, &outs_c];
+        let d = alignment(&[512, 64, 0], &outs, true);
+        assert_eq!(d[0][0], 0, "le plus lent n'attend personne");
+        assert_eq!(d[1][0], 448, "aligné sur le plus lent de 3-4");
+        assert_eq!(d[1][1], 0, "seul sur 1-2 : pas de retard");
+        assert_eq!(d[2][0], 0);
+        // Décoché : chaque rack sort au plus tôt.
+        assert!(alignment(&[512, 64, 0], &outs, false).iter().all(|x| x.iter().all(|v| *v == 0)));
+        // Une sortie qui chevauche une autre (canal partagé) compte aussi.
+        let o1 = [pair(2, 3)];
+        let o2 = [pair(3, 3)];
+        let d = alignment(&[10, 0], &[&o1, &o2], true);
+        assert_eq!(d[1][0], 10);
+    }
+
+    #[test]
+    fn racks_are_added_routed_and_removed() {
+        std::env::set_var("GAUDIO_RACK_LIVE_PROFIL", std::env::temp_dir().join(format!("grl-racks-{}", std::process::id())));
+        let mut rack = Rack::new(Session::default());
+        assert_eq!(rack.chains.len(), 1, "une session neuve a un rack");
+        assert_eq!(rack.session.racks[0].name, "Rack 1");
+        let k = rack.add_rack().unwrap();
+        assert_eq!((k, rack.cur()), (1, 1), "le nouveau rack est affiché");
+        assert_eq!(rack.session.racks[1].name, "Rack 2");
+        assert_ne!(rack.session.racks[0].id, rack.session.racks[1].id);
+        assert_eq!(rack.session.racks[1].in_l, 1, "première entrée libre");
+        assert_eq!(rack.session.racks[1].outs, rack.session.racks[0].outs, "mêmes sorties que le rack affiché");
+        rack.set_rack_route(1, (6, 7), vec![pair(4, 5), pair(0, 1)]);
+        assert_eq!(rack.route_of(1), Route::new(6, 7, &[(4, 5), (0, 1)]));
+        assert_eq!(rack.channels_needed(), (8, 6));
+        rack.move_rack(1, 0);
+        assert_eq!(rack.session.racks[0].name, "Rack 2");
+        assert_eq!(rack.cur(), 0, "le rack affiché suit le déplacement");
+        assert!(rack.remove_rack(0).is_ok());
+        assert!(rack.remove_rack(0).is_err(), "le dernier rack reste");
+        assert_eq!(rack.session.racks[0].name, "Rack 1");
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::vst::module;
@@ -732,49 +1266,52 @@ mod tests {
         std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("racklive-test"));
         rack.add_plugin(&entry).unwrap();
         rack.add_plugin(&entry).unwrap();
-        let gain = |r: &Rack, i: usize| f64::from_le_bytes(r.plugins[i].get_states().0[..8].try_into().unwrap());
+        let gain = |r: &Rack, i: usize| f64::from_le_bytes(r.chains[0].plugins[i].get_states().0[..8].try_into().unwrap());
 
         assert_eq!(gain(&rack, 0), 1.0);
         rack.snapshot_new(); // A : 1.0 / 1.0
-        rack.plugins[0].set_states(&0.3f64.to_le_bytes(), &[]);
-        rack.set_bypass(1, true);
+        rack.chains[0].plugins[0].set_states(&0.3f64.to_le_bytes(), &[]);
+        rack.set_bypass(0, 1, true);
         rack.snapshot_new(); // B : 0.3 / 1.0 (bypass)
         assert_eq!(rack.session.snapshots.len(), 2);
 
         rack.snapshot_recall(0);
         assert_eq!(gain(&rack, 0), 1.0);
-        assert!(!rack.plugins[1].flags.bypass.load(Ordering::Relaxed));
+        assert!(!rack.chains[0].plugins[1].flags.bypass.load(Ordering::Relaxed));
         rack.snapshot_recall(1);
         assert!((gain(&rack, 0) - 0.3).abs() < 1e-12);
-        assert!(rack.plugins[1].flags.bypass.load(Ordering::Relaxed));
+        assert!(rack.chains[0].plugins[1].flags.bypass.load(Ordering::Relaxed));
 
         // Réordonnancement puis rappel : les snapshots suivent les plugins, pas les positions.
-        rack.move_plugin(0, 1);
+        rack.move_plugin(0, 0, 1);
         rack.snapshot_recall(0);
         assert_eq!(gain(&rack, 1), 1.0);
 
+        // Les scènes suivent aussi un plugin d'un autre rack.
+        rack.add_rack().unwrap();
+        rack.add_plugin(&entry).unwrap();
+        rack.snapshot_new();
+        rack.chains[1].plugins[0].set_states(&0.7f64.to_le_bytes(), &[]);
+        rack.snapshot_recall(2);
+        assert_eq!(f64::from_le_bytes(rack.chains[1].plugins[0].get_states().0[..8].try_into().unwrap()), 1.0);
+        rack.remove_rack(1).unwrap();
+
         // Suppression d'un plugin : le rappel ignore l'entrée manquante.
-        rack.remove_plugin(0);
+        rack.remove_plugin(0, 0);
         rack.snapshot_recall(1);
-        assert_eq!(rack.plugins.len(), 1);
+        assert_eq!(rack.chains[0].plugins.len(), 1);
 
         // Un plugin introuvable au rechargement reste dans la session.
-        let mut ghost = rack.session.slots.first().cloned().unwrap_or_else(|| SlotConfig {
-            uid: 0,
-            entry: entry.clone(),
-            bypass: false,
-            comp: String::new(),
-            ctrl: String::new(),
-        });
         rack.save();
+        let mut ghost = rack.session.racks[0].slots.first().cloned().unwrap();
         ghost.uid = 999;
         ghost.entry.path = "/nulle/part/Absent.vst3".into();
         let mut with_ghost = rack.session.clone();
-        with_ghost.slots.push(ghost);
+        with_ghost.racks[0].slots.push(ghost);
         let mut r3 = Rack::new(with_ghost);
         r3.restore();
         r3.save();
-        assert!(r3.session.slots.iter().any(|s| s.uid == 999), "plugin manquant effacé de la session");
+        assert!(r3.session.racks[0].slots.iter().any(|s| s.uid == 999), "plugin manquant effacé de la session");
         assert!(r3.next_uid() > 999, "identifiant réutilisé");
         drop(r3);
 
@@ -784,7 +1321,7 @@ mod tests {
         drop(rack);
         let mut rack2 = Rack::new(saved);
         rack2.restore();
-        assert_eq!(rack2.plugins.len(), 1);
+        assert_eq!(rack2.chains[0].plugins.len(), 1);
         assert!((gain(&rack2, 0) - 0.3).abs() < 1e-12);
     }
 }
@@ -824,12 +1361,17 @@ mod stress {
 
     impl Rack {
         fn start_fake(&mut self) {
-            let mut slots = Vec::new();
-            for p in self.plugins.iter_mut() {
-                slots.push(Box::new(p.activate(48_000.0, 4096).unwrap()));
+            let mut dsps = Vec::new();
+            for k in 0..self.chains.len() {
+                let route = self.route_of(k);
+                let ch = &mut self.chains[k];
+                let slots = ch.plugins.iter_mut().map(|p| Box::new(p.activate(48_000.0, 4096).unwrap())).collect();
+                dsps.push(RackDsp::new(ch.id, ch.controls.clone(), route, slots, 4096));
             }
-            self.engine.start_fake(48_000, 128, slots);
-            self.send_order();
+            self.engine.start_fake(48_000, 128, dsps);
+            for k in 0..self.chains.len() {
+                self.send_order(k);
+            }
         }
     }
 
@@ -845,67 +1387,67 @@ mod stress {
         rack.add_plugin(&entry).unwrap();
         rack.start_fake();
         let mut rng = Lcg(seed);
-        let mut counts = [0usize; 9];
-        let rss = || {
-            std::fs::read_to_string("/proc/self/statm")
-                .ok()
-                .and_then(|t| t.split_whitespace().nth(1).and_then(|v| v.parse::<usize>().ok()))
-                .map(|pages| pages * 4)
-                .unwrap_or(0)
-        };
-        let mut rss_warm = 0;
-        for k in 0..ops {
-            if k == ops / 5 {
-                rss_warm = rss();
-            }
-            let n = rack.plugins.len();
-            let op = rng.next(9);
+        let mut counts = [0usize; 11];
+        for _ in 0..ops {
+            let k = rack.cur();
+            let n = rack.chains[k].plugins.len();
+            let op = rng.next(11);
             counts[op] += 1;
             match op {
                 0 if n < 12 => rack.add_plugin(&entry).unwrap(),
-                1 if n > 0 => rack.remove_plugin(rng.next(n)),
-                2 if n > 1 => rack.move_plugin(rng.next(n), rng.next(n)),
+                1 if n > 0 => rack.remove_plugin(k, rng.next(n)),
+                2 if n > 1 => rack.move_plugin(k, rng.next(n), rng.next(n)),
                 3 if n > 0 => {
                     let i = rng.next(n);
-                    let b = rack.plugins[i].flags.bypass.load(Ordering::Relaxed);
-                    rack.set_bypass(i, !b);
+                    let b = rack.chains[k].plugins[i].flags.bypass.load(Ordering::Relaxed);
+                    rack.set_bypass(k, i, !b);
                 }
                 4 => rack.snapshot_new(),
                 5 if !rack.session.snapshots.is_empty() => {
-                    let k = rng.next(rack.session.snapshots.len());
-                    rack.snapshot_recall(k)
+                    let s = rng.next(rack.session.snapshots.len());
+                    rack.snapshot_recall(s)
                 }
                 6 if n > 0 => {
                     // Bouton tourné dans l'interface d'un plugin.
                     let i = rng.next(n);
                     let v = rng.next(1000) as f64 / 1000.0;
-                    let _ = rack.plugins[i].shared.to_audio.lock().push((0, v));
+                    let _ = rack.chains[k].plugins[i].shared.to_audio.lock().push((0, v));
                 }
                 7 if rack.session.snapshots.len() > 3 => {
-                    let k = rng.next(rack.session.snapshots.len());
-                    rack.snapshot_delete(k)
+                    let s = rng.next(rack.session.snapshots.len());
+                    rack.snapshot_delete(s)
+                }
+                // Racks : ajout, retrait, changement de rack affiché, éteint/allumé.
+                8 if rack.chains.len() < 4 => {
+                    rack.add_rack().unwrap();
+                }
+                9 if rack.chains.len() > 1 => rack.remove_rack(rng.next(rack.chains.len())).unwrap(),
+                10 => {
+                    let r = rng.next(rack.chains.len());
+                    rack.set_current(r);
+                    let on = !rack.session.racks[r].on;
+                    rack.set_rack_on(r, on);
                 }
                 _ => rack.tick(),
             }
             // Invariants : identifiants uniques, aucun plugin bloqué hors du thread audio.
-            let mut uids: Vec<u64> = rack.plugins.iter().map(|p| p.uid).collect();
+            let mut uids: Vec<u64> = rack.all_plugins().map(|p| p.uid).collect();
+            let total = uids.len();
             uids.sort();
             uids.dedup();
-            assert_eq!(uids.len(), rack.plugins.len(), "identifiant en double");
+            assert_eq!(uids.len(), total, "identifiant en double");
+            assert_eq!(rack.chains.len(), rack.session.racks.len());
         }
         rack.tick();
         assert!(rack.zombies.is_empty(), "{} plugin(s) jamais rendu(s) par le thread audio", rack.zombies.len());
         let cbs = rack.engine.meters.callbacks.load(Ordering::Relaxed);
         assert!(cbs > 100, "le thread audio n'a presque pas tourné ({cbs} callbacks)");
         assert!(rack.engine.stop_fake(), "sortie audio invalide (NaN/infini)");
-        for p in rack.plugins.iter_mut() {
-            p.deactivate();
+        for ch in rack.chains.iter_mut() {
+            for p in ch.plugins.iter_mut() {
+                p.deactivate();
+            }
         }
-        eprintln!("mémoire : {rss_warm} Ko après échauffement, {} Ko à la fin", rss());
-        eprintln!(
-            "graine {seed} : opérations {counts:?}, {cbs} callbacks audio, plugins à la fin : {}, snapshots : {}",
-            rack.plugins.len(),
-            rack.session.snapshots.len()
-        );
+        eprintln!("graine {seed} : opérations {counts:?}, {cbs} callbacks audio, racks à la fin : {}", rack.chains.len());
     }
 }

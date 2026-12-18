@@ -375,7 +375,8 @@ impl App {
                                 p.text(pos2(r.right() - 6.0, r.center().y), Align2::RIGHT_CENTER, "double-clic", FontId::new(10.5, egui::FontFamily::Proportional), INK_FAINT);
                             }
                             p.text(pos2(r.left() + 22.0, r.center().y), Align2::LEFT_CENTER, &c.name, FontId::new(13.0, egui::FontFamily::Proportional), if resp.hovered() { INK } else { INK_DIM });
-                            let resp = resp.hint(if c.sub_categories.is_empty() { "Double-clic : monter dans le rack".to_string() } else { format!("{} · double-clic : monter dans le rack", c.sub_categories.replace('|', " · ")) });
+                            let target = self.rack.session.racks[self.rack.cur()].name.clone();
+                            let resp = resp.hint(if c.sub_categories.is_empty() { format!("Double-clic : monter dans {target}") } else { format!("{} · double-clic : monter dans {target}", c.sub_categories.replace('|', " · ")) });
                             if resp.double_clicked() {
                                 actions.push(Action::Add(c.clone()));
                             }
@@ -417,7 +418,17 @@ impl App {
     // -----------------------------------------------------------------------
     // Pont de vu-mètres et faders
     // -----------------------------------------------------------------------
-    pub(super) fn master(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn master(&mut self, ui: &mut egui::Ui, _actions: &mut Vec<Action>) {
+        // Les tranches montrent les vu-mètres du rack affiché.
+        let id = self.rack.chains[self.rack.cur()].id;
+        let mut states = self.rack_meters.remove(&id).unwrap_or_default();
+        std::mem::swap(&mut self.meter_states, &mut states);
+        self.master_strips(ui);
+        std::mem::swap(&mut self.meter_states, &mut states);
+        self.rack_meters.insert(id, states);
+    }
+
+    fn master_strips(&mut self, ui: &mut egui::Ui) {
         egui::Panel::right("master")
             .exact_size(258.0)
             .frame(Frame::NONE.fill(CHASSIS).inner_margin(Margin { left: 14, right: 14, top: 12, bottom: 12 }))
@@ -442,7 +453,8 @@ impl App {
                     });
                 }
                 if changed {
-                    self.rack.apply_gains();
+                    let k = self.rack.cur();
+                    self.rack.apply_rack_controls(k);
                     self.rack.mark_dirty();
                 }
             });
@@ -484,11 +496,9 @@ impl App {
 
         // Fader de gain
         let fader_rect = Rect::from_min_max(pos2(fx, meter_top - 8.0), pos2(fx + fader_w, meter_bottom + 8.0));
-        let (value, min, max) = if k == 0 {
-            (&mut self.rack.session.in_gain_db, -24.0, 24.0)
-        } else {
-            (&mut self.rack.session.out_gain_db, -60.0, 12.0)
-        };
+        let cur = self.rack.cur();
+        let cfg = &mut self.rack.session.racks[cur];
+        let (value, min, max) = if k == 0 { (&mut cfg.in_gain_db, -24.0, 24.0) } else { (&mut cfg.out_gain_db, -60.0, 12.0) };
         let mut changed = false;
         ui.scope_builder(UiBuilder::new().max_rect(fader_rect), |ui| {
             let resp = widgets::fader(ui, ui.scope_id().with(("fader", k)), value, min, max, fader_rect.size());
@@ -579,7 +589,9 @@ impl App {
                 ui.add_space(10.0);
             }
 
-            let n = self.rack.plugins.len();
+            self.rack_header(ui, actions);
+            ui.add_space(10.0);
+            let n = self.rack.plugins().len();
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 for i in 0..n {
                     self.rack_unit(ui, i, n, actions);
@@ -601,7 +613,8 @@ impl App {
         let p = ui.painter().clone();
         widgets::rack_panel(&p, r, EAR);
 
-        let plug = &self.rack.plugins[i];
+        let k = self.rack.cur();
+        let plug = &self.rack.plugins()[i];
         let bypass = plug.flags.bypass.load(Ordering::Relaxed);
         let faulted = plug.flags.faulted.load(Ordering::Relaxed);
         let nans = plug.flags.nan_events.load(Ordering::Relaxed);
@@ -631,7 +644,7 @@ impl App {
                 if faulted || nans > 0 {
                     actions.push(Action::ResetFault(i));
                 } else {
-                    actions.push(Action::Bypass(i, !bypass));
+                    actions.push(Action::Bypass(k, i, !bypass));
                 }
             }
             ui.add_space(4.0);
@@ -664,11 +677,11 @@ impl App {
             // Clic droit sur le module : toutes les actions, même quand la place manque.
             name_resp.context_menu(|ui| {
                 if ui.button(if bypass { "Réactiver" } else { "Contourner (bypass)" }).clicked() {
-                    actions.push(Action::Bypass(i, !bypass));
+                    actions.push(Action::Bypass(k, i, !bypass));
                     ui.close();
                 }
                 if has_editor && ui.button("Ouvrir l'interface").clicked() {
-                    actions.push(Action::Editor(i));
+                    actions.push(Action::Editor(k, i));
                     ui.close();
                 }
                 ui.separator();
@@ -751,7 +764,7 @@ impl App {
             }
 
             if has_editor && widgets::hw_button(ui, editor_label, editor_open.then_some(LAMP)).clicked() {
-                actions.push(Action::Editor(i));
+                actions.push(Action::Editor(k, i));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.confirm_remove == Some(i) {
@@ -791,6 +804,17 @@ impl App {
         ];
         for (st, v) in self.meter_states.iter_mut().zip(now) {
             st.feed(v);
+        }
+        // Chaque rack : entrée G/D, sortie G/D.
+        let ids: Vec<u64> = self.rack.chains.iter().map(|c| c.id).collect();
+        self.rack_meters.retain(|id, _| ids.contains(id));
+        for ch in &self.rack.chains {
+            let c = &ch.controls;
+            let now = [engine::take_peak(&c.in_l), engine::take_peak(&c.in_r), engine::take_peak(&c.out_l), engine::take_peak(&c.out_r)];
+            let st = self.rack_meters.entry(ch.id).or_default();
+            for (s, v) in st.iter_mut().zip(now) {
+                s.feed(v);
+            }
         }
     }
 }

@@ -1,8 +1,8 @@
 #pragma code_page(65001)
 1 ICON "gaudio.ico"
 1 VERSIONINFO
-FILEVERSION 0,6,1,0
-PRODUCTVERSION 0,6,1,0
+FILEVERSION 0,7,0,0
+PRODUCTVERSION 0,7,0,0
 BEGIN
   BLOCK "StringFileInfo"
   BEGIN
@@ -10,9 +10,9 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "Gaudio"
       VALUE "FileDescription", "Installation de Gaudio Rack Live"
-      VALUE "FileVersion", "0.6.1"
+      VALUE "FileVersion", "0.7.0"
       VALUE "ProductName", "Gaudio Rack Live"
-      VALUE "ProductVersion", "0.6.1"
+      VALUE "ProductVersion", "0.7.0"
       VALUE "LegalCopyright", "GPL-3.0-or-later"
       VALUE "OriginalFilename", "Installer-Gaudio-Rack-Live.exe"
     END

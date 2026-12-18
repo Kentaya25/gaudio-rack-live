@@ -12,7 +12,7 @@ use crate::engine::{self, AudioSettings, DeviceInfo};
 use crate::control::{self, Incoming, Target};
 use crate::midi::{self, MidiIn};
 use crate::rack::Rack;
-use crate::session::{self, Scope, Session};
+use crate::session::{self, OutPair, Scope, Session};
 use crate::vst::module::ClassEntry;
 use crate::vst::scan::{self, PluginCache, ScanEvent};
 
@@ -22,6 +22,8 @@ mod screens;
 mod stage;
 #[path = "ui/live.rs"]
 mod live;
+#[path = "ui/racks.rs"]
+mod racks;
 
 use crate::ui::theme;
 use crate::ui::widgets::{self, Hint, Icon, MeterState};
@@ -50,11 +52,24 @@ pub fn run() -> Result<()> {
 
 enum Action {
     Add(ClassEntry),
+    /// Actions sur un plugin du rack affiché (position).
     Remove(usize),
     Move(usize, usize),
-    Bypass(usize, bool),
-    Editor(usize),
     ResetFault(usize),
+    /// Actions sur un plugin de n'importe quel rack (rack, position).
+    Bypass(usize, usize, bool),
+    Editor(usize, usize),
+    // Racks
+    AddRack,
+    DuplicateRack(usize),
+    RemoveRack(usize),
+    MoveRack(usize, usize),
+    SelectRack(usize),
+    RackOn(usize, bool),
+    RackMute(usize, bool),
+    RackSolo(usize, bool),
+    SetRoute(usize, (usize, usize), Vec<OutPair>),
+    SetAlign(bool),
     SnapNew,
     SnapRecall(usize),
     SnapUpdate(usize),
@@ -114,6 +129,23 @@ struct App {
     banner_details: bool,
     /// Mode scène : plein écran, commandes de jeu seulement.
     stage: bool,
+    /// Page affichée en mode réglages.
+    view: View,
+    /// Vu-mètres de chaque rack (entrée G/D, sortie G/D), par identifiant de rack.
+    rack_meters: std::collections::HashMap<u64, [MeterState; 4]>,
+    renaming_rack: Option<(usize, String)>,
+    confirm_remove_rack: Option<usize>,
+}
+
+/// Pages du mode réglages.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    /// Le rack choisi : sa chaîne, ses niveaux.
+    Rack,
+    /// Tous les racks en colonnes.
+    Overview,
+    /// Entrées et sorties de chaque rack.
+    Routing,
 }
 
 fn window_handle(cc: &eframe::CreationContext<'_>) -> Option<isize> {
@@ -179,6 +211,10 @@ impl App {
             show_diag: false,
             banner_details: false,
             stage: false,
+            view: View::Rack,
+            rack_meters: Default::default(),
+            renaming_rack: None,
+            confirm_remove_rack: None,
         };
         app.start_scan(false);
         if let Some(port) = app.rack.session.midi_input.clone() {
@@ -227,11 +263,45 @@ impl App {
                         self.rack.info(format!("Impossible d'ajouter {} : {err:#}", e.name));
                     }
                 }
-                Action::Remove(i) => self.rack.remove_plugin(i),
-                Action::Move(a, b) => self.rack.move_plugin(a, b),
-                Action::Bypass(i, b) => self.rack.set_bypass(i, b),
-                Action::Editor(i) => self.rack.toggle_editor(i, self.owner),
-                Action::ResetFault(i) => self.rack.reset_fault(i),
+                Action::Remove(i) => {
+                    let k = self.rack.cur();
+                    self.rack.remove_plugin(k, i)
+                }
+                Action::Move(a, b) => {
+                    let k = self.rack.cur();
+                    self.rack.move_plugin(k, a, b)
+                }
+                Action::ResetFault(i) => {
+                    let k = self.rack.cur();
+                    self.rack.reset_fault(k, i)
+                }
+                Action::Bypass(k, i, b) => self.rack.set_bypass(k, i, b),
+                Action::Editor(k, i) => self.rack.toggle_editor(k, i, self.owner),
+                Action::AddRack => match self.rack.add_rack() {
+                    Ok(_) => self.view = View::Rack,
+                    Err(e) => self.rack.info(format!("Impossible d'ajouter un rack : {e:#}")),
+                },
+                Action::DuplicateRack(k) => match self.rack.duplicate_rack(k) {
+                    Ok(_) => self.view = View::Rack,
+                    Err(e) => self.rack.info(format!("Copie impossible : {e:#}")),
+                },
+                Action::RemoveRack(k) => {
+                    if let Err(e) = self.rack.remove_rack(k) {
+                        self.rack.info(format!("Rack non retiré : {e:#}"));
+                    }
+                    self.confirm_remove_rack = None;
+                }
+                Action::MoveRack(a, b) => self.rack.move_rack(a, b),
+                Action::SelectRack(k) => {
+                    self.rack.set_current(k);
+                    self.view = View::Rack;
+                    self.confirm_remove = None;
+                }
+                Action::RackOn(k, b) => self.rack.set_rack_on(k, b),
+                Action::RackMute(k, b) => self.rack.set_rack_mute(k, b),
+                Action::RackSolo(k, b) => self.rack.set_rack_solo(k, b),
+                Action::SetRoute(k, input, outs) => self.rack.set_rack_route(k, input, outs),
+                Action::SetAlign(b) => self.rack.set_align(b),
                 Action::SnapNew => self.rack.snapshot_new(),
                 Action::SnapRecall(i) => self.rack.snapshot_recall(i),
                 Action::SnapUpdate(i) => self.rack.snapshot_update(i),
@@ -326,7 +396,7 @@ impl App {
                     if let Some(target) = self.learning.take() {
                         control::learn(&mut self.rack.session.midi_bindings, trigger, target);
                         let what = self.target_label(target);
-                        self.rack.info(format!("MIDI appris : {} → {what}", trigger.label()));
+                        self.rack.info(format!("MIDI appris : {} pour {what}", trigger.label()));
                         self.rack.mark_dirty();
                     } else if let Some(target) = control::find(&self.rack.session.midi_bindings, trigger) {
                         self.rack.run(target);
@@ -347,9 +417,20 @@ impl App {
                 Some(s) => format!("Scène {} « {} »", k + 1, s.name),
                 None => format!("Scène {}", k + 1),
             },
-            Target::Bypass(uid) => match self.rack.plugins.iter().find(|p| p.uid == uid) {
-                Some(p) => format!("Bypass de {}", p.entry.name),
+            Target::Bypass(uid) => match self.rack.locate(uid) {
+                Some((k, i)) if self.rack.chains.len() > 1 => {
+                    format!("Bypass de {} ({})", self.rack.chains[k].plugins[i].entry.name, self.rack.session.racks[k].name)
+                }
+                Some((k, i)) => format!("Bypass de {}", self.rack.chains[k].plugins[i].entry.name),
                 None => "Bypass d'un plugin retiré".into(),
+            },
+            Target::RackOn(id) => match self.rack.rack_index(id) {
+                Some(k) => format!("Allumer ou éteindre {}", self.rack.session.racks[k].name),
+                None => "Rack retiré".into(),
+            },
+            Target::RackMute(id) => match self.rack.rack_index(id) {
+                Some(k) => format!("Couper ou rétablir {}", self.rack.session.racks[k].name),
+                None => "Rack retiré".into(),
             },
         }
     }
@@ -451,11 +532,22 @@ impl eframe::App for App {
             return;
         }
         self.top_bar(ui, &mut actions);
+        self.rack_tabs(ui, &mut actions);
         self.status_bar(ui);
         self.scene_bar(ui, &mut actions);
-        self.browser(ui, &mut actions);
-        self.master(ui);
-        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.rack_bay(ui, &mut actions));
+        match self.view {
+            View::Rack => {
+                self.browser(ui, &mut actions);
+                self.master(ui, &mut actions);
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.rack_bay(ui, &mut actions));
+            }
+            View::Overview => {
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.overview(ui, &mut actions));
+            }
+            View::Routing => {
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.routing(ui, &mut actions));
+            }
+        }
         if self.show_settings {
             self.settings_window(&ctx, &mut actions);
         }
@@ -473,7 +565,9 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.rack.shutdown();
-        self.rack.plugins.clear();
+        for ch in self.rack.chains.iter_mut() {
+            ch.plugins.clear();
+        }
     }
 }
 
@@ -499,10 +593,6 @@ impl App {
                     // on repart des périphériques par défaut du nouveau pilote.
                     self.draft.output = None;
                     self.draft.input = Some(String::new());
-                    self.draft.in_l = 0;
-                    self.draft.in_r = 0;
-                    self.draft.out_l = 0;
-                    self.draft.out_r = 1;
                 }
                 ui.end_row();
 
@@ -534,23 +624,6 @@ impl App {
                 }
                 ui.end_row();
 
-                let in_list = if asio { &outs } else { &ins };
-                let in_ch = in_list
-                    .iter()
-                    .find(|d| Some(&d.name) == self.draft.input.as_ref())
-                    .map(|d| d.channels as usize)
-                    .unwrap_or(2)
-                    .max(1);
-                ui.label("Canaux d'entrée");
-                ui.horizontal(|ui| {
-                    chan_combo(ui, "inl", "G", &mut self.draft.in_l, in_ch);
-                    chan_combo(ui, "inr", "D", &mut self.draft.in_r, in_ch);
-                    if ui.small_button("Mono").hint("Même canal à gauche et à droite (micro)").clicked() {
-                        self.draft.in_r = self.draft.in_l;
-                    }
-                });
-                ui.end_row();
-
                 ui.label(if asio { "Pilote ASIO" } else { "Sortie" });
                 egui::ComboBox::from_id_salt("out")
                     .selected_text(self.draft.output.clone().unwrap_or_else(|| if asio { "Choisir…".into() } else { "Par défaut".into() }))
@@ -561,19 +634,6 @@ impl App {
                             ui.selectable_value(&mut self.draft.output, Some(d.name.clone()), format!("{} ({} can.)", d.name, d.channels));
                         }
                     });
-                ui.end_row();
-
-                let out_ch = outs
-                    .iter()
-                    .find(|d| Some(&d.name) == self.draft.output.as_ref())
-                    .map(|d| d.channels as usize)
-                    .unwrap_or(2)
-                    .max(1);
-                ui.label("Canaux de sortie");
-                ui.horizontal(|ui| {
-                    chan_combo(ui, "outl", "G", &mut self.draft.out_l, out_ch);
-                    chan_combo(ui, "outr", "D", &mut self.draft.out_r, out_ch);
-                });
                 ui.end_row();
 
                 ui.label("Fréquence");
@@ -613,8 +673,9 @@ impl App {
             let nch = self.rack.engine.meters.in_channels.load(Ordering::Relaxed) as usize;
             if self.rack.engine.is_running() && nch > 0 {
                 ui.separator();
-                let a = &self.rack.session.audio;
+                let a = &self.rack.session.racks[self.rack.cur()];
                 channel_meters(ui, &self.diag, nch, (a.in_l, a.in_r));
+                ui.label(RichText::new("Les canaux de chaque rack se choisissent dans la page Routage.").small().color(MUTED));
             }
             ui.separator();
             ui.label(RichText::new("Contrôleur MIDI").strong());
@@ -779,17 +840,6 @@ fn channel_meters(ui: &mut egui::Ui, diag: &crate::diag::Diag, nch: usize, chose
             r.set_width(rect.width() * frac);
             p.rect_filled(r, 2.0, if sel { ACCENT } else { OK_GREEN });
             ui.end_row();
-        }
-    });
-}
-
-fn chan_combo(ui: &mut egui::Ui, id: &str, label: &str, value: &mut usize, count: usize) {
-    if *value >= count {
-        *value = count - 1;
-    }
-    egui::ComboBox::from_id_salt(id).selected_text(format!("{label} : {}", *value + 1)).width(80.0).show_ui(ui, |ui| {
-        for c in 0..count {
-            ui.selectable_value(value, c, format!("{}", c + 1));
         }
     });
 }

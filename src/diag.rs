@@ -71,7 +71,7 @@ impl Diag {
             let v = if c < nch { engine::take_peak(&m.in_ch[c]) } else { 0.0 };
             self.ch_hold[c] = v.max(self.ch_hold[c] * 0.993);
         }
-        for p in &rack.plugins {
+        for p in rack.all_plugins() {
             let i = f32::from_bits(p.flags.peak_in.swap(0, Ordering::Relaxed));
             let o = f32::from_bits(p.flags.peak_out.swap(0, Ordering::Relaxed));
             let e = self.plug.entry(p.uid).or_default();
@@ -128,16 +128,13 @@ impl Diag {
         };
         line(format!("Gaudio Rack Live {} — diagnostic", env!("CARGO_PKG_VERSION")));
         line(format!(
-            "Réglages : pilote {} · entrée {} (G {} / D {}) · sortie {} (G {} / D {}) · {} Hz · tampon {}",
+            "Réglages : pilote {} · entrée {} · sortie {} · {} Hz · tampon {} · sorties alignées : {}",
             a.host,
             match a.input.as_deref() { None => "aucune", Some("") => "par défaut", Some(n) => n },
-            a.in_l + 1,
-            a.in_r + 1,
             a.output.as_deref().unwrap_or("par défaut"),
-            a.out_l + 1,
-            a.out_r + 1,
             a.sample_rate,
-            a.buffer
+            a.buffer,
+            if rack.session.align_outputs { "oui" } else { "non" }
         ));
         match &rack.engine.running {
             Some(n) => line(format!(
@@ -159,14 +156,27 @@ impl Diag {
         ));
         let chans: Vec<String> = (0..nch).map(|c| format!("{}:{}", c + 1, db(self.ch_hold[c]))).collect();
         line(format!("Niveau par canal d'entrée (dBFS) : {}", if chans.is_empty() { "-".into() } else { chans.join("  ") }));
+        line(format!("Sortie générale coupée : {}", rack.engine.controls.mute.load(Ordering::Relaxed)));
+        let sr = rack.engine.running.as_ref().map(|n| n.sample_rate as f32).unwrap_or(48_000.0);
+        for (k, (cfg, ch)) in rack.session.racks.iter().zip(&rack.chains).enumerate() {
+        let outs: Vec<String> = cfg.outs.iter().map(|o| crate::rack::pair_label(o.l, o.r)).collect();
         line(format!(
-            "Muet : {} · gain entrée {:.1} dB · volume sortie {:.1} dB",
-            rack.engine.controls.mute.load(Ordering::Relaxed),
-            rack.session.in_gain_db,
-            rack.session.out_gain_db
+            "Rack {} « {} » : entrée {} → sorties {} · gain {:.1} dB · volume {:.1} dB · {}{}{} · latence {:.1} ms · retard d'alignement {:?} · CPU {:.0} % · {} plugin(s)",
+            k + 1,
+            cfg.name,
+            crate::rack::pair_label(cfg.in_l, cfg.in_r),
+            if outs.is_empty() { "aucune".into() } else { outs.join(", ") },
+            cfg.in_gain_db,
+            cfg.out_gain_db,
+            if cfg.on { "allumé" } else { "éteint" },
+            if cfg.mute { " · coupé" } else { "" },
+            if cfg.solo { " · solo" } else { "" },
+            ch.latency as f32 * 1000.0 / sr,
+            &ch.delays[..cfg.outs.len().min(ch.delays.len())],
+            engine::rack_cpu(&ch.controls) * 100.0,
+            ch.plugins.len()
         ));
-        line(format!("Chaîne : {} plugin(s)", rack.plugins.len()));
-        for (i, p) in rack.plugins.iter().enumerate() {
+        for (i, p) in ch.plugins.iter().enumerate() {
             let (pi, po) = self.plug.get(&p.uid).copied().unwrap_or((0.0, 0.0));
             line(format!(
                 "  {}. {} ({}) · {} · actif dans le moteur : {} · process {} · erreurs {} · NaN {} · en erreur {} · E/S {}/{} · latence {} · niveau {} > {} dBFS · interface {}",
@@ -186,6 +196,7 @@ impl Diag {
                 db(po),
                 if p.editor.is_some() { "ouverte" } else { "fermée" }
             ));
+        }
         }
         line("Derniers messages :".into());
         for (_, msg) in rack.log.iter().rev().take(10).collect::<Vec<_>>().into_iter().rev() {

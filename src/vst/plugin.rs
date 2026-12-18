@@ -484,6 +484,13 @@ impl AudioSlot {
         }
     }
 
+    /// Rack éteint : le plugin n'est pas appelé, mais une demande de suspension
+    /// (rappel de scène) reçoit sa réponse. Les réglages restent en file pour la reprise.
+    pub fn idle(&self) {
+        let f = &*self.flags;
+        f.suspend_ack.store(f.suspend_req.load(Ordering::Acquire), Ordering::Release);
+    }
+
     /// Traite `n` échantillons de `l`/`r` sur place. Thread audio.
     pub fn process(&mut self, l: &mut [f32], r: &mut [f32], n: usize) {
         let f = &*self.flags;

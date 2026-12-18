@@ -1,5 +1,10 @@
 //! Moteur audio : flux d'entrée/sortie (WASAPI ou ASIO via cpal), conversion
-//! des formats d'échantillons, chaîne de plugins dans le thread audio.
+//! des formats d'échantillons, racks de plugins calculés dans le thread audio.
+//!
+//! Chaque rack lit un canal (ou une paire) parmi toutes les entrées de la carte,
+//! traite sa chaîne, puis s'ajoute aux sorties choisies : une même entrée peut
+//! alimenter plusieurs racks, plusieurs racks peuvent finir sur la même sortie.
+//! Un retard par sortie de rack permet d'aligner les racks rapides sur les lents.
 //!
 //! Règles temps réel du callback : aucune allocation, aucun verrou bloquant.
 //! L'interface communique avec le thread audio par des files sans verrou (rtrb).
@@ -19,6 +24,12 @@ use crate::vst::plugin::AudioSlot;
 pub const MAX_CHAIN: usize = 64;
 /// Nombre de canaux d'entrée surveillés individuellement (diagnostic).
 pub const MAX_IN_CH: usize = 32;
+/// Racks calculés au plus.
+pub const MAX_RACKS: usize = 64;
+/// Paires de sortie par rack.
+pub const MAX_OUTS: usize = 8;
+/// Retard d'alignement maximal, en échantillons (0,68 s à 48 kHz).
+pub const MAX_DELAY: usize = 1 << 15;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct AudioSettings {
@@ -28,6 +39,7 @@ pub struct AudioSettings {
     pub sample_rate: u32,
     /// 0 = taille par défaut du pilote.
     pub buffer: u32,
+    /// Canaux de la version 0.6 (un seul rack) : repris par « Rack 1 » à l'ouverture.
     pub in_l: usize,
     pub in_r: usize,
     pub out_l: usize,
@@ -54,17 +66,52 @@ impl Default for AudioSettings {
     }
 }
 
+/// Branchements d'un rack : canaux d'entrée (gauche, droite ; égaux = mono) et paires de sortie.
+/// Une paire dont les deux canaux sont égaux est une sortie mono.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Route {
+    pub in_l: usize,
+    pub in_r: usize,
+    pub outs: [(usize, usize); MAX_OUTS],
+    pub n_outs: usize,
+}
+
+impl Route {
+    pub fn new(in_l: usize, in_r: usize, outs: &[(usize, usize)]) -> Route {
+        let mut r = Route { in_l, in_r, ..Default::default() };
+        for (k, o) in outs.iter().take(MAX_OUTS).enumerate() {
+            r.outs[k] = *o;
+            r.n_outs = k + 1;
+        }
+        r
+    }
+}
+
 pub enum Command {
-    /// Ajoute un slot en fin de chaîne.
-    Insert(Box<AudioSlot>),
-    /// Retire un slot (renvoyé à l'interface via la file « garbage »).
+    /// Ajoute un slot en fin de chaîne d'un rack.
+    Insert(u64, Box<AudioSlot>),
+    /// Retire un slot, quel que soit son rack (renvoyé par la file « garbage »).
     Remove(u64),
-    /// Impose l'ordre de la chaîne (liste d'identifiants, sans allocation).
-    Order([u64; MAX_CHAIN], usize),
+    /// Impose l'ordre de la chaîne d'un rack (liste d'identifiants, sans allocation).
+    Order(u64, [u64; MAX_CHAIN], usize),
+    /// Ajoute un rack déjà préparé (tampons alloués hors du thread audio).
+    AddRack(Box<RackDsp>),
+    /// Retire un rack (renvoyé par la file « garbage », avec ses slots).
+    RemoveRack(u64),
+    Route(u64, Route),
+    /// Retard de chaque paire de sortie du rack (alignement), en échantillons.
+    Delays(u64, [u32; MAX_OUTS]),
+}
+
+/// Ce que le thread audio rend à l'interface pour libération.
+pub enum Garbage {
+    Slot(Box<AudioSlot>),
+    Rack(Box<RackDsp>),
 }
 
 #[derive(Default)]
 pub struct Meters {
+    /// Crêtes de l'ensemble des racks (mode scène).
     pub in_l: AtomicU32,
     pub in_r: AtomicU32,
     pub out_l: AtomicU32,
@@ -81,21 +128,44 @@ pub struct Meters {
     pub in_channels: AtomicU32,
 }
 
+/// Commandes générales.
+#[derive(Default)]
 pub struct Controls {
+    /// Coupe toutes les sorties.
     pub mute: AtomicBool,
-    /// Remplace l'entrée par un signal de test (440 Hz, environ -12 dBFS).
+    /// Remplace l'entrée de chaque rack par un signal de test (440 Hz, environ -12 dBFS).
     pub test_tone: AtomicBool,
-    pub in_gain: AtomicU32,
-    pub out_gain: AtomicU32,
 }
 
-impl Default for Controls {
+/// Commandes et mesures d'un rack, partagées entre l'interface et le thread audio.
+pub struct RackControls {
+    pub in_gain: AtomicU32,
+    pub out_gain: AtomicU32,
+    /// Éteint : la chaîne est contournée, le signal passe tel quel.
+    pub on: AtomicBool,
+    pub mute: AtomicBool,
+    pub solo: AtomicBool,
+    pub in_l: AtomicU32,
+    pub in_r: AtomicU32,
+    pub out_l: AtomicU32,
+    pub out_r: AtomicU32,
+    /// Part du temps disponible prise par ce rack (lissée).
+    pub cpu: AtomicU32,
+}
+
+impl Default for RackControls {
     fn default() -> Self {
-        Controls {
-            mute: AtomicBool::new(false),
-            test_tone: AtomicBool::new(false),
+        RackControls {
             in_gain: AtomicU32::new(1.0f32.to_bits()),
             out_gain: AtomicU32::new(1.0f32.to_bits()),
+            on: AtomicBool::new(true),
+            mute: AtomicBool::new(false),
+            solo: AtomicBool::new(false),
+            in_l: AtomicU32::new(0),
+            in_r: AtomicU32::new(0),
+            out_l: AtomicU32::new(0),
+            out_r: AtomicU32::new(0),
+            cpu: AtomicU32::new(0),
         }
     }
 }
@@ -129,14 +199,12 @@ pub struct Negotiated {
     pub buffer: cpal::BufferSize,
     /// Ajustements faits automatiquement, à montrer à l'utilisateur.
     pub notes: Vec<String>,
-    /// Canaux réellement utilisés (entrée G, entrée D, sortie G, sortie D).
-    pub routing: (usize, usize, usize, usize),
 }
 
 pub struct Engine {
     streams: Vec<cpal::Stream>,
     cmd_tx: Option<rtrb::Producer<Command>>,
-    garbage_rx: Option<rtrb::Consumer<Box<AudioSlot>>>,
+    garbage_rx: Option<rtrb::Consumer<Garbage>>,
     pub meters: Arc<Meters>,
     pub controls: Arc<Controls>,
     pub error: Arc<Mutex<Option<String>>>,
@@ -281,35 +349,28 @@ impl Engine {
         }
     }
 
-    /// Tests : fait tourner la vraie chaîne dans un thread qui imite les callbacks
-    /// d'une carte son (bloc de `block` trames, entrée sinusoïdale).
+    /// Tests : fait tourner les vrais racks dans un thread qui imite les callbacks
+    /// d'une carte son (bloc de `block` trames, entrée stéréo sinusoïdale).
     #[cfg(test)]
-    pub fn start_fake(&mut self, sample_rate: u32, block: usize, slots: Vec<Box<AudioSlot>>) {
+    pub fn start_fake(&mut self, sample_rate: u32, block: usize, racks: Vec<Box<RackDsp>>) {
         self.stop();
         let (cmd_tx, cmd_rx) = rtrb::RingBuffer::new(256);
         let (garbage_tx, garbage_rx) = rtrb::RingBuffer::new(256);
         let (mut in_tx, in_rx) = rtrb::RingBuffer::<f32>::new(1 << 16);
-        let mut chain = Vec::with_capacity(MAX_CHAIN);
-        chain.extend(slots);
-        let in_chunk = Arc::new(std::sync::atomic::AtomicUsize::new(block));
-        let mut proc = Processor {
-            chain,
+        let mut proc = Processor::new(
+            racks,
             cmd_rx,
             garbage_tx,
-            in_rx: Some(in_rx),
-            l: vec![0.0; 4096],
-            r: vec![0.0; 4096],
-            meters: self.meters.clone(),
-            controls: self.controls.clone(),
-            max_block: 4096,
-            sample_rate: sample_rate as f32,
-            out_ch: 2,
-            out_l: 0,
-            out_r: 1,
-            in_chunk,
-            stage: crate::input_stage::InputStage::new(sample_rate, sample_rate, true),
-            tone_phase: 0.0,
-        };
+            Some(in_rx),
+            2,
+            2,
+            4096,
+            sample_rate,
+            self.meters.clone(),
+            self.controls.clone(),
+            Arc::new(std::sync::atomic::AtomicUsize::new(block)),
+            crate::input_stage::InputStage::new(sample_rate, sample_rate, true, 2),
+        );
         let stop = Arc::new(AtomicBool::new(false));
         let stop2 = stop.clone();
         let h = std::thread::spawn(move || {
@@ -346,7 +407,6 @@ impl Engine {
             in_rate: sample_rate,
             buffer: cpal::BufferSize::Fixed(block as u32),
             notes: Vec::new(),
-            routing: (0, 1, 0, 1),
         });
     }
 
@@ -369,11 +429,12 @@ impl Engine {
     }
 
     /// Étape 1 : vérifie les périphériques et fixe fréquence/taille de bloc.
-    pub fn negotiate(&self, s: &AudioSettings) -> Result<Negotiated> {
+    /// `need_in` / `need_out` : nombre de canaux que les racks utilisent.
+    pub fn negotiate(&self, s: &AudioSettings, need_in: usize, need_out: usize) -> Result<Negotiated> {
         let host = host_by_name(&s.host)?;
         let mut notes = Vec::new();
         let out = find_device(&host, s.output.as_deref(), false, &mut notes)?;
-        let need_out = s.out_l.max(s.out_r) + 1;
+        let need_out = need_out.max(1);
         let out_ranges: Vec<_> = out.supported_output_configs()?.collect();
 
         // Fréquence : celle demandée, sinon (ou en « Auto ») celle du périphérique.
@@ -389,13 +450,10 @@ impl Engine {
                 picked = pick_config(out_ranges.clone(), rate, need_out);
             }
         }
-        // Sortie avec moins de canaux que demandé : on se replie sur les premiers.
-        let (mut out_l, mut out_r) = (s.out_l, s.out_r);
+        // Sortie avec moins de canaux que les racks n'en demandent : ceux au-delà restent muets.
         if picked.is_none() {
             if let Some((c, f)) = pick_config(out_ranges.clone(), sample_rate, 1) {
-                out_l = 0;
-                out_r = if c > 1 { 1 } else { 0 };
-                notes.push(format!("La sortie n'a que {c} canal(aux) : canaux {} et {} utilisés", out_l + 1, out_r + 1));
+                notes.push(format!("La sortie n'a que {c} canal(aux) : les racks branchés au-delà restent muets"));
                 picked = Some((c, f));
             }
         }
@@ -404,7 +462,6 @@ impl Engine {
 
         let mut in_dev = None;
         let (mut in_device, mut in_channels, mut in_format, mut in_rate) = (None, 0, SampleFormat::F32, sample_rate);
-        let (mut in_l, mut in_r) = (s.in_l, s.in_r);
         if s.input.is_some() {
             // ASIO : un seul pilote à la fois, l'entrée vient forcément du pilote de sortie.
             let d = if host.id().name().eq_ignore_ascii_case("asio") {
@@ -413,7 +470,7 @@ impl Engine {
                 find_device(&host, s.input.as_deref(), true, &mut notes)?
             };
             let ranges: Vec<_> = d.supported_input_configs()?.collect();
-            let need_in = s.in_l.max(s.in_r) + 1;
+            let need_in = need_in.max(1);
             let in_native = d.default_input_config().ok().map(|c| c.sample_rate());
             // Même fréquence que la sortie si possible, sinon la sienne : RackLive rééchantillonne.
             let rates = std::iter::once(sample_rate).chain(in_native).chain(COMMON_RATES);
@@ -431,9 +488,7 @@ impl Engine {
             }
             let (rate, c, f) = got.ok_or_else(|| anyhow!("l'entrée « {} » n'accepte aucun format audio utilisable", device_name(&d)))?;
             if (c as usize) < need_in {
-                in_l = 0;
-                in_r = 0;
-                notes.push(format!("L'entrée n'a que {c} canal(aux) : canal 1 utilisé"));
+                notes.push(format!("L'entrée n'a que {c} canal(aux) : les racks branchés au-delà reçoivent du silence"));
             }
             if rate != sample_rate {
                 notes.push(format!("Entrée à {rate} Hz, sortie à {sample_rate} Hz : conversion automatique"));
@@ -463,12 +518,11 @@ impl Engine {
             in_rate,
             buffer,
             notes,
-            routing: (in_l, in_r, out_l, out_r),
         })
     }
 
-    /// Étape 2 : ouvre les flux avec la chaîne de plugins déjà activée.
-    pub fn start(&mut self, n: Negotiated, s: &AudioSettings, slots: Vec<Box<AudioSlot>>) -> Result<()> {
+    /// Étape 2 : ouvre les flux avec les racks déjà préparés (plugins activés).
+    pub fn start(&mut self, n: Negotiated, s: &AudioSettings, racks: Vec<Box<RackDsp>>) -> Result<()> {
         self.stop();
         *self.error.lock() = None;
         self.meters.in_callbacks.store(0, Ordering::Relaxed);
@@ -482,8 +536,11 @@ impl Engine {
         let (garbage_tx, garbage_rx) = rtrb::RingBuffer::new(256);
 
         // Tampon entre entrée et sortie (les deux flux ont chacun leur callback).
+        // Il transporte tous les canaux de l'entrée : changer le branchement d'un rack
+        // ne demande pas de rouvrir la carte.
         let ring_frames = n.max_block * 16;
-        let (_, mut in_rx) = rtrb::RingBuffer::<f32>::new(1);
+        let in_ch = if n.in_dev.is_some() { n.in_channels as usize } else { 0 };
+        let mut in_rx = None;
         let in_chunk = Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
         let mut streams = Vec::new();
@@ -499,10 +556,8 @@ impl Engine {
             *err_slot.lock() = Some(format!("{e}"));
         };
 
-        let has_input = n.in_dev.is_some();
         if let Some(dev) = n.in_dev.clone() {
-            let (cl, cr, nch) = (n.routing.0, n.routing.1, n.in_channels as usize);
-            self.meters.in_channels.store(nch as u32, Ordering::Relaxed);
+            self.meters.in_channels.store(in_ch as u32, Ordering::Relaxed);
             // Un tampon imposé peut être refusé par un pilote d'entrée différent de la sortie :
             // on retente alors avec celui du pilote (chaque essai a sa propre file).
             let mut attempts = vec![n.buffer];
@@ -512,9 +567,9 @@ impl Engine {
             let mut opened = None;
             let mut last_err = anyhow!("entrée non ouverte");
             for buffer in attempts {
-                let (tx, rx) = rtrb::RingBuffer::<f32>::new(ring_frames * 2);
+                let (tx, rx) = rtrb::RingBuffer::<f32>::new(ring_frames * in_ch.max(1));
                 let cfg = cpal::StreamConfig { channels: n.in_channels, sample_rate: n.in_rate, buffer_size: buffer };
-                match build_input(&dev, cfg, n.in_format, nch, cl, cr, tx, in_chunk.clone(), self.meters.clone(), mk_err.clone()) {
+                match build_input(&dev, cfg, n.in_format, in_ch, tx, in_chunk.clone(), self.meters.clone(), mk_err.clone()) {
                     Ok(st) => {
                         opened = Some((st, rx));
                         break;
@@ -523,42 +578,30 @@ impl Engine {
                 }
             }
             let (stream, rx) = opened.ok_or(last_err).context("ouverture de l'entrée audio")?;
-            in_rx = rx;
+            in_rx = Some(rx);
             streams.push(stream);
         }
 
-        let mut chain: Vec<Box<AudioSlot>> = Vec::with_capacity(MAX_CHAIN);
-        chain.extend(slots);
-        let mut proc = Processor {
-            chain,
+        let mut proc = Processor::new(
+            racks,
             cmd_rx,
             garbage_tx,
-            in_rx: if has_input { Some(in_rx) } else { None },
-            l: vec![0.0; n.max_block],
-            r: vec![0.0; n.max_block],
-            meters: self.meters.clone(),
-            controls: self.controls.clone(),
-            max_block: n.max_block,
-            sample_rate: n.sample_rate as f32,
-            out_ch: n.out_channels as usize,
-            out_l: n.routing.2,
-            out_r: n.routing.3,
+            in_rx,
+            in_ch,
+            n.out_channels as usize,
+            n.max_block,
+            n.sample_rate,
+            self.meters.clone(),
+            self.controls.clone(),
             in_chunk,
             // ASIO : entrée et sortie partagent la même horloge et le même cycle.
-            stage: crate::input_stage::InputStage::new(n.in_rate, n.sample_rate, s.host.eq_ignore_ascii_case("asio")),
-            tone_phase: 0.0,
-        };
+            crate::input_stage::InputStage::new(n.in_rate, n.sample_rate, s.host.eq_ignore_ascii_case("asio"), in_ch),
+        );
         let out_cfg = cpal::StreamConfig { channels: n.out_channels, sample_rate: n.sample_rate, buffer_size: n.buffer };
         let fmt = n.out_format;
         let err2 = mk_err.clone();
         let stream = out
-            .build_output_stream_raw(
-                out_cfg,
-                fmt,
-                move |data: &mut cpal::Data, _| proc.render(data),
-                err2,
-                None,
-            )
+            .build_output_stream_raw(out_cfg, fmt, move |data: &mut cpal::Data, _| proc.render(data), err2, None)
             .context("ouverture de la sortie audio")?;
         streams.push(stream);
 
@@ -573,14 +616,14 @@ impl Engine {
     }
 
     pub fn stop(&mut self) {
-        // Détruire les flux arrête les callbacks ; la chaîne audio est libérée avec eux.
+        // Détruire les flux arrête les callbacks ; les racks sont libérés avec eux.
         self.streams.clear();
         self.cmd_tx = None;
         self.garbage_rx = None;
         self.running = None;
     }
 
-    /// Envoie une commande au thread audio. Renvoie le slot si le moteur est arrêté.
+    /// Envoie une commande au thread audio. Renvoie la commande si le moteur est arrêté ou saturé.
     pub fn send(&mut self, cmd: Command) -> Result<(), Command> {
         match &mut self.cmd_tx {
             Some(tx) => tx.push(cmd).map_err(|rtrb::PushError::Full(c)| c),
@@ -588,15 +631,22 @@ impl Engine {
         }
     }
 
-    /// Récupère les slots retirés de la chaîne par le thread audio.
-    pub fn collect_garbage(&mut self) -> Vec<Box<AudioSlot>> {
-        let mut v = Vec::new();
+    /// Récupère ce que le thread audio a rendu : les slots retirés (y compris ceux
+    /// d'un rack retiré) et les identifiants des racks retirés.
+    pub fn collect_garbage(&mut self) -> (Vec<Box<AudioSlot>>, Vec<u64>) {
+        let (mut slots, mut racks) = (Vec::new(), Vec::new());
         if let Some(rx) = &mut self.garbage_rx {
-            while let Ok(s) = rx.pop() {
-                v.push(s);
+            while let Ok(g) = rx.pop() {
+                match g {
+                    Garbage::Slot(s) => slots.push(s),
+                    Garbage::Rack(mut r) => {
+                        racks.push(r.id);
+                        slots.extend(r.take_slots());
+                    }
+                }
             }
         }
-        v
+        (slots, racks)
     }
 }
 
@@ -606,8 +656,6 @@ fn build_input(
     cfg: cpal::StreamConfig,
     fmt: SampleFormat,
     nch: usize,
-    cl: usize,
-    cr: usize,
     mut tx: rtrb::Producer<f32>,
     in_chunk: Arc<std::sync::atomic::AtomicUsize>,
     meters: Arc<Meters>,
@@ -627,7 +675,7 @@ fn build_input(
         macro_rules! go {
             ($t:ty) => {
                 if let Some(buf) = data.as_slice::<$t>() {
-                    push_input(buf, nch, cl, cr, &mut tx, &meters);
+                    push_input(buf, nch, &mut tx, &meters);
                 }
             };
         }
@@ -656,7 +704,7 @@ pub fn is_fatal(k: cpal::ErrorKind) -> bool {
     !matches!(k, cpal::ErrorKind::Xrun | cpal::ErrorKind::RealtimeDenied)
 }
 
-fn push_input<T: SizedSample>(buf: &[T], nch: usize, cl: usize, cr: usize, tx: &mut rtrb::Producer<f32>, meters: &Meters)
+fn push_input<T: SizedSample>(buf: &[T], nch: usize, tx: &mut rtrb::Producer<f32>, meters: &Meters)
 where
     f32: FromSample<T>,
 {
@@ -680,14 +728,10 @@ where
     for (c, pk) in peaks.iter().enumerate().take(watched) {
         store_max(&meters.in_ch[c], *pk);
     }
-    // Si le tampon déborde (la sortie ne consomme plus), on jette l'excédent.
-    let room = tx.slots() / 2;
-    for f in 0..frames.min(room) {
-        let base = f * nch;
-        let l = f32::from_sample(buf[base + cl.min(nch - 1)]);
-        let r = f32::from_sample(buf[base + cr.min(nch - 1)]);
-        let _ = tx.push(l);
-        let _ = tx.push(r);
+    // Tous les canaux, entrelacés. Si le tampon déborde (la sortie ne consomme plus), on jette l'excédent.
+    let k = frames.min(tx.slots() / nch) * nch;
+    if let Ok(chunk) = tx.write_chunk_uninit(k) {
+        chunk.fill_from_iter(buf[..k].iter().map(|s| f32::from_sample(*s)));
     }
 }
 
@@ -695,20 +739,173 @@ where
 // Thread audio
 // ---------------------------------------------------------------------------
 
-struct Processor {
+/// Un rack dans le thread audio : sa chaîne, ses branchements et son historique
+/// (pour retarder ses sorties quand on aligne les racks).
+pub struct RackDsp {
+    pub id: u64,
     chain: Vec<Box<AudioSlot>>,
-    cmd_rx: rtrb::Consumer<Command>,
-    garbage_tx: rtrb::Producer<Box<AudioSlot>>,
-    in_rx: Option<rtrb::Consumer<f32>>,
+    ctl: Arc<RackControls>,
+    route: Route,
+    delays: [u32; MAX_OUTS],
     l: Vec<f32>,
     r: Vec<f32>,
+    hl: Vec<f32>,
+    hr: Vec<f32>,
+    hpos: usize,
+}
+
+impl RackDsp {
+    /// Prépare un rack (allocations ici, jamais dans le thread audio).
+    pub fn new(id: u64, ctl: Arc<RackControls>, route: Route, slots: Vec<Box<AudioSlot>>, max_block: usize) -> Box<RackDsp> {
+        let mut chain = Vec::with_capacity(MAX_CHAIN.max(slots.len()));
+        chain.extend(slots);
+        let cap = MAX_DELAY + max_block;
+        Box::new(RackDsp {
+            id,
+            chain,
+            ctl,
+            route,
+            delays: [0; MAX_OUTS],
+            l: vec![0.0; max_block],
+            r: vec![0.0; max_block],
+            hl: vec![0.0; cap],
+            hr: vec![0.0; cap],
+            hpos: 0,
+        })
+    }
+
+    /// Les slots encore montés (rendus à l'interface quand le rack est retiré).
+    pub fn take_slots(&mut self) -> Vec<Box<AudioSlot>> {
+        std::mem::take(&mut self.chain)
+    }
+
+    /// Traite `n` trames et ajoute le résultat aux sorties choisies.
+    #[allow(clippy::too_many_arguments)]
+    fn run(
+        &mut self,
+        inbuf: &[Vec<f32>],
+        tone: Option<&[f32]>,
+        bus: &mut [Vec<f32>],
+        n: usize,
+        any_solo: bool,
+        master_mute: bool,
+        meters: &Meters,
+        sample_rate: f32,
+    ) {
+        let t0 = Instant::now();
+        let c = &*self.ctl;
+        let gin = load_f32(&c.in_gain);
+        let gout = load_f32(&c.out_gain);
+        let (l, r) = (&mut self.l[..n], &mut self.r[..n]);
+        match tone {
+            Some(t) => {
+                l.copy_from_slice(t);
+                r.copy_from_slice(t);
+            }
+            None => {
+                match inbuf.get(self.route.in_l) {
+                    Some(b) => l.copy_from_slice(&b[..n]),
+                    None => l.fill(0.0),
+                }
+                match inbuf.get(self.route.in_r) {
+                    Some(b) => r.copy_from_slice(&b[..n]),
+                    None => r.fill(0.0),
+                }
+            }
+        }
+        if gin != 1.0 {
+            for i in 0..n {
+                l[i] *= gin;
+                r[i] *= gin;
+            }
+        }
+        let (pl, pr) = (peak(l), peak(r));
+        store_max(&c.in_l, pl);
+        store_max(&c.in_r, pr);
+        store_max(&meters.in_l, pl);
+        store_max(&meters.in_r, pr);
+
+        if c.on.load(Ordering::Relaxed) {
+            for slot in self.chain.iter_mut() {
+                slot.process(l, r, n);
+            }
+        } else {
+            for slot in self.chain.iter() {
+                slot.idle();
+            }
+        }
+
+        let silent = c.mute.load(Ordering::Relaxed) || (any_solo && !c.solo.load(Ordering::Relaxed));
+        for i in 0..n {
+            let (a, b) = (l[i] * gout, r[i] * gout);
+            l[i] = if silent || !a.is_finite() { 0.0 } else { a };
+            r[i] = if silent || !b.is_finite() { 0.0 } else { b };
+        }
+        let (ol, or) = (peak(l), peak(r));
+        store_max(&c.out_l, ol);
+        store_max(&c.out_r, or);
+        if !master_mute {
+            store_max(&meters.out_l, ol);
+            store_max(&meters.out_r, or);
+        }
+
+        // Historique (pour les sorties retardées), puis somme dans les sorties.
+        let cap = self.hl.len();
+        for i in 0..n {
+            let k = (self.hpos + i) % cap;
+            self.hl[k] = l[i];
+            self.hr[k] = r[i];
+        }
+        for k in 0..self.route.n_outs {
+            let (cl, cr) = self.route.outs[k];
+            let d = (self.delays[k] as usize).min(MAX_DELAY);
+            for i in 0..n {
+                let (a, b) = if d == 0 {
+                    (l[i], r[i])
+                } else {
+                    let j = (self.hpos + i + cap - d) % cap;
+                    (self.hl[j], self.hr[j])
+                };
+                if cl == cr {
+                    if let Some(o) = bus.get_mut(cl) {
+                        o[i] += 0.5 * (a + b);
+                    }
+                } else {
+                    if let Some(o) = bus.get_mut(cl) {
+                        o[i] += a;
+                    }
+                    if let Some(o) = bus.get_mut(cr) {
+                        o[i] += b;
+                    }
+                }
+            }
+        }
+        self.hpos = (self.hpos + n) % cap;
+
+        let budget = n as f32 / sample_rate;
+        if budget > 0.0 {
+            let load = t0.elapsed().as_secs_f32() / budget;
+            let prev = load_f32(&c.cpu);
+            c.cpu.store((prev * 0.9 + load * 0.1).to_bits(), Ordering::Relaxed);
+        }
+    }
+}
+
+struct Processor {
+    racks: Vec<Box<RackDsp>>,
+    cmd_rx: rtrb::Consumer<Command>,
+    garbage_tx: rtrb::Producer<Garbage>,
+    in_rx: Option<rtrb::Consumer<f32>>,
+    /// Canaux d'entrée désentrelacés, un tampon par canal de la carte.
+    inbuf: Vec<Vec<f32>>,
+    tone: Vec<f32>,
+    /// Sorties de la carte, où les racks s'additionnent.
+    bus: Vec<Vec<f32>>,
     meters: Arc<Meters>,
     controls: Arc<Controls>,
     max_block: usize,
     sample_rate: f32,
     out_ch: usize,
-    out_l: usize,
-    out_r: usize,
     /// Plus gros paquet d'entrée observé (en trames).
     in_chunk: Arc<std::sync::atomic::AtomicUsize>,
     /// Liaison entrée → sortie (copie directe ou rééchantillonnage).
@@ -729,35 +926,103 @@ fn denormals_off() {
 }
 
 impl Processor {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        racks: Vec<Box<RackDsp>>,
+        cmd_rx: rtrb::Consumer<Command>,
+        garbage_tx: rtrb::Producer<Garbage>,
+        in_rx: Option<rtrb::Consumer<f32>>,
+        in_ch: usize,
+        out_ch: usize,
+        max_block: usize,
+        sample_rate: u32,
+        meters: Arc<Meters>,
+        controls: Arc<Controls>,
+        in_chunk: Arc<std::sync::atomic::AtomicUsize>,
+        stage: crate::input_stage::InputStage,
+    ) -> Processor {
+        let mut rs = Vec::with_capacity(MAX_RACKS.max(racks.len()));
+        rs.extend(racks);
+        Processor {
+            racks: rs,
+            cmd_rx,
+            garbage_tx,
+            in_rx,
+            inbuf: (0..in_ch).map(|_| vec![0.0; max_block]).collect(),
+            tone: vec![0.0; max_block],
+            bus: (0..out_ch).map(|_| vec![0.0; max_block]).collect(),
+            meters,
+            controls,
+            max_block,
+            sample_rate: sample_rate as f32,
+            out_ch,
+            in_chunk,
+            stage,
+            tone_phase: 0.0,
+        }
+    }
+
     fn handle_commands(&mut self) {
         while let Ok(cmd) = self.cmd_rx.pop() {
             match cmd {
-                Command::Insert(slot) => {
-                    if self.chain.len() < self.chain.capacity() {
-                        self.chain.push(slot);
-                    } else {
-                        let _ = self.garbage_tx.push(slot);
+                Command::Insert(id, slot) => {
+                    match self.racks.iter_mut().find(|r| r.id == id) {
+                        Some(r) if r.chain.len() < r.chain.capacity() => r.chain.push(slot),
+                        _ => {
+                            let _ = self.garbage_tx.push(Garbage::Slot(slot));
+                        }
                     }
                 }
                 Command::Remove(uid) => {
-                    if let Some(i) = self.chain.iter().position(|s| s.uid == uid) {
-                        let s = self.chain.remove(i);
-                        if let Err(rtrb::PushError::Full(s)) = self.garbage_tx.push(s) {
-                            // Ne devrait jamais arriver (file de 256) : on garde le slot
-                            // désactivé plutôt que de libérer de la mémoire ici.
-                            s.flags.bypass.store(true, Ordering::Relaxed);
-                            self.chain.push(s);
+                    for r in self.racks.iter_mut() {
+                        if let Some(i) = r.chain.iter().position(|s| s.uid == uid) {
+                            let s = r.chain.remove(i);
+                            if let Err(rtrb::PushError::Full(Garbage::Slot(s))) = self.garbage_tx.push(Garbage::Slot(s)) {
+                                // Ne devrait jamais arriver (file de 256) : on garde le slot
+                                // désactivé plutôt que de libérer de la mémoire ici.
+                                s.flags.bypass.store(true, Ordering::Relaxed);
+                                r.chain.push(s);
+                            }
+                            break;
                         }
                     }
                 }
-                Command::Order(order, len) => {
-                    // Tri par sélection en place : pas d'allocation, chaîne courte.
-                    let mut pos = 0;
-                    for uid in &order[..len.min(MAX_CHAIN)] {
-                        if let Some(i) = self.chain[pos..].iter().position(|s| s.uid == *uid) {
-                            self.chain.swap(pos, pos + i);
-                            pos += 1;
+                Command::Order(id, order, len) => {
+                    if let Some(r) = self.racks.iter_mut().find(|r| r.id == id) {
+                        // Tri par sélection en place : pas d'allocation, chaîne courte.
+                        let mut pos = 0;
+                        for uid in &order[..len.min(MAX_CHAIN)] {
+                            if let Some(i) = r.chain[pos..].iter().position(|s| s.uid == *uid) {
+                                r.chain.swap(pos, pos + i);
+                                pos += 1;
+                            }
                         }
+                    }
+                }
+                Command::AddRack(r) => {
+                    if self.racks.len() < self.racks.capacity() {
+                        self.racks.push(r);
+                    } else {
+                        let _ = self.garbage_tx.push(Garbage::Rack(r));
+                    }
+                }
+                Command::RemoveRack(id) => {
+                    if let Some(i) = self.racks.iter().position(|r| r.id == id) {
+                        let r = self.racks.remove(i);
+                        if let Err(rtrb::PushError::Full(Garbage::Rack(r))) = self.garbage_tx.push(Garbage::Rack(r)) {
+                            r.ctl.mute.store(true, Ordering::Relaxed);
+                            self.racks.push(r);
+                        }
+                    }
+                }
+                Command::Route(id, route) => {
+                    if let Some(r) = self.racks.iter_mut().find(|r| r.id == id) {
+                        r.route = route;
+                    }
+                }
+                Command::Delays(id, d) => {
+                    if let Some(r) = self.racks.iter_mut().find(|r| r.id == id) {
+                        r.delays = d;
                     }
                 }
             }
@@ -806,10 +1071,8 @@ impl Processor {
     }
 
     fn render_typed<T: SizedSample + FromSample<f32>>(&mut self, out: &mut [T], total: usize) {
-        let in_gain = load_f32(&self.controls.in_gain);
-        let out_gain = load_f32(&self.controls.out_gain);
-        let mute = self.controls.mute.load(Ordering::Relaxed);
-
+        let master_mute = self.controls.mute.load(Ordering::Relaxed);
+        let tone_on = self.controls.test_tone.load(Ordering::Relaxed);
         let use_input = match &mut self.in_rx {
             Some(rx) => {
                 let chunk = self.in_chunk.load(Ordering::Relaxed);
@@ -817,70 +1080,41 @@ impl Processor {
             }
             None => false,
         };
+        let any_solo = self.racks.iter().any(|r| r.ctl.solo.load(Ordering::Relaxed));
 
         let mut done = 0;
         while done < total {
             let n = (total - done).min(self.max_block);
-            let (l, r) = (&mut self.l[..n], &mut self.r[..n]);
-
             match &mut self.in_rx {
-                Some(rx) if use_input => {
-                    self.stage.read(rx, l, r);
-                    if in_gain != 1.0 {
-                        for i in 0..n {
-                            l[i] *= in_gain;
-                            r[i] *= in_gain;
-                        }
+                Some(rx) if use_input => self.stage.read(rx, &mut self.inbuf, n),
+                _ => {
+                    for b in self.inbuf.iter_mut() {
+                        b[..n].fill(0.0);
                     }
                 }
-                _ => {
-                    l.fill(0.0);
-                    r.fill(0.0);
-                }
             }
-            if self.controls.test_tone.load(Ordering::Relaxed) {
+            if tone_on {
                 let step = 440.0 / self.sample_rate;
-                for i in 0..n {
-                    let v = 0.25 * (self.tone_phase * std::f32::consts::TAU).sin() * in_gain;
+                for v in self.tone[..n].iter_mut() {
+                    *v = 0.25 * (self.tone_phase * std::f32::consts::TAU).sin();
                     self.tone_phase = (self.tone_phase + step).fract();
-                    l[i] = v;
-                    r[i] = v;
                 }
             }
-            store_max(&self.meters.in_l, peak(l));
-            store_max(&self.meters.in_r, peak(r));
-
-            for slot in self.chain.iter_mut() {
-                slot.process(l, r, n);
+            for b in self.bus.iter_mut() {
+                b[..n].fill(0.0);
+            }
+            let tone = if tone_on { Some(&self.tone[..n]) } else { None };
+            for rack in self.racks.iter_mut() {
+                rack.run(&self.inbuf, tone, &mut self.bus, n, any_solo, master_mute, &self.meters, self.sample_rate);
             }
 
-            for i in 0..n {
-                let mut a = l[i] * out_gain;
-                let mut b = r[i] * out_gain;
-                if !a.is_finite() || mute {
-                    a = 0.0;
-                }
-                if !b.is_finite() || mute {
-                    b = 0.0;
-                }
-                // Limite dure de sécurité à +12 dBFS pour protéger le matériel.
-                l[i] = a.clamp(-4.0, 4.0);
-                r[i] = b.clamp(-4.0, 4.0);
-            }
-            store_max(&self.meters.out_l, peak(l));
-            store_max(&self.meters.out_r, peak(r));
-
+            // Coupure générale, protection NaN et limite dure à +12 dBFS pour protéger le matériel.
             let silence = T::EQUILIBRIUM;
             for i in 0..n {
                 let frame = &mut out[(done + i) * self.out_ch..(done + i + 1) * self.out_ch];
                 for (c, s) in frame.iter_mut().enumerate() {
-                    *s = if c == self.out_l {
-                        T::from_sample(l[i])
-                    } else if c == self.out_r {
-                        T::from_sample(r[i])
-                    } else {
-                        silence
-                    };
+                    let v = self.bus[c][i];
+                    *s = if master_mute || !v.is_finite() { silence } else { T::from_sample(v.clamp(-4.0, 4.0)) };
                 }
             }
             done += n;
@@ -901,6 +1135,10 @@ pub fn cpu_load(m: &Meters) -> f32 {
     load_f32(&m.cpu)
 }
 
+pub fn rack_cpu(c: &RackControls) -> f32 {
+    load_f32(&c.cpu)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -912,53 +1150,135 @@ mod tests {
         module::load(std::path::Path::new(&p)).ok()?.classes().into_iter().next()
     }
 
+    /// Un moteur sans carte son : `in_ch` canaux d'entrée entrelacés dans `rx`, `out_ch` sorties.
     fn processor(
+        racks: Vec<Box<RackDsp>>,
         in_rx: Option<rtrb::Consumer<f32>>,
-    ) -> (Processor, rtrb::Producer<Command>, rtrb::Consumer<Box<AudioSlot>>) {
+        in_ch: usize,
+        out_ch: usize,
+    ) -> (Processor, rtrb::Producer<Command>, rtrb::Consumer<Garbage>) {
         let (cmd_tx, cmd_rx) = rtrb::RingBuffer::new(64);
         let (garbage_tx, garbage_rx) = rtrb::RingBuffer::new(64);
-        let p = Processor {
-            chain: Vec::with_capacity(MAX_CHAIN),
+        let p = Processor::new(
+            racks,
             cmd_rx,
             garbage_tx,
             in_rx,
-            l: vec![0.0; 1024],
-            r: vec![0.0; 1024],
-            meters: Arc::new(Meters::default()),
-            controls: Arc::new(Controls::default()),
-            max_block: 1024,
-            sample_rate: 48_000.0,
-            out_ch: 4,
-            out_l: 2,
-            out_r: 3,
-            in_chunk: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            stage: crate::input_stage::InputStage::new(48_000, 48_000, true),
-            tone_phase: 0.0,
-        };
+            in_ch,
+            out_ch,
+            1024,
+            48_000,
+            Arc::new(Meters::default()),
+            Arc::new(Controls::default()),
+            Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            crate::input_stage::InputStage::new(48_000, 48_000, true, in_ch),
+        );
         (p, cmd_tx, garbage_rx)
     }
 
+    fn feed(tx: &mut rtrb::Producer<f32>, frames: usize, values: &[f32]) {
+        for _ in 0..frames {
+            for v in values {
+                tx.push(*v).unwrap();
+            }
+        }
+    }
+
     #[test]
-    fn routing_formats_and_chain_commands() {
+    fn racks_share_inputs_and_sum_on_outputs() {
+        // Trois canaux d'entrée constants, quatre sorties.
+        let (mut tx, rx) = rtrb::RingBuffer::<f32>::new(1 << 16);
+        let ctl = || Arc::new(RackControls::default());
+        let (ca, cb, cc) = (ctl(), ctl(), ctl());
+        let a = RackDsp::new(1, ca.clone(), Route::new(0, 0, &[(2, 3)]), vec![], 1024);
+        let b = RackDsp::new(2, cb.clone(), Route::new(1, 2, &[(2, 3)]), vec![], 1024);
+        // La même entrée (canal 3) alimente aussi un rack mono vers la sortie 1.
+        let c = RackDsp::new(3, cc.clone(), Route::new(2, 2, &[(0, 0)]), vec![], 1024);
+        let (mut p, mut cmd, mut garbage) = processor(vec![a, b, c], Some(rx), 3, 4);
+        let input = [0.5, -0.25, 0.1];
+
+        feed(&mut tx, 64, &input);
+        let mut out = vec![9.0f32; 4 * 64];
+        p.callback(&mut out, 64);
+        let near = |x: f32, y: f32| (x - y).abs() < 1e-6;
+        assert!(near(out[2], 0.25), "deux racks additionnés à gauche : {}", out[2]);
+        assert!(near(out[3], 0.6), "deux racks additionnés à droite : {}", out[3]);
+        assert!(near(out[0], 0.1), "rack mono : {}", out[0]);
+        assert_eq!(out[1], 0.0, "sortie non branchée");
+
+        // Solo : seuls les racks en solo sonnent.
+        cb.solo.store(true, Ordering::Relaxed);
+        feed(&mut tx, 64, &input);
+        p.callback(&mut out, 64);
+        assert!(near(out[2], -0.25) && near(out[3], 0.1) && out[0] == 0.0);
+        cb.solo.store(false, Ordering::Relaxed);
+
+        // Gain de sortie et coupure d'un rack.
+        ca.out_gain.store(0.5f32.to_bits(), Ordering::Relaxed);
+        cb.mute.store(true, Ordering::Relaxed);
+        feed(&mut tx, 64, &input);
+        p.callback(&mut out, 64);
+        assert!(near(out[2], 0.25) && near(out[3], 0.25), "{} {}", out[2], out[3]);
+        cb.mute.store(false, Ordering::Relaxed);
+        ca.out_gain.store(1.0f32.to_bits(), Ordering::Relaxed);
+
+        // Rebranchement en direct : le rack A part sur la sortie 1-2.
+        assert!(cmd.push(Command::Route(1, Route::new(0, 0, &[(0, 1)]))).is_ok());
+        feed(&mut tx, 64, &input);
+        p.callback(&mut out, 64);
+        assert!(near(out[0], 0.6) && near(out[1], 0.5) && near(out[2], -0.25));
+
+        // Retrait d'un rack : il revient par la file « garbage ».
+        assert!(cmd.push(Command::RemoveRack(3)).is_ok());
+        feed(&mut tx, 64, &input);
+        p.callback(&mut out, 64);
+        assert!(near(out[0], 0.5), "rack 3 retiré : {}", out[0]);
+        assert!(matches!(garbage.pop(), Ok(Garbage::Rack(r)) if r.id == 3));
+
+        // Coupure générale.
+        p.controls.mute.store(true, Ordering::Relaxed);
+        feed(&mut tx, 64, &input);
+        p.callback(&mut out, 64);
+        assert!(out.iter().all(|&x| x == 0.0));
+    }
+
+    #[test]
+    fn aligned_outputs_are_delayed() {
+        let (mut tx, rx) = rtrb::RingBuffer::<f32>::new(1 << 16);
+        let a = RackDsp::new(1, Arc::new(RackControls::default()), Route::new(0, 0, &[(0, 1)]), vec![], 1024);
+        let (mut p, mut cmd, _g) = processor(vec![a], Some(rx), 1, 2);
+        // Retard de 100 échantillons, plus long que le bloc de 64 : l'impulsion traverse deux blocs.
+        let mut d = [0u32; MAX_OUTS];
+        d[0] = 100;
+        assert!(cmd.push(Command::Delays(1, d)).is_ok());
+        let mut heard = Vec::new();
+        for block in 0..4 {
+            for i in 0..64 {
+                tx.push(if block == 0 && i == 5 { 1.0 } else { 0.0 }).unwrap();
+            }
+            let mut out = vec![0f32; 2 * 64];
+            p.callback(&mut out, 64);
+            heard.extend(out.chunks(2).map(|f| f[0]));
+        }
+        let pos = heard.iter().position(|&v| v == 1.0).expect("impulsion perdue");
+        assert_eq!(pos, 105, "retard d'alignement");
+    }
+
+    #[test]
+    fn plugins_in_a_rack() {
         let Some(entry) = test_plugin() else {
             eprintln!("RACKLIVE_TEST_PLUGIN non défini : test ignoré");
             return;
         };
-        // Entrée : 3000 trames constantes L=0.5 R=-0.25.
         let (mut tx, rx) = rtrb::RingBuffer::<f32>::new(16384);
-        for _ in 0..3000 {
-            tx.push(0.5).unwrap();
-            tx.push(-0.25).unwrap();
-        }
-        let (mut p, mut cmd, mut garbage) = processor(Some(rx));
+        let rack = RackDsp::new(1, Arc::new(RackControls::default()), Route::new(0, 1, &[(2, 3)]), vec![], 1024);
+        let (mut p, mut cmd, mut garbage) = processor(vec![rack], Some(rx), 2, 4);
 
-        // Sans plugin, 4 canaux de sortie, routage sur 3/4, format f32 ; bloc > max_block (découpage).
+        // Sans plugin, sortie sur 3/4, bloc > max_block (découpage).
+        feed(&mut tx, 1500, &[0.5, -0.25]);
         let mut out = vec![9.0f32; 4 * 1500];
         p.render_typed(&mut out, 1500);
-        assert_eq!(out[0], 0.0);
-        assert_eq!(out[1], 0.0);
-        assert_eq!(out[2], 0.5);
-        assert_eq!(out[3], -0.25);
+        assert_eq!((out[0], out[1], out[2], out[3]), (0.0, 0.0, 0.5, -0.25));
         assert_eq!(out[4 * 1499 + 2], 0.5);
 
         // Deux plugins de gain dans la chaîne.
@@ -966,18 +1286,14 @@ mod tests {
         let mut b = PluginInstance::load(&entry, 20).unwrap();
         let sa = a.activate(48_000.0, 1024).unwrap();
         let sb = b.activate(48_000.0, 1024).unwrap();
-        assert!(cmd.push(Command::Insert(Box::new(sa))).is_ok());
-        assert!(cmd.push(Command::Insert(Box::new(sb))).is_ok());
-        // Paramètre « depuis l'interface » : gain 0.5 sur A.
+        assert!(cmd.push(Command::Insert(1, Box::new(sa))).is_ok());
+        assert!(cmd.push(Command::Insert(1, Box::new(sb))).is_ok());
         let _ = a.shared.to_audio.lock().push((0, 0.5));
+        feed(&mut tx, 256, &[0.5, -0.25]);
         let mut out16 = vec![0i16; 4 * 256];
-        for _ in 0..256 {
-            tx.push(0.5).unwrap();
-            tx.push(-0.25).unwrap();
-        }
         p.handle_commands();
         p.render_typed(&mut out16, 256);
-        assert_eq!(p.chain.len(), 2);
+        assert_eq!(p.racks[0].chain.len(), 2);
         let expect = (0.5f32 * 0.5 * i16::MAX as f32) as i32;
         assert!((out16[2] as i32 - expect).abs() <= 2, "i16 : {} vs {}", out16[2], expect);
 
@@ -985,49 +1301,29 @@ mod tests {
         let mut order = [0u64; MAX_CHAIN];
         order[0] = 20;
         order[1] = 10;
-        assert!(cmd.push(Command::Order(order, 2)).is_ok());
+        assert!(cmd.push(Command::Order(1, order, 2)).is_ok());
         p.handle_commands();
-        assert_eq!(p.chain[0].uid, 20);
-        assert_eq!(p.chain[1].uid, 10);
+        assert_eq!((p.racks[0].chain[0].uid, p.racks[0].chain[1].uid), (20, 10));
 
-        // Bypass de A : signal intact. Format i32.
-        a.flags.bypass.store(true, Ordering::Relaxed);
-        let mut feed = |tx: &mut rtrb::Producer<f32>, n: usize| {
-            for _ in 0..n {
-                let _ = tx.push(0.5);
-                let _ = tx.push(-0.25);
-            }
-        };
-        feed(&mut tx, 64);
-        let mut out32 = vec![0i32; 4 * 64];
-        p.render_typed(&mut out32, 64);
-        let v = out32[2] as f64 / i32::MAX as f64;
-        assert!((v - 0.5).abs() < 1e-3, "i32 : {v}");
-        a.flags.bypass.store(false, Ordering::Relaxed);
-
-        // Suspension (utilisée pendant le rappel de snapshot) : passage direct + accusé de réception.
+        // Rack éteint : signal intact, et la suspension reçoit quand même sa réponse.
+        p.racks[0].ctl.on.store(false, Ordering::Relaxed);
         a.flags.suspend_req.store(true, Ordering::Release);
+        feed(&mut tx, 64, &[0.5, -0.25]);
         let mut outf = vec![0f32; 4 * 64];
-        feed(&mut tx, 64);
         p.render_typed(&mut outf, 64);
-        assert!(a.flags.suspend_ack.load(Ordering::Acquire));
         assert!((outf[2] - 0.5).abs() < 1e-6);
+        assert!(a.flags.suspend_ack.load(Ordering::Acquire));
         a.flags.suspend_req.store(false, Ordering::Release);
-
-        // Mute et protection NaN.
-        p.controls.mute.store(true, Ordering::Relaxed);
-        feed(&mut tx, 64);
-        p.render_typed(&mut outf, 64);
-        assert!(outf.iter().all(|&x| x == 0.0));
-        p.controls.mute.store(false, Ordering::Relaxed);
+        p.racks[0].ctl.on.store(true, Ordering::Relaxed);
 
         // Retrait : le slot revient par la file « garbage ».
         assert!(cmd.push(Command::Remove(10)).is_ok());
         p.handle_commands();
-        assert_eq!(p.chain.len(), 1);
-        let back = garbage.pop().expect("slot renvoyé");
-        assert_eq!(back.uid, 10);
-        drop(back);
+        assert_eq!(p.racks[0].chain.len(), 1);
+        match garbage.pop() {
+            Ok(Garbage::Slot(s)) => assert_eq!(s.uid, 10),
+            _ => panic!("slot non renvoyé"),
+        }
         a.deactivate();
 
         // Sous-alimentation de l'entrée : silence + compteur, pas de plantage.
@@ -1041,8 +1337,7 @@ mod tests {
 
         // Réglage fait pendant que l'audio est arrêté : appliqué au redémarrage.
         unsafe {
-            use vst3::Steinberg::Vst::{IComponentHandler, IComponentHandlerTrait};
-            let _ = (std::mem::size_of::<IComponentHandler>(),);
+            use vst3::Steinberg::Vst::IComponentHandlerTrait;
             let h = crate::vst::host_objects::ComponentHandler { shared: b.shared.clone() };
             h.performEdit(0, 0.25);
         }

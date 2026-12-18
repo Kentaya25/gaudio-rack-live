@@ -28,7 +28,8 @@ impl App {
         // Toutes les commandes possibles, par groupe.
         let mut groups: Vec<(&str, Vec<Target>)> = vec![("Jeu", vec![Target::Next, Target::Previous, Target::Mute])];
         groups.push(("Scènes", (0..self.rack.session.snapshots.len()).map(Target::Scene).collect()));
-        groups.push(("Bypass des plugins", self.rack.plugins.iter().map(|p| Target::Bypass(p.uid)).collect()));
+        groups.push(("Racks : allumer, couper", self.rack.chains.iter().flat_map(|c| [Target::RackOn(c.id), Target::RackMute(c.id)]).collect()));
+        groups.push(("Bypass des plugins", self.rack.all_plugins().map(|p| Target::Bypass(p.uid)).collect()));
         let labels: Vec<Vec<(Target, String, Option<String>)>> = groups
             .iter()
             .map(|(_, ts)| {
@@ -122,13 +123,17 @@ impl App {
             return;
         }
         // Ce que la scène fait de chaque plugin de la chaîne.
+        let several = self.rack.chains.len() > 1;
         let rows: Vec<(u64, String, bool, Scope)> = self
             .rack
-            .plugins
+            .chains
             .iter()
-            .map(|p| {
+            .zip(&self.rack.session.racks)
+            .flat_map(|(ch, cfg)| ch.plugins.iter().map(move |p| (cfg, p)))
+            .map(|(cfg, p)| {
                 let scope = self.rack.session.snapshots[idx].entries.iter().find(|e| e.uid == p.uid).map(|e| e.scope).unwrap_or(Scope::Ignore);
-                (p.uid, p.entry.name.clone(), self.rack.session.recall_safe.contains(&p.uid), scope)
+                let name = if several { format!("{} · {}", cfg.name, p.entry.name) } else { p.entry.name.clone() };
+                (p.uid, name, self.rack.session.recall_safe.contains(&p.uid), scope)
             })
             .collect();
         let trigger = control::trigger_of(&self.rack.session.midi_bindings, Target::Scene(idx)).map(|t| t.label());

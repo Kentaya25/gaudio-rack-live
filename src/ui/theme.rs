@@ -30,6 +30,25 @@ pub const LED_AMBER: Color32 = Color32::from_rgb(0xF2, 0xB3, 0x3D);
 pub const LED_RED: Color32 = Color32::from_rgb(0xFF, 0x3B, 0x30);
 pub const LAMP: Color32 = LED_AMBER;
 
+/// Couleurs des racks : d'abord les trois encres de la trichromie Gaudio, puis des teintes
+/// bien distinctes, toutes lisibles sur le châssis sombre.
+pub const RACK_PALETTE: [Color32; crate::rack::RACK_COLORS] = [
+    Color32::from_rgb(0x00, 0xAE, 0xEF), // cyan
+    Color32::from_rgb(0xEC, 0x00, 0x8C), // magenta
+    Color32::from_rgb(0xFF, 0xE5, 0x00), // jaune
+    Color32::from_rgb(0x27, 0xD8, 0x5E), // vert
+    Color32::from_rgb(0x5B, 0x8C, 0xFF), // bleu
+    Color32::from_rgb(0xFF, 0x8A, 0x3D), // orange
+    Color32::from_rgb(0xA8, 0x7B, 0xFF), // violet
+    Color32::from_rgb(0xF4, 0xF1, 0xEA), // blanc crème
+];
+
+pub const RACK_COLOR_NAMES: [&str; crate::rack::RACK_COLORS] = ["Cyan", "Magenta", "Jaune", "Vert", "Bleu", "Orange", "Violet", "Crème"];
+
+pub fn rack_color(i: usize) -> Color32 {
+    RACK_PALETTE[i % RACK_PALETTE.len()]
+}
+
 pub fn strong() -> FontFamily {
     FontFamily::Name("strong".into())
 }

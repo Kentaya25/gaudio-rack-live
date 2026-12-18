@@ -58,11 +58,76 @@ fn yes() -> bool {
     true
 }
 
+/// Une paire de sortie de la carte (canaux comptés à partir de 0 ; égaux = sortie mono).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutPair {
+    pub l: usize,
+    pub r: usize,
+}
+
+/// Un rack : son nom, sa couleur, ses branchements et sa chaîne de plugins.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RackConfig {
+    pub id: u64,
+    pub name: String,
+    /// Couleur d'accent (indice dans la palette des racks).
+    #[serde(default)]
+    pub color: usize,
+    /// Canaux d'entrée gauche et droit (égaux = mono).
+    #[serde(default)]
+    pub in_l: usize,
+    #[serde(default)]
+    pub in_r: usize,
+    #[serde(default)]
+    pub outs: Vec<OutPair>,
+    #[serde(default = "one")]
+    pub in_gain_db: f32,
+    #[serde(default = "one")]
+    pub out_gain_db: f32,
+    #[serde(default = "yes")]
+    pub on: bool,
+    #[serde(default)]
+    pub mute: bool,
+    #[serde(default)]
+    pub solo: bool,
+    #[serde(default)]
+    pub slots: Vec<SlotConfig>,
+}
+
+impl RackConfig {
+    pub fn new(id: u64, name: String, color: usize, input: (usize, usize), outs: Vec<OutPair>) -> RackConfig {
+        RackConfig {
+            id,
+            name,
+            color,
+            in_l: input.0,
+            in_r: input.1,
+            outs,
+            in_gain_db: 0.0,
+            out_gain_db: 0.0,
+            on: true,
+            mute: false,
+            solo: false,
+            slots: Vec::new(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Session {
     #[serde(default)]
     pub audio: AudioSettings,
+    /// Les racks (au moins un). Une session 0.6 n'en a pas : sa chaîne devient « Rack 1 ».
     #[serde(default)]
+    pub racks: Vec<RackConfig>,
+    /// Rack affiché à l'écran Rack.
+    #[serde(default)]
+    pub current_rack: usize,
+    /// Retarde les racks rapides pour qu'ils arrivent en même temps que le plus lent de la même sortie.
+    #[serde(default = "yes")]
+    pub align_outputs: bool,
+    /// Chaîne de la version 0.6 (un seul rack) ; vide ensuite.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub slots: Vec<SlotConfig>,
     #[serde(default)]
     pub snapshots: Vec<Snapshot>,
@@ -92,6 +157,9 @@ impl Default for Session {
     fn default() -> Self {
         Session {
             audio: AudioSettings::default(),
+            racks: Vec::new(),
+            current_rack: 0,
+            align_outputs: true,
             slots: Vec::new(),
             snapshots: Vec::new(),
             active_snapshot: None,
@@ -156,6 +224,49 @@ mod compat_tests {
         // Et la nouvelle forme fait l'aller-retour.
         let back: Session = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back.snapshots[0].name, "Couplet");
+    }
+
+    /// Une session 0.6 (une seule chaîne, canaux dans les réglages audio) devient « Rack 1 », sans rien perdre.
+    #[test]
+    fn a_0_6_session_becomes_rack_1() {
+        let json = r#"{"audio":{"host":"ASIO","input":"","output":"Orion","sample_rate":48000,"buffer":128,
+                        "in_l":4,"in_r":4,"out_l":2,"out_r":3,"autostart":true},
+                       "slots":[{"uid":7,"entry":{"path":"x.vst3","cid":"00","name":"Comp","vendor":"V","category":"Audio Module Class","sub_categories":"","version":"1"},"bypass":true}],
+                       "in_gain_db":3.0,"out_gain_db":-6.0,"next_uid":8}"#;
+        let mut s: Session = serde_json::from_str(json).unwrap();
+        assert!(s.align_outputs, "alignement coché par défaut");
+        s.adopt_single_chain();
+        assert_eq!(s.racks.len(), 1);
+        let r = &s.racks[0];
+        assert_eq!((r.name.as_str(), r.in_l, r.in_r), ("Rack 1", 4, 4));
+        assert_eq!(r.outs, vec![OutPair { l: 2, r: 3 }]);
+        assert_eq!((r.in_gain_db, r.out_gain_db), (3.0, -6.0));
+        assert_eq!(r.slots.len(), 1);
+        assert_eq!(r.slots[0].uid, 7);
+        assert!(s.slots.is_empty());
+        // Une deuxième fois ne change rien.
+        s.adopt_single_chain();
+        assert_eq!(s.racks.len(), 1);
+        let back: Session = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.racks[0].slots[0].uid, 7);
+    }
+}
+
+impl Session {
+    /// Session sans racks (0.6 ou neuve) : sa chaîne et ses canaux deviennent « Rack 1 ».
+    pub fn adopt_single_chain(&mut self) {
+        if !self.racks.is_empty() {
+            return;
+        }
+        let a = &self.audio;
+        let id = self.slots.iter().map(|s| s.uid).max().unwrap_or(0).max(self.next_uid) + 1;
+        let mut r = RackConfig::new(id, "Rack 1".into(), 0, (a.in_l, a.in_r), vec![OutPair { l: a.out_l, r: a.out_r }]);
+        r.in_gain_db = self.in_gain_db;
+        r.out_gain_db = self.out_gain_db;
+        r.slots = std::mem::take(&mut self.slots);
+        self.next_uid = self.next_uid.max(id + 1);
+        self.racks.push(r);
+        self.current_rack = 0;
     }
 }
 
