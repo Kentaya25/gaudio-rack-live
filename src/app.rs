@@ -37,7 +37,8 @@ pub fn run() -> Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title("Gaudio Rack Live")
             .with_inner_size([1180.0, 720.0])
-            .with_min_inner_size([860.0, 520.0]),
+            .with_min_inner_size([860.0, 520.0])
+            .with_icon(egui::IconData { rgba: include_bytes!("../assets/gaudio-64.rgba").to_vec(), width: 64, height: 64 }),
         ..Default::default()
     };
     eframe::run_native("Gaudio Rack Live", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
