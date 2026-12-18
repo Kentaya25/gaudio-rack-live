@@ -158,6 +158,12 @@ lance notamment :
 - un test d'endurance : opérations aléatoires pendant que le thread audio tourne
   (`RACKLIVE_STRESS_OPS`, `RACKLIVE_STRESS_SEED`).
 
+## Soutenir
+
+L'outil est gratuit et le restera. S'il te sert, tu peux soutenir son développement :
+[paypal.me/GAmoureux](https://paypal.me/GAmoureux). Les retours (bugs, cartes son testées) aident tout autant :
+ouvre une *issue* sur ce dépôt.
+
 ## Licence
 
 [GPL-3.0](LICENSE) ou ultérieure. Tu peux l'utiliser librement, y compris dans ton travail. Si tu le redistribues,
