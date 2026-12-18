@@ -1,6 +1,6 @@
 # Gaudio Rack Live — vers un vrai compagnon de live
 
-_Note de conception, 18 décembre 2026. Rien de tout ça n'est codé : c'est la direction proposée._
+_Note de conception, 18 décembre 2026. La 0.6 est faite (0.6.1 publiée) ; le reste est la direction proposée, rien n'est codé._
 
 ## 1. Où on en est (0.5)
 
@@ -76,17 +76,67 @@ adaptées à Rack Live (une personne, un micro, du live et du stream).
 | **Bibliothèque** | Presets de plugins et de racks, rangés et cherchables. |
 | **Santé** | CPU par plugin, latence totale annoncée, coupures, temps de rappel de chaque scène, journal des événements, liste « prêt pour le live » (voir 4.2). |
 
-### 3.4 Plusieurs racks (plus tard)
+### 3.4 Plusieurs racks : plan détaillé (écrit le 18/12)
 
-Comme SuperRack, mais à l'échelle d'un PC et d'une carte son :
+Comme SuperRack Performer, mais à l'échelle d'un PC et d'une carte son : traiter toutes les
+entrées et sorties de la carte, une même entrée vers plusieurs racks, plusieurs racks vers une
+même sortie.
 
-- plusieurs racks en parallèle : « Voix lead », « Chœurs », « Guitare », « Bus reverb » ;
-- chaque rack choisit ses canaux d'entrée et de sortie ;
-- mute et solo par rack ;
-- un envoi simple vers un rack d'effets partagé (un départ réverbération pour toutes les voix).
+#### Ce qu'est un rack
 
-C'est le plus gros chantier : le moteur audio passe d'une chaîne à un petit graphe.
-À faire seulement si tu en as l'usage (plusieurs sources en même temps).
+| Élément | Détail |
+|---|---|
+| **Nom et allure** | Nom court (« Voix lead », « Chœurs », « Guitare », « Bus reverb ») ; une couleur d'accent par rack, reprise partout (colonne, en-tête, mode scène) pour le reconnaître d'un coup d'œil. |
+| **Entrée** | Un canal (mono) ou une paire (stéréo), choisi parmi **tous** les canaux d'entrée de la carte. La même entrée peut alimenter autant de racks que tu veux : chaque rack lit le même canal, sans copie coûteuse. |
+| **Chaîne** | La chaîne de plugins actuelle (ordre, bypass, interfaces, niveaux E/S par plugin). |
+| **Gain et ON** | Gain d'entrée, bouton ON (rack contourné), coupure et solo. |
+| **Sorties** | Une ou plusieurs paires de sortie de la carte. Plusieurs racks vers la même sortie : leurs signaux s'additionnent, avec un niveau par rack. |
+| **Envoi** (plus tard) | Un départ vers un rack d'effets partagé (une réverbération pour toutes les voix). |
+
+#### Aligner les sorties
+
+Si un même signal passe par deux racks qui finissent sur la même sortie (traitement en parallèle),
+le rack le plus lent décale le son et crée un filtre en peigne.
+
+- **Case à cocher « Aligner les sorties »** dans la page Routage, cochée par défaut.
+- Cochée : chaque rack annonce sa latence (somme des latences de ses plugins) ; les racks plus
+  rapides sont retardés pour arriver en même temps que le plus lent **de la même sortie**.
+  Le retard ajouté s'affiche par rack (« +2,7 ms pour aligner »).
+- Décochée : chaque rack sort le plus tôt possible (utile pour un retour de scène où chaque
+  milliseconde compte, quand rien n'est mélangé en parallèle).
+- La latence totale par sortie s'affiche dans la page Santé.
+
+#### Pages
+
+| Page | Contenu |
+|---|---|
+| **Vue d'ensemble** | Une colonne par rack, comme sur la capture de SuperRack : entrée, vu-mètre, gain, ON, liste des plugins (clic = interface), sortie. Pages de 16 racks. |
+| **Rack** | L'écran actuel, pour le rack choisi (flèches ou liste pour changer de rack). |
+| **Routage** | Grille entrées de la carte × racks, et racks × sorties : une case cochée = une liaison. Case « Aligner les sorties ». |
+| **Mode scène** | Les racks en bandeaux de couleur, voyants ON/contourné, gros vu-mètres par sortie, GO. |
+
+#### Scènes, MIDI, session
+
+- La portée des scènes s'étend aux racks : une scène peut toucher tous les racks, certains, ou
+  seulement le bypass ; un rack entier peut être **protégé** des scènes.
+- *MIDI learn* : ON, coupure et solo de chaque rack.
+- Session : une liste de racks. Une session 0.6 s'ouvre comme un seul rack, « Rack 1 », sans rien perdre.
+
+#### Points délicats
+
+- **Processeur** : tous les racks sont calculés dans le même passage audio. Charge affichée par
+  rack ; répartition sur plusieurs cœurs seulement si la charge le demande.
+- **Nombre de canaux** : limité par la carte (l'Orion en ASIO expose toutes ses entrées et sorties).
+- **Sécurité** : un rack en défaut est contourné seul, les autres continuent.
+
+#### Étapes
+
+1. **Moteur et routage** : plusieurs racks dans le moteur, une entrée vers plusieurs racks,
+   sorties qui s'additionnent, « Aligner les sorties ». L'écran actuel reste celui du rack choisi.
+2. **Vue d'ensemble et page Routage**, couleur par rack.
+3. **Scènes et MIDI par rack**, mode scène multi-racks.
+4. **Revisite graphique** de l'ensemble (voir « En attente »).
+5. Plus tard : envois vers un rack d'effets partagé ; plugins isolés en option.
 
 ### 3.5 Télécommande
 
@@ -152,14 +202,14 @@ Trois étapes, de la plus simple à la plus lourde :
 | **0.7** | Spectacle | Fichier de spectacle (export, import, versions) ; setlist ; presets de plugins et de racks ; contrôles rapides | moyenne |
 | **0.8** | Fiabilité prouvée | Page Santé et liste « prêt pour le live » ; mode répétition et rapport d'endurance ; gardien et démarrage sans risque | moyenne |
 | **0.9** | Confort | Télécommande sur téléphone ; second écran ; fondus entre scènes | moyenne |
-| **1.0** | Multi-racks | Plusieurs racks, routage, envois ; plugins isolés en option | grosse |
+| **1.0** | Multi-racks | Plusieurs racks (une entrée vers plusieurs racks, plusieurs racks vers une sortie), routage, « Aligner les sorties », vue d'ensemble ; envois et plugins isolés ensuite (plan en 3.4) | grosse |
 
 La 0.6 apporte le plus pour un usage en solo (voix, stream) avec le moins de risque pour le moteur,
 qui ne change pas. Le multi-racks vient en dernier, quand le reste est solide.
 
 ### En attente (demandé par Guillaume le 18/12)
 
-- **Meilleure gestion des racks** : plusieurs racks, chacun avec une allure un peu différente pour les reconnaître d'un coup d'œil.
+- **Meilleure gestion des racks** : plusieurs racks, chacun avec une allure un peu différente pour les reconnaître d'un coup d'œil. Plan détaillé en 3.4.
 - **Revisite graphique** de l'interface.
 
 À reprendre quand Guillaume le décide ; rien n'est commencé.
