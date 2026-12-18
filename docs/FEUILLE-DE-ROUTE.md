@@ -68,7 +68,7 @@ adaptées à Rack Live (une personne, un micro, du live et du stream).
 | Page | Rôle |
 |---|---|
 | **Rack** (existe) | Construire la chaîne, régler les plugins. |
-| **Scène** (existe, F11) | Jouer : scène en cours et suivante, GO, vu-mètres, coupure. Rien de modifiable par erreur ; option **verrouillage** avec code. |
+| **Scène** (existe, F11) | Jouer : scène en cours et suivante, GO, vu-mètres, coupure. Rien de modifiable par erreur ; **verrouillage** (sortie par appui long, pas de code à retenir sur scène). |
 | **Setlist** | Morceaux, ordre des scènes, notes, durée, couleur. |
 | **Routage** | Entrées et sorties de chaque rack : une matrice simple (voir 3.4). |
 | **Contrôle** | *MIDI learn* : clic droit sur n'importe quel bouton → « Apprendre », puis toucher le contrôleur. Liste des affectations, pages pour un pédalier. |
@@ -148,7 +148,7 @@ Trois étapes, de la plus simple à la plus lourde :
 
 | Version | Thème | Contenu | Taille |
 |---|---|---|---|
-| **0.6** | Compagnon de scène | Scènes avec portée, protection, rappel léger et notes ; bouton GO ; *MIDI learn* (scènes, bypass, coupure) ; verrouillage du mode scène ; journal | moyenne |
+| **0.6** ✓ | Compagnon de scène | Scènes avec portée, protection, rappel léger et notes ; bouton GO ; *MIDI learn* (scènes, bypass, coupure) ; verrouillage du mode scène ; journal | moyenne |
 | **0.7** | Spectacle | Fichier de spectacle (export, import, versions) ; setlist ; presets de plugins et de racks ; contrôles rapides | moyenne |
 | **0.8** | Fiabilité prouvée | Page Santé et liste « prêt pour le live » ; mode répétition et rapport d'endurance ; gardien et démarrage sans risque | moyenne |
 | **0.9** | Confort | Télécommande sur téléphone ; second écran ; fondus entre scènes | moyenne |
