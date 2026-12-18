@@ -1,0 +1,167 @@
+# Gaudio Rack Live — vers un vrai compagnon de live
+
+_Note de conception, 18 décembre 2026. Rien de tout ça n'est codé : c'est la direction proposée._
+
+## 1. Où on en est (0.5)
+
+Ce que Rack Live fait déjà bien :
+
+- **Une chaîne** : entrée (micro) → plugins VST3 en série → sortie, en ASIO ou WASAPI.
+- **Des scènes** (9 en mode scène) : chacune mémorise l'état complet de chaque plugin et son bypass.
+  Rappel au clic, aux touches 1–9 ou par *Program Change* MIDI.
+- **Un mode scène** (F11) : plein écran, gros vu-mètres, bouton « Couper la sortie ».
+- **Des sécurités** : test d'un plugin avant de l'utiliser (`--selftest`), diagnostic du trajet
+  du signal, micro-coupures comptées sans arrêter l'audio, carte débranchée relancée en 0,5 s,
+  session sauvegardée avec copie de secours.
+- **Aucun plantage** depuis que tu l'utilises : c'est un très bon signe, mais pas encore une preuve.
+  La partie 4 propose comment le prouver.
+
+Ses limites, face aux outils pros :
+
+- une seule chaîne, une seule entrée et une seule sortie ;
+- une scène rappelle **tout** : impossible de protéger un plugin ou de ne changer que les bypass ;
+  le rappel recharge l'état de chaque plugin, ce qui prend du temps et peut s'entendre ;
+- pas de liste de morceaux, pas de « scène suivante », pas de notes ;
+- MIDI limité au changement de scène ;
+- pas de presets par plugin ni de chaînes toutes prêtes ;
+- si un plugin plante, toute l'appli tombe (c'est aussi le cas de la plupart des hôtes).
+
+## 2. Ce que font les outils pros
+
+| Outil | Idées à retenir |
+|---|---|
+| **Waves SuperRack** (SoundGrid et Performer) | Jusqu'à 64 racks stéréo, chacun inséré sur une voie de console. Snapshots avec **portée** (*scope*) et **protection** (*recall safe*) par rack ou par plugin. Presets de rack. Panneau de plugins « chauds » (accès rapide). Navigation entre racks et plugins au MIDI ; rappel de snapshot par *Bank* + *Program Change*, au-delà de 128. Télécommande sur téléphone (mRecall). |
+| **Gig Performer** | *Rackspaces* (un jeu de plugins par morceau) et *variations* (plusieurs réglages du même rackspace : clean, crunch, lead). Setlists et parties de morceau. *Widgets* : quelques boutons à l'écran reliés aux paramètres utiles, pilotables au MIDI. Chargement anticipé des morceaux suivants. |
+| **Yamaha VST Rack / consoles** | Scènes avec *recall safe* par rack ou par plugin, et focus (ce qu'une scène a le droit de toucher). |
+| **Bitwig** | Plugins dans des processus séparés : si un plugin plante, il est rechargé et l'audio continue. En contrepartie : plus de CPU et un peu de latence. |
+
+Ce n'est pas le visuel ni la marque de ces outils qu'on reprend : ce sont leurs **façons de travailler**,
+adaptées à Rack Live (une personne, un micro, du live et du stream).
+
+## 3. Propositions
+
+### 3.1 Presets à trois niveaux
+
+1. **Preset de plugin** : une bibliothèque par plugin (« De-esser voix grave », « Comp doux »).
+   Enregistrer, renommer, appliquer en un clic, avec un aperçu A/B avant de valider.
+2. **Preset de rack** : une chaîne complète réutilisable (« Voix parlée stream », « Chant live »),
+   plugins et réglages compris. C'est le point de départ d'un nouveau spectacle.
+3. **Scène** : ce qui change pendant le spectacle. Les scènes gagnent :
+   - une **portée** : cocher ce qu'elle touche (tel plugin, seulement les bypass, le gain de sortie) ;
+   - la **protection** (*recall safe*) : un plugin protégé n'est jamais modifié par une scène
+     (le limiteur de sortie, par exemple) ;
+   - le **rappel léger** : si seuls les bypass et quelques paramètres changent, ils sont appliqués
+     directement, sans recharger l'état du plugin. Rappel instantané et inaudible ;
+   - un **fondu** optionnel (gain, mix, envoi d'effet) sur une durée réglable, pour éviter les sauts ;
+   - un nom, une couleur, une **note** (« couplet 2 : reverb longue »), un raccourci clavier et MIDI.
+
+### 3.2 Spectacle, setlist et bouton GO
+
+- Un **fichier de spectacle** (`.gaudioshow`) qui regroupe la chaîne, les scènes et la setlist.
+  On l'exporte et on l'importe depuis l'interface. Il est sauvegardé automatiquement, avec des versions.
+- Une **setlist** : des morceaux, chacun avec ses scènes dans l'ordre (*cue list*).
+- Un **bouton GO** (barre d'espace, pédale MIDI) pour passer à la scène suivante, et un retour en arrière.
+  L'écran montre toujours la scène en cours et la suivante.
+
+### 3.3 Pages de l'appli
+
+| Page | Rôle |
+|---|---|
+| **Rack** (existe) | Construire la chaîne, régler les plugins. |
+| **Scène** (existe, F11) | Jouer : scène en cours et suivante, GO, vu-mètres, coupure. Rien de modifiable par erreur ; option **verrouillage** avec code. |
+| **Setlist** | Morceaux, ordre des scènes, notes, durée, couleur. |
+| **Routage** | Entrées et sorties de chaque rack : une matrice simple (voir 3.4). |
+| **Contrôle** | *MIDI learn* : clic droit sur n'importe quel bouton → « Apprendre », puis toucher le contrôleur. Liste des affectations, pages pour un pédalier. |
+| **Contrôles rapides** | 4 à 8 gros boutons reliés aux paramètres choisis (« Reverb », « Delay », « Grave »), visibles aussi en mode scène. L'idée des *widgets* de Gig Performer. |
+| **Bibliothèque** | Presets de plugins et de racks, rangés et cherchables. |
+| **Santé** | CPU par plugin, latence totale annoncée, coupures, temps de rappel de chaque scène, journal des événements, liste « prêt pour le live » (voir 4.2). |
+
+### 3.4 Plusieurs racks (plus tard)
+
+Comme SuperRack, mais à l'échelle d'un PC et d'une carte son :
+
+- plusieurs racks en parallèle : « Voix lead », « Chœurs », « Guitare », « Bus reverb » ;
+- chaque rack choisit ses canaux d'entrée et de sortie ;
+- mute et solo par rack ;
+- un envoi simple vers un rack d'effets partagé (un départ réverbération pour toutes les voix).
+
+C'est le plus gros chantier : le moteur audio passe d'une chaîne à un petit graphe.
+À faire seulement si tu en as l'usage (plusieurs sources en même temps).
+
+### 3.5 Télécommande
+
+Une page web servie par Rack Live sur le réseau local, à ouvrir sur un téléphone :
+GO, scène précédente et suivante, coupure, contrôles rapides. Réseau local uniquement,
+avec un code affiché à l'écran pour s'appairer. Pas d'appli à installer.
+
+### 3.6 Deux écrans
+
+Le mode scène peut s'ouvrir sur un second écran (ou une tablette en écran étendu) pendant que
+la fenêtre de réglage reste sur le premier.
+
+## 4. Comment dire qu'il est « fiable en live »
+
+« Jamais planté chez moi » compte, mais c'est un témoignage. Pour l'affirmer publiquement,
+il faut des **mesures que tout le monde peut refaire**.
+
+### 4.1 Critères mesurables
+
+| Critère | Objectif proposé | Comment le mesurer |
+|---|---|---|
+| Endurance | 8 h sans coupure ni plantage, puis 24 h | Mode « répétition » : l'appli tourne seule, rappelle les scènes en boucle et écrit un rapport |
+| Coupures audio | 0 en 8 h au tampon choisi (ex. 128 à 48 kHz) | Compteurs déjà présents, à journaliser |
+| Charge CPU | Moins de 60 % en crête sur la machine de scène | Mesure déjà présente, à garder par plugin |
+| Rappel de scène | Moins de 20 ms et inaudible pour un rappel léger | Temps déjà mesuré, à afficher dans la page Santé |
+| Carte débranchée et rebranchée | Le son revient seul en moins de 2 s | Test manuel répété |
+| Plantage d'un plugin | Le son revient seul, session intacte, en moins de 5 s | Voir 4.3 |
+| Démarrage | De l'allumage du PC au son en moins de 30 s, sans clic | Lancement avec Windows, démarrage audio automatique (existe déjà) |
+| Sauvegarde | Jamais de session perdue ou corrompue | Écriture atomique, versions, test de coupure brutale |
+
+On pourrait en faire trois niveaux affichés dans le README : **Répétition** (1 h), **Concert** (8 h),
+**Tournée** (24 h + tests de pannes). Chaque version publiée dirait quel niveau elle a passé, et sur
+quelle machine.
+
+### 4.2 Liste « prêt pour le live » dans l'appli
+
+La page Santé vérifie et explique, sans rien changer tout seul :
+
+- mode d'alimentation Windows sur « Performances élevées » ;
+- mise en veille sélective USB désactivée ;
+- notifications coupées (mode Ne pas déranger) et mises à jour Windows en pause ;
+- même fréquence d'échantillonnage pour l'entrée, la sortie et le pilote ;
+- aucun plugin non testé dans la chaîne ;
+- latence totale (tampon + plugins) annoncée en millisecondes.
+
+### 4.3 Survivre au plantage d'un plugin
+
+Trois étapes, de la plus simple à la plus lourde :
+
+1. **Relance automatique** : un petit programme gardien relance Rack Live s'il disparaît, recharge
+   la dernière session et la dernière scène. Objectif : son revenu en moins de 5 s.
+2. **Démarrage sans risque** : si un plugin a fait planter le chargement, il est mis en quarantaine
+   et l'appli démarre sans lui, en le signalant. Plus jamais de boucle de plantages au démarrage.
+3. **Plugins isolés** (optionnel, par plugin) : un plugin jugé fragile tourne dans un processus à part,
+   comme dans Bitwig. S'il plante, seul lui est rechargé. Coût : un peu de CPU et de latence, donc
+   seulement pour les plugins qui le méritent.
+
+## 5. Ordre proposé
+
+| Version | Thème | Contenu | Taille |
+|---|---|---|---|
+| **0.6** | Compagnon de scène | Scènes avec portée, protection, rappel léger et notes ; bouton GO ; *MIDI learn* (scènes, bypass, coupure) ; verrouillage du mode scène ; journal | moyenne |
+| **0.7** | Spectacle | Fichier de spectacle (export, import, versions) ; setlist ; presets de plugins et de racks ; contrôles rapides | moyenne |
+| **0.8** | Fiabilité prouvée | Page Santé et liste « prêt pour le live » ; mode répétition et rapport d'endurance ; gardien et démarrage sans risque | moyenne |
+| **0.9** | Confort | Télécommande sur téléphone ; second écran ; fondus entre scènes | moyenne |
+| **1.0** | Multi-racks | Plusieurs racks, routage, envois ; plugins isolés en option | grosse |
+
+La 0.6 apporte le plus pour un usage en solo (voix, stream) avec le moins de risque pour le moteur,
+qui ne change pas. Le multi-racks vient en dernier, quand le reste est solide.
+
+## Sources
+
+- [Waves, SuperRack](https://www.waves.com/SuperRack) et [contrôle MIDI de SuperRack](https://www.waves.com/support/how-to-control-sprk-with-midi)
+- [ProSoundWeb, annonce de SuperRack Performer](https://www.prosoundweb.com/waves-introduces-new-superrack-performer-application-for-live-sound/)
+- [Manuel SuperRack SoundGrid (presets de rack, recall safe, plugins chauds)](https://manualslib.com/manual/2513634/Waves-Superrack-Soundgrid.html?page=96)
+- [Yamaha VST Rack, fenêtre Scene](https://manual.yamaha.com/pa/software/vstrack/ug/en/05_scene_en.html)
+- [Gig Performer, rackspaces et variations](https://gigperformer.freshdesk.com/support/solutions/articles/47001237767-questions-about-rackspaces-and-variations) ; [Sound On Sound, test de Gig Performer 4](https://www.soundonsound.com/reviews/gig-performer-4)
+- [Bitwig, protection contre les plantages de plugins](https://bitwig.com/support/technical_support/what-is-plug-in-crash-protection-26) ; [Ardour, pourquoi pas de protection](https://ardour.org/plugins-in-process.html)
