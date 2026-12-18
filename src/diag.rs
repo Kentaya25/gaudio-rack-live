@@ -29,7 +29,6 @@ pub enum Problem {
     NoInputSelected,
     NoInputData,
     DigitalSilence,
-    WrongChannel(usize),
 }
 
 impl Problem {
@@ -39,7 +38,6 @@ impl Problem {
             Problem::NoInputSelected => "Aucune entrée n'est ouverte".into(),
             Problem::NoInputData => "Le pilote n'envoie aucun son d'entrée".into(),
             Problem::DigitalSilence => "Silence total sur l'entrée".into(),
-            Problem::WrongChannel(c) => format!("Le signal arrive sur le canal {}", c + 1),
         }
     }
 
@@ -60,11 +58,6 @@ impl Problem {
                  Paramètres Windows > Confidentialité > Microphone > « autoriser les applications de bureau ». \
                  Vérifie aussi que le micro est bien branché et que son gain n'est pas à zéro."
                 .into(),
-            Problem::WrongChannel(c) => format!(
-                "Le signal arrive sur le canal {}, mais Gaudio Rack Live écoute le canal {}.",
-                c + 1,
-                a.in_l + 1
-            ),
         }
     }
 }
@@ -119,17 +112,8 @@ impl Diag {
         if self.silence_since.is_some_and(|t| t.elapsed() > Duration::from_secs(2)) {
             return Some(Problem::DigitalSilence);
         }
-        // Signal net ailleurs (> -50 dBFS) et quasi rien sur les canaux choisis (< -66 dBFS).
-        let nch = (m.in_channels.load(Ordering::Relaxed) as usize).min(MAX_IN_CH);
-        let chosen = self.ch_hold.get(a.in_l).copied().unwrap_or(0.0).max(self.ch_hold.get(a.in_r).copied().unwrap_or(0.0));
-        let (best, level) = self.ch_hold[..nch]
-            .iter()
-            .copied()
-            .enumerate()
-            .fold((0, 0.0f32), |acc, (c, v)| if v > acc.1 { (c, v) } else { acc });
-        if chosen < 0.0005 && level > 0.003 && best != a.in_l && best != a.in_r {
-            return Some(Problem::WrongChannel(best));
-        }
+        // Un signal sur un autre canal que celui écouté n'est pas signalé :
+        // tu sais ce que tu as branché (vu-mètres par canal dans Réglages audio).
         None
     }
 

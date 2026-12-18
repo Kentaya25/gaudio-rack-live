@@ -11,7 +11,7 @@ use super::{Action, App};
 use crate::control::{self, Target};
 use crate::engine;
 use crate::ui::theme::*;
-use crate::ui::widgets;
+use crate::ui::widgets::{self, Hint};
 
 /// Raccourcit un texte (avec « … ») pour qu'il tienne dans `max_w`.
 fn fit(p: &egui::Painter, text: &str, font: &FontId, max_w: f32) -> String {
@@ -91,8 +91,8 @@ impl App {
         p.rect_filled(prev_r, 2.0, if prev.is_some() && resp.hovered() { HIGHLIGHT } else { PANEL_BOTTOM });
         p.rect_stroke(prev_r, 2.0, Stroke::new(1.0, PANEL_EDGE.gamma_multiply(1.6)), egui::StrokeKind::Inside);
         let c = if prev.is_some() { INK } else { TICK };
-        p.text(prev_r.center() - vec2(0.0, 10.0), Align2::CENTER_CENTER, "Précédente", FontId::new(18.0, strong()), c);
-        p.text(prev_r.center() + vec2(0.0, 16.0), Align2::CENTER_CENTER, "Page préc.", FontId::new(13.0, egui::FontFamily::Proportional), if prev.is_some() { INK_DIM } else { TICK });
+        p.text(prev_r.center(), Align2::CENTER_CENTER, "Précédente", FontId::new(18.0, strong()), c);
+        let resp = resp.hint("Scène précédente · Page précédente ou flèche gauche");
         if resp.clicked() {
             actions.push(Action::Run(Target::Previous));
         }
@@ -104,7 +104,6 @@ impl App {
                 let fill = if resp.is_pointer_button_down_on() { LED_GREEN.gamma_multiply(0.7) } else if resp.hovered() { INK } else { LED_GREEN };
                 p.rect_filled(go_r, 2.0, fill);
                 p.text(go_r.left_top() + vec2(18.0, 10.0), Align2::LEFT_TOP, "GO", FontId::new(40.0, strong()), CHASSIS_DEEP);
-                p.text(go_r.right_top() + vec2(-16.0, 16.0), Align2::RIGHT_TOP, "Espace", FontId::new(14.0, strong()), CHASSIS_DEEP.gamma_multiply(0.8));
                 let font = FontId::new(20.0, strong());
                 let label = fit(&p, &format!("Suivante : {}  {}", k + 1, self.rack.session.snapshots[k].name), &font, go_r.width() - 36.0);
                 p.text(go_r.left_bottom() + vec2(18.0, -14.0), Align2::LEFT_BOTTOM, label, font, CHASSIS_DEEP);
@@ -114,6 +113,7 @@ impl App {
                 p.text(go_r.center(), Align2::CENTER_CENTER, if n == 0 { "Aucune scène" } else { "Fin de la liste" }, FontId::new(20.0, strong()), INK_FAINT);
             }
         }
+        let resp = resp.hint("GO : scène suivante · Espace, Page suivante ou flèche droite");
         if resp.clicked() {
             actions.push(Action::Run(Target::Next));
         }
@@ -162,11 +162,11 @@ impl App {
                             ui.add_space(8.0);
                             ui.label(RichText::new("Verrouillé").size(18.0).color(LAMP));
                         } else {
-                            if widgets::hw_button(ui, "Réglages  ·  Échap", None).on_hover_text("Revenir au mode réglages (F11 ou Échap)").clicked() {
+                            if widgets::hw_button(ui, "Réglages  ·  Échap", None).hint("Revenir au mode réglages (F11 ou Échap)").clicked() {
                                 self.set_stage(ctx, false);
                             }
                             if widgets::hw_button(ui, "Verrouiller", None)
-                                .on_hover_text("Bloque Échap, F11 et la fermeture de la fenêtre pendant le concert. Les scènes, GO et la coupure restent actifs.")
+                                .hint("Bloque Échap, F11 et la fermeture de la fenêtre pendant le concert. Les scènes, GO et la coupure restent actifs.")
                                 .clicked()
                             {
                                 self.stage_locked = true;
@@ -231,7 +231,7 @@ impl App {
                 p.rect_stroke(r, 2.0, Stroke::new(1.0, PANEL_EDGE.gamma_multiply(1.6)), egui::StrokeKind::Inside);
                 widgets::led(p, pos2(r.left() + 18.0, r.center().y), 5.0, led, !bypass || faulted);
                 p.text(pos2(r.left() + 32.0, r.center().y), Align2::LEFT_CENTER, text, font, ink);
-                resp.on_hover_text(if faulted {
+                resp.hint(if faulted {
                     "En défaut : le plugin a été isolé"
                 } else if bypass {
                     "Contourné"
@@ -250,7 +250,7 @@ impl App {
             ui.painter().text(
                 area.center(),
                 Align2::CENTER_CENTER,
-                "Aucune scène : capture-en une dans le mode réglages (F11)",
+                "Aucune scène",
                 FontId::new(22.0, strong()),
                 INK_FAINT,
             );
@@ -333,7 +333,7 @@ impl App {
                     p.text(pos2(x0 + col_w / 2.0, meters.bottom() - 14.0), Align2::CENTER_CENTER, txt, FontId::monospace(18.0), hold_c);
                 }
                 // Clic sur la colonne : efface les témoins de saturation.
-                if ui.interact(meters, ui.scope_id().with("stage_clip"), Sense::click()).on_hover_text("Clic : effacer les témoins de saturation").clicked() {
+                if ui.interact(meters, ui.scope_id().with("stage_clip"), Sense::click()).hint("Clic : effacer les témoins de saturation").clicked() {
                     for m in self.meter_states.iter_mut() {
                         m.clip = false;
                     }
@@ -348,7 +348,7 @@ impl App {
                 }
                 let (label, c) = if muted { ("SORTIE COUPÉE", CHASSIS_DEEP) } else { ("Couper la sortie", if resp.hovered() { CHASSIS_DEEP } else { INK }) };
                 p.text(br.center(), Align2::CENTER_CENTER, label, FontId::new(22.0, strong()), c);
-                if resp.on_hover_text(if muted { "Clic : rétablir le son" } else { "Coupe immédiatement tout le son de sortie" }).clicked() {
+                if resp.hint(if muted { "Clic : rétablir le son" } else { "Coupe immédiatement tout le son de sortie" }).clicked() {
                     self.rack.engine.controls.mute.store(!muted, Ordering::Relaxed);
                 }
             });

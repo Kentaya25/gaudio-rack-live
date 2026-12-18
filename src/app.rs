@@ -24,7 +24,7 @@ mod stage;
 mod live;
 
 use crate::ui::theme;
-use crate::ui::widgets::{self, Icon, MeterState};
+use crate::ui::widgets::{self, Hint, Icon, MeterState};
 
 const ACCENT: Color32 = theme::LAMP;
 const OK_GREEN: Color32 = theme::LED_GREEN;
@@ -70,7 +70,6 @@ enum Action {
     StopAudio,
     ApplySettings(AudioSettings),
     Rescan(bool),
-    UseInputChannel(usize),
 }
 
 struct App {
@@ -101,6 +100,8 @@ struct App {
     stage_locked: bool,
     unlock_since: Option<std::time::Instant>,
     diag_tab: usize,
+    /// Aide de l'élément survolé, affichée sur la ligne du bas.
+    hint: Option<String>,
     meter_states: [MeterState; 4],
     owner: Option<isize>,
     renaming: Option<(usize, String)>,
@@ -166,6 +167,7 @@ impl App {
             stage_locked: false,
             unlock_since: None,
             diag_tab: 0,
+            hint: None,
             meter_states: Default::default(),
             owner: window_handle(cc),
             renaming: None,
@@ -263,17 +265,6 @@ impl App {
                     Err(e) => self.rack.info(format!("Réglages refusés : {e:#}")),
                 },
                 Action::Rescan(force) => self.start_scan(force),
-                Action::UseInputChannel(c) => {
-                    let mut a = self.rack.session.audio.clone();
-                    a.in_l = c;
-                    a.in_r = c;
-                    self.draft = a.clone();
-                    match self.rack.set_audio_settings(a) {
-                        Ok(()) => self.rack.info(format!("Entrée : canal {} (mono)", c + 1)),
-                        Err(e) => self.rack.info(format!("Changement de canal impossible : {e:#}")),
-                    }
-                    self.diag = Default::default();
-                }
             }
         }
     }
@@ -426,6 +417,8 @@ impl eframe::App for App {
         self.rack.tick();
         self.poll_background();
         let ctx = ui.ctx().clone();
+        // Aide posée par l'élément survolé à l'image précédente.
+        self.hint = widgets::take_hint(&ctx);
         ctx.request_repaint_after(Duration::from_millis(33));
 
         self.feed_meters();
@@ -498,7 +491,9 @@ impl App {
                     for h in &self.hosts {
                         ui.selectable_value(&mut self.draft.host, h.clone(), h);
                     }
-                });
+                })
+                .response
+                .hint("ASIO : latence minimale ; la fréquence et le tampon du pilote passent en priorité (règle-les aussi dans le panneau de ta carte)");
                 if self.draft.host != before {
                     // Les périphériques d'un pilote n'existent pas dans un autre :
                     // on repart des périphériques par défaut du nouveau pilote.
@@ -550,7 +545,7 @@ impl App {
                 ui.horizontal(|ui| {
                     chan_combo(ui, "inl", "G", &mut self.draft.in_l, in_ch);
                     chan_combo(ui, "inr", "D", &mut self.draft.in_r, in_ch);
-                    if ui.small_button("Mono").on_hover_text("Même canal à gauche et à droite (micro)").clicked() {
+                    if ui.small_button("Mono").hint("Même canal à gauche et à droite (micro)").clicked() {
                         self.draft.in_r = self.draft.in_l;
                     }
                 });
@@ -612,13 +607,7 @@ impl App {
                 ui.checkbox(&mut self.draft.autostart, "Démarrer l'audio automatiquement (et relancer après une coupure)");
                 ui.end_row();
             });
-            if self.draft.host.eq_ignore_ascii_case("asio") {
-                ui.label(
-                    RichText::new("ASIO : latence minimale. La fréquence et la taille de tampon proposées par le pilote sont prioritaires ; règle-les aussi dans le panneau de ta carte son si besoin.")
-                        .small()
-                        .color(MUTED),
-                );
-            } else if cfg!(windows) && !self.hosts.iter().any(|h| h.eq_ignore_ascii_case("asio")) {
+            if cfg!(windows) && !self.draft.host.eq_ignore_ascii_case("asio") && !self.hosts.iter().any(|h| h.eq_ignore_ascii_case("asio")) {
                 ui.label(RichText::new("Pilote ASIO non inclus dans cet exécutable.").small().color(MUTED));
             }
             let nch = self.rack.engine.meters.in_channels.load(Ordering::Relaxed) as usize;
@@ -748,7 +737,7 @@ impl App {
                 }
                 if ui
                     .button("Enregistrer sur le Bureau")
-                    .on_hover_text("Crée Gaudio-Rack-Live-diagnostic.txt, à glisser dans la conversation")
+                    .hint("Crée Gaudio-Rack-Live-diagnostic.txt, à glisser dans la conversation")
                     .clicked()
                 {
                     let dir = dirs::desktop_dir().unwrap_or_else(session::config_dir);
@@ -776,7 +765,7 @@ impl App {
 
 /// Vu-mètres de tous les canaux d'entrée de la carte (pour trouver le micro).
 fn channel_meters(ui: &mut egui::Ui, diag: &crate::diag::Diag, nch: usize, chosen: (usize, usize)) {
-    ui.label(RichText::new("Signal reçu par canal (parle ou joue pour repérer le tien)").strong());
+    ui.label(RichText::new("Signal reçu par canal").strong()).hint("Parle ou joue pour repérer le canal de ton micro");
     egui::Grid::new("ch_meters").num_columns(2).spacing([8.0, 2.0]).show(ui, |ui| {
         for c in 0..nch.min(crate::engine::MAX_IN_CH) {
             let sel = c == chosen.0 || c == chosen.1;

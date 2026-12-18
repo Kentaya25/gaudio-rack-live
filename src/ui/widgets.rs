@@ -199,7 +199,33 @@ pub fn fader(ui: &mut Ui, id: egui::Id, value: &mut f32, min: f32, max: f32, siz
         [pos2(cap.left() + 3.0, cy), pos2(cap.right() - 3.0, cy)],
         Stroke::new(2.0, if resp.dragged() || resp.hovered() { LAMP } else { CHASSIS_DEEP }),
     );
-    resp.on_hover_text("Glisser · Maj pour régler finement · double-clic : 0 dB")
+    resp.hint("Glisser · Maj pour régler finement · double-clic : 0 dB")
+}
+
+/// Aide au survol : plutôt qu'une bulle par-dessus l'interface, le texte s'affiche
+/// sur la petite ligne en bas de la fenêtre, tant que la souris est sur l'élément.
+pub trait Hint {
+    fn hint(self, text: impl Into<String>) -> Self;
+}
+
+fn hint_id() -> egui::Id {
+    egui::Id::NULL.with("gaudio_hint")
+}
+
+impl Hint for Response {
+    fn hint(self, text: impl Into<String>) -> Self {
+        // contains_pointer : vrai aussi pour les zones « survol seul » (emplacement vide…).
+        if self.hovered() || self.contains_pointer() {
+            let t: String = text.into();
+            self.ctx.data_mut(|d| d.insert_temp(hint_id(), t));
+        }
+        self
+    }
+}
+
+/// Aide posée pendant l'image précédente (et effacée), à afficher en bas.
+pub fn take_hint(ctx: &egui::Context) -> Option<String> {
+    ctx.data_mut(|d| d.remove_temp::<String>(hint_id()))
 }
 
 /// Interrupteur LED (bypass d'un module) : allumé vert = le module traite le son.

@@ -7,7 +7,7 @@ use super::{Action, App};
 use crate::control::{self, Target};
 use crate::session::Scope;
 use crate::ui::theme::*;
-use crate::ui::widgets;
+use crate::ui::widgets::{self, Hint};
 
 fn scope_label(s: Scope) -> &'static str {
     match s {
@@ -43,14 +43,6 @@ impl App {
                 Some(m) => ui.label(format!("Contrôleur : {}", m.port_name)),
                 None => ui.label(RichText::new("Aucun contrôleur MIDI : choisis-le dans Réglages audio.").color(LED_AMBER)),
             };
-            ui.label(
-                RichText::new(
-                    "Clique sur « Apprendre », puis appuie sur la pédale ou la touche voulue. \
-                     Une note, ou un CC à 64 et plus (pédale enfoncée), déclenche la commande.",
-                )
-                .size(13.0)
-                .color(INK_DIM),
-            );
             if let Some(t) = self.learning {
                 ui.add_space(4.0);
                 egui::Frame::NONE
@@ -74,13 +66,17 @@ impl App {
                         continue;
                     }
                     ui.add_space(6.0);
-                    ui.label(RichText::new(*title).font(egui::FontId::new(15.0, strong())).color(INK));
+                    ui.label(RichText::new(*title).font(egui::FontId::new(15.0, strong())).color(INK))
+                        .hint("Au clavier : Espace, Page suivante ou flèche droite = suivante · Page précédente ou flèche gauche = précédente · 1 à 9 = scène");
                     egui::Grid::new(("midi_grid", *title)).num_columns(4).spacing([12.0, 6.0]).striped(true).show(ui, |ui| {
                         for (t, label, trig) in rows {
                             ui.label(label);
                             ui.label(RichText::new(trig.clone().unwrap_or_else(|| "—".into())).monospace().color(if trig.is_some() { LAMP } else { INK_FAINT }));
                             let waiting = self.learning == Some(*t);
-                            if widgets::hw_button(ui, if waiting { "En attente…" } else { "Apprendre" }, waiting.then_some(LAMP)).clicked() {
+                            if widgets::hw_button(ui, if waiting { "En attente…" } else { "Apprendre" }, waiting.then_some(LAMP))
+                                .hint("Clique, puis appuie sur la pédale ou la touche : une note, ou un CC à 64 et plus")
+                                .clicked()
+                            {
                                 if waiting {
                                     cancel = true;
                                 } else {
@@ -99,11 +95,6 @@ impl App {
             pc_changed = ui
                 .checkbox(&mut self.rack.session.midi_program_change, "Un Program Change n rappelle aussi la scène n+1")
                 .changed();
-            ui.label(
-                RichText::new("Au clavier : Espace, Page suivante ou flèche droite = scène suivante ; Page précédente ou flèche gauche = précédente ; 1 à 9 = scène.")
-                    .size(13.0)
-                    .color(INK_DIM),
-            );
         });
         if pc_changed {
             self.rack.mark_dirty();
@@ -163,14 +154,6 @@ impl App {
                 });
                 ui.separator();
                 ui.label(RichText::new("Ce que la scène modifie").font(egui::FontId::new(15.0, strong())).color(INK));
-                ui.label(
-                    RichText::new(
-                        "Réglages et bypass : tout le plugin. Bypass seulement : allumé ou contourné, réglages inchangés \
-                         (rappel instantané). Ne pas toucher : la scène laisse ce plugin tel quel.",
-                    )
-                    .size(13.0)
-                    .color(INK_DIM),
-                );
                 ui.add_space(4.0);
                 if rows.is_empty() {
                     ui.label(RichText::new("Aucun plugin dans la chaîne.").color(INK_FAINT));
@@ -189,9 +172,16 @@ impl App {
                             let mut s = *scope;
                             egui::ComboBox::from_id_salt(("scope", *uid)).selected_text(scope_label(s)).width(190.0).show_ui(ui, |ui| {
                                 for o in [Scope::Full, Scope::BypassOnly, Scope::Ignore] {
-                                    ui.selectable_value(&mut s, o, scope_label(o));
+                                    let help = match o {
+                                        Scope::Full => "Tout le plugin : ses réglages et son bypass",
+                                        Scope::BypassOnly => "Allumé ou contourné seulement, réglages inchangés : rappel instantané",
+                                        Scope::Ignore => "La scène laisse ce plugin tel quel",
+                                    };
+                                    ui.selectable_value(&mut s, o, scope_label(o)).hint(help);
                                 }
-                            });
+                            })
+                            .response
+                            .hint("Ce que la scène change sur ce plugin");
                             if s != *scope {
                                 actions.push(Action::SetScope(idx, *uid, s));
                             }
@@ -205,7 +195,7 @@ impl App {
                         actions.push(Action::SnapRecall(idx));
                     }
                     if widgets::hw_button(ui, "Remplacer par les réglages actuels", None)
-                        .on_hover_text("Capture à nouveau les plugins ; la portée choisie ci-dessus est gardée")
+                        .hint("Capture à nouveau les plugins ; la portée choisie ci-dessus est gardée")
                         .clicked()
                     {
                         actions.push(Action::SnapUpdate(idx));

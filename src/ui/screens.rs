@@ -10,7 +10,7 @@ use super::{Action, App};
 use crate::control::Target;
 use crate::engine;
 use crate::ui::theme::*;
-use crate::ui::widgets::{self, Icon, MeterState};
+use crate::ui::widgets::{self, Hint, Icon, MeterState};
 use crate::vst::module::ClassEntry;
 
 const EAR: f32 = 22.0;
@@ -62,7 +62,7 @@ impl App {
                                 cpal::BufferSize::Default => "auto".into(),
                             };
                             ui.label(RichText::new(format!("{} kHz", n.sample_rate as f32 / 1000.0).replace('.', ",")).color(INK))
-                                .on_hover_text(format!("Tampon {ms}"));
+                                .hint(format!("Tampon {ms}"));
                             if !narrow {
                                 ui.label(RichText::new(format!("tampon {ms}")).color(INK_DIM));
                                 ui.add_space(10.0);
@@ -84,7 +84,7 @@ impl App {
                                 ui.add_space(6.0);
                                 let txt = if narrow { format!("{} coup.", u + x) } else { format!("{} coupure{}", u + x, if u + x > 1 { "s" } else { "" }) };
                                 ui.label(RichText::new(txt).color(LED_AMBER))
-                                    .on_hover_text(format!(
+                                    .hint(format!(
                                         "{u} trou(s) dans le tampon d'entrée, {x} signalé(s) par le pilote. Quelques-uns au démarrage, c'est normal ; \
                                          s'ils augmentent régulièrement, monte la taille du tampon ou passe en ASIO."
                                     ));
@@ -103,7 +103,7 @@ impl App {
                             (false, false) => "Couper la sortie",
                         };
                         let r = widgets::hw_button(ui, label, muted.then_some(LED_RED))
-                            .on_hover_text("Coupe immédiatement tout le son de sortie");
+                            .hint("Coupe immédiatement tout le son de sortie");
                         if r.clicked() {
                             self.rack.engine.controls.mute.store(!muted, Ordering::Relaxed);
                         }
@@ -139,6 +139,11 @@ impl App {
             .show_separator_line(false)
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
+                    // Au survol : ce que fait l'élément. Sinon : le dernier message.
+                    if let Some(h) = &self.hint {
+                        ui.label(RichText::new(h).size(13.0).color(LAMP));
+                        return;
+                    }
                     let (txt, fresh) = match self.rack.log.last() {
                         Some((t, m)) => (m.clone(), t.elapsed() < Duration::from_secs(8)),
                         None => ("Prêt".into(), false),
@@ -162,8 +167,8 @@ impl App {
                 ui.painter().line_segment([r.left_top() + vec2(0.0, 1.0), r.right_top() + vec2(0.0, 1.0)], Stroke::new(1.0, HIGHLIGHT.gamma_multiply(0.5)));
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
-                        ui.label(RichText::new("Scènes").font(FontId::new(16.0, strong())).color(INK));
-                        ui.label(RichText::new("1 à 9 · Espace : GO").size(13.0).color(INK_FAINT));
+                        ui.label(RichText::new("Scènes").font(FontId::new(16.0, strong())).color(INK))
+                            .hint("Touches 1 à 9 : rappeler une scène · Espace ou Page suivante : GO · Page précédente : revenir");
                     });
                     ui.add_space(10.0);
                     let active = self.rack.session.active_snapshot;
@@ -196,7 +201,7 @@ impl App {
                                 let note = self.rack.session.snapshots[i].note.clone();
                                 let hint = "Clic : rappeler · double-clic : renommer · clic droit : modifier, MIDI, déplacer, supprimer";
                                 let resp = widgets::scene_button(ui, i + 1, &name, active == Some(i), 150.0)
-                                    .on_hover_text(if note.trim().is_empty() { hint.to_string() } else { format!("{}\n\n{hint}", note.trim()) });
+                                    .hint(if note.trim().is_empty() { hint.to_string() } else { format!("{} · {hint}", note.trim().replace('\n', " · ")) });
                                 if resp.clicked() {
                                     actions.push(Action::SnapRecall(i));
                                 }
@@ -241,10 +246,9 @@ impl App {
                                 });
                             }
                             if n == 0 {
-                                ui.label(
-                                    RichText::new("Règle ton rack, puis capture une scène pour la rappeler d'un geste.")
-                                        .color(INK_DIM),
-                                );
+                                // Pas de phrase d'aide permanente : la zone vide explique au survol.
+                                let (_, r) = ui.allocate_exact_size(vec2(360.0, 54.0), Sense::hover());
+                                r.hint("Règle ton rack, puis « Capturer une scène » pour la rappeler d'un geste");
                             }
                         });
                     });
@@ -253,7 +257,7 @@ impl App {
                             ui.spacing_mut().item_spacing.y = 6.0;
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                                 if widgets::hw_button(ui, "Capturer une scène", None)
-                                    .on_hover_text("Enregistre les réglages et le bypass de tous les modules")
+                                    .hint("Enregistre les réglages et le bypass de tous les modules")
                                     .clicked()
                                 {
                                     actions.push(Action::SnapNew);
@@ -261,14 +265,14 @@ impl App {
                             });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                                 let next = crate::control::next_scene(active, n);
-                                let go = widgets::hw_button(ui, "GO  Suivante", next.map(|_| LED_GREEN)).on_hover_text(match next {
+                                let go = widgets::hw_button(ui, "GO  Suivante", next.map(|_| LED_GREEN)).hint(match next {
                                     Some(k) => format!("Rappelle la scène {} « {} » (Espace)", k + 1, self.rack.session.snapshots[k].name),
                                     None => "Pas de scène suivante".to_string(),
                                 });
                                 if go.clicked() {
                                     actions.push(Action::Run(Target::Next));
                                 }
-                                if widgets::hw_button(ui, "Précédente", None).on_hover_text("Page précédente ou flèche gauche").clicked() {
+                                if widgets::hw_button(ui, "Précédente", None).hint("Page précédente ou flèche gauche").clicked() {
                                     actions.push(Action::Run(Target::Previous));
                                 }
                             });
@@ -324,7 +328,7 @@ impl App {
                                     .size(13.0)
                                     .color(if exists { INK_DIM } else { INK_FAINT }),
                             )
-                            .on_hover_text(if exists { "Dossier présent, mais sans fichier .vst3" } else { "Ce dossier n'existe pas sur ce PC" });
+                            .hint(if exists { "Dossier présent, mais sans fichier .vst3" } else { "Ce dossier n'existe pas sur ce PC" });
                         }
                         ui.add_space(4.0);
                         ui.label(
@@ -371,7 +375,7 @@ impl App {
                                 p.text(pos2(r.right() - 6.0, r.center().y), Align2::RIGHT_CENTER, "double-clic", FontId::new(10.5, egui::FontFamily::Proportional), INK_FAINT);
                             }
                             p.text(pos2(r.left() + 22.0, r.center().y), Align2::LEFT_CENTER, &c.name, FontId::new(13.0, egui::FontFamily::Proportional), if resp.hovered() { INK } else { INK_DIM });
-                            let resp = resp.on_hover_text(if c.sub_categories.is_empty() { "Double-clic : monter dans le rack".to_string() } else { format!("{}\nDouble-clic : monter dans le rack", c.sub_categories.replace('|', " · ")) });
+                            let resp = resp.hint(if c.sub_categories.is_empty() { "Double-clic : monter dans le rack".to_string() } else { format!("{} · double-clic : monter dans le rack", c.sub_categories.replace('|', " · ")) });
                             if resp.double_clicked() {
                                 actions.push(Action::Add(c.clone()));
                             }
@@ -391,7 +395,7 @@ impl App {
                     }
                     if ui
                         .add_enabled(self.scan_rx.is_none(), egui::Button::new("Tout réanalyser"))
-                        .on_hover_text("Réanalyse tous les fichiers, même ceux déjà connus")
+                        .hint("Réanalyse tous les fichiers, même ceux déjà connus")
                         .clicked()
                     {
                         actions.push(Action::Rescan(true));
@@ -468,7 +472,7 @@ impl App {
             let clip = self.meter_states[idx].clip;
             widgets::led(&p, c, 4.0, LED_RED, clip);
             let hit = ui.interact(Rect::from_center_size(c, vec2(16.0, 16.0)), ui.scope_id().with(("clip", idx)), Sense::click());
-            if hit.on_hover_text("Saturation : clic pour effacer").clicked() {
+            if hit.hint("Saturation : clic pour effacer").clicked() {
                 self.meter_states[idx].clip = false;
             }
         }
@@ -511,7 +515,7 @@ impl App {
             let hit = ui.interact(tr, ui.scope_id().with("tone"), Sense::click());
             p.rect_filled(tr, 3.0, if on { LAMP } else if hit.hovered() { HIGHLIGHT } else { PANEL_TOP });
             p.text(tr.center(), Align2::CENTER_CENTER, "test", FontId::new(11.5, strong()), if on { CHASSIS_DEEP } else { INK_DIM });
-            if hit.on_hover_text("Signal de test 440 Hz à la place de l'entrée, pour vérifier la chaîne sans micro").clicked() {
+            if hit.hint("Signal de test 440 Hz à la place de l'entrée, pour vérifier la chaîne sans micro").clicked() {
                 self.rack.engine.controls.test_tone.store(!on, Ordering::Relaxed);
             }
         }
@@ -562,11 +566,6 @@ impl App {
                                     self.draft = self.rack.session.audio.clone();
                                     self.show_settings = true;
                                 }
-                                if let crate::diag::Problem::WrongChannel(c) = problem {
-                                    if widgets::hw_button(ui, &format!("Utiliser le canal {}", c + 1), Some(LED_AMBER)).clicked() {
-                                        actions.push(Action::UseInputChannel(c));
-                                    }
-                                }
                                 let label = if self.banner_details { "Masquer" } else { "Pourquoi ?" };
                                 if widgets::hw_button(ui, label, None).clicked() {
                                     self.banner_details = !self.banner_details;
@@ -587,16 +586,11 @@ impl App {
                     ui.add_space(6.0);
                 }
                 // Emplacement vide : invite à monter un module.
-                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), UNIT_H), Sense::hover());
+                let (r, slot) = ui.allocate_exact_size(vec2(ui.available_width(), UNIT_H), Sense::hover());
                 let dash = Stroke::new(1.0, TICK);
                 let pp = ui.painter();
                 pp.add(egui::Shape::dashed_line(&[r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()], dash, 6.0, 5.0));
-                let msg = if n == 0 {
-                    "Rack vide : double-clique sur un plugin à gauche pour le monter ici"
-                } else {
-                    "Emplacement libre : double-clique sur un plugin pour l'ajouter en bout de chaîne"
-                };
-                pp.text(r.center(), Align2::CENTER_CENTER, msg, FontId::new(13.0, egui::FontFamily::Proportional), INK_DIM);
+                slot.hint("Emplacement libre : double-clique sur un plugin à gauche pour l'ajouter en bout de chaîne");
                 ui.add_space(12.0);
             });
         });
@@ -626,7 +620,7 @@ impl App {
             // LED d'alimentation = bypass.
             let led_color = if faulted { LED_RED } else if nans > 0 { LED_AMBER } else { LED_GREEN };
             let led_on = !bypass || faulted;
-            let resp = widgets::led_switch(ui, led_on, led_color).on_hover_text(if faulted {
+            let resp = widgets::led_switch(ui, led_on, led_color).hint(if faulted {
                 "Module en erreur : il est contourné pour protéger la sortie. Clic pour réessayer."
             } else if bypass {
                 "Contourné (bypass) : clic pour réactiver"
@@ -680,7 +674,7 @@ impl App {
                 ui.separator();
                 if ui
                     .button(if safe { "Ne plus protéger des scènes" } else { "Protéger des scènes" })
-                    .on_hover_text("Protégé : aucune scène ne modifie ce plugin (pratique pour un limiteur de sortie)")
+                    .hint("Protégé : aucune scène ne modifie ce plugin (pratique pour un limiteur de sortie)")
                     .clicked()
                 {
                     actions.push(Action::SetSafe(uid, !safe));
@@ -717,9 +711,9 @@ impl App {
             }
             p.text(pos2(nr.left(), nr.center().y - 8.0), Align2::LEFT_CENTER, shown, font, name_color);
             if truncated {
-                name_resp.on_hover_text(format!("{name}\nClic droit : actions"));
+                name_resp.hint(format!("{name} · clic droit : actions"));
             } else {
-                name_resp.on_hover_text("Clic droit : actions");
+                name_resp.hint("Clic droit : actions");
             }
             let mut sub = if faulted {
                 "en erreur, contourné".to_string()
@@ -770,16 +764,16 @@ impl App {
                     }
                     return;
                 }
-                if widgets::icon_button(ui, Icon::Close, true).on_hover_text("Retirer du rack").clicked() {
+                if widgets::icon_button(ui, Icon::Close, true).hint("Retirer du rack").clicked() {
                     self.confirm_remove = Some(i);
                 }
                 if tight {
                     return;
                 }
-                if widgets::icon_button(ui, Icon::Down, i + 1 < n).on_hover_text("Descendre").clicked() {
+                if widgets::icon_button(ui, Icon::Down, i + 1 < n).hint("Descendre").clicked() {
                     actions.push(Action::Move(i, i + 1));
                 }
-                if widgets::icon_button(ui, Icon::Up, i > 0).on_hover_text("Monter").clicked() {
+                if widgets::icon_button(ui, Icon::Up, i > 0).hint("Monter").clicked() {
                     actions.push(Action::Move(i, i - 1));
                 }
             });

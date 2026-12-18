@@ -9,11 +9,13 @@ Pilotes audio : **WASAPI** (toutes les cartes son) et **ASIO** (latence minimale
 
 ## Pas de son, ou les plugins n'ont pas d'effet ?
 
+Au survol, la petite ligne en bas de la fenêtre dit à quoi sert chaque élément.
+
 1. Clique sur **Démarrer**, puis parle ou joue dans ton micro.
 2. Lis la bannière orange sous le vu-mètre ENTRÉE, si elle apparaît. Elle dit
    précisément ce qui manque : aucune entrée ouverte, rien ne vient du pilote,
-   silence absolu, ou signal présent sur un autre canal (avec un bouton
-   « Utiliser le canal N » pour corriger en un clic).
+   ou silence absolu. Un signal sur un autre canal n'est pas signalé : tu sais ce
+   que tu as branché.
 3. **Réglages audio** affiche le signal reçu sur **chaque canal** de la carte son :
    repère celui qui bouge quand tu parles.
 4. Sous chaque plugin, la ligne « niveau A > B dBFS » montre le niveau à son
