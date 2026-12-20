@@ -222,3 +222,36 @@ Le multi-racks devait venir en dernier ; Guillaume a décidé le 18/12 de l'avan
 - [Yamaha VST Rack, fenêtre Scene](https://manual.yamaha.com/pa/software/vstrack/ug/en/05_scene_en.html)
 - [Gig Performer, rackspaces et variations](https://gigperformer.freshdesk.com/support/solutions/articles/47001237767-questions-about-rackspaces-and-variations) ; [Sound On Sound, test de Gig Performer 4](https://www.soundonsound.com/reviews/gig-performer-4)
 - [Bitwig, protection contre les plantages de plugins](https://bitwig.com/support/technical_support/what-is-plug-in-crash-protection-26) ; [Ardour, pourquoi pas de protection](https://ardour.org/plugins-in-process.html)
+
+## Micro traité pour Discord, OBS et les jeux (prioritaire)
+
+_Étude du 20 décembre 2026. Rien n'est codé._
+
+**Besoin** : le son traité par Rack Live doit se choisir comme un micro dans Discord, sans câble virtuel
+ni routage dans la carte son.
+
+**Pistes écartées**
+
+- Pilote maison qui ajoute un nouveau micro : Windows n'accepte qu'un pilote signé par Microsoft, et
+  l'envoi demande un certificat EV payant.
+- Pilote libre « Virtual Audio Driver » : sa version signée est refusée par Windows 11 chez plusieurs
+  utilisateurs (code 52, ticket 13 sans réponse).
+- VB-Cable : exclu.
+
+**Piste retenue : un effet Windows (APO) sur une entrée existante**, comme Gaudio FIR DSP le fait déjà
+sur une sortie. Windows charge notre module sur l'entrée choisie ; il remplace ce qu'elle capte par la
+sortie de Rack Live. L'effet de type EFX s'applique à toutes les applis, même en flux « raw ».
+
+1. Nouvelle sortie **Micro Windows** dans le routage, à côté des paires de la carte.
+2. L'utilisateur choisit l'entrée Windows qui la porte : une entrée inutilisée de la carte, renommée
+   « Gaudio Rack Live », ou son seul micro. Dans ce second cas, le module transmet d'abord le son
+   brut à Rack Live, sinon on retraiterait le son déjà traité.
+3. Échange du son entre Rack Live et le module par une mémoire partagée, avec rattrapage de la dérive
+   d'horloge (`input_stage.rs` sait déjà le faire).
+4. Rack coupé : silence. Rack Live fermé : au choix, micro brut ou silence.
+5. Installation et retrait par un bouton (droits administrateur une fois, son Windows coupé environ
+   une seconde), valeurs d'origine sauvegardées puis remises.
+
+**À prouver d'abord par un essai** : chargement du module sur une entrée, Discord qui le reçoit,
+latence ajoutée, tenue après une mise à jour du pilote. Limites connues : il faut au moins une entrée
+Windows, et les applis qui ouvrent le micro en mode exclusif ou en ASIO passent à côté.
