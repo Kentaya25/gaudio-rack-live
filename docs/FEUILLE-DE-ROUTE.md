@@ -242,6 +242,11 @@ ni routage dans la carte son.
 sur une sortie. Windows charge notre module sur l'entrée choisie ; il remplace ce qu'elle capte par la
 sortie de Rack Live. L'effet de type EFX s'applique à toutes les applis, même en flux « raw ».
 
+**Toujours au choix, rack par rack** (décision de Guillaume, 20 décembre) : sorties de la carte
+(retour vers une console, insert), sortie Micro Windows, ou les deux. Désactivé par défaut : tant que
+personne ne l'active, rien n'est installé dans Windows. Plusieurs sorties Micro Windows possibles,
+une par entrée Windows disponible. L'envoi vers Windows ne retarde jamais les sorties de la carte.
+
 1. Nouvelle sortie **Micro Windows** dans le routage, à côté des paires de la carte.
 2. L'utilisateur choisit l'entrée Windows qui la porte : une entrée inutilisée de la carte, renommée
    « Gaudio Rack Live », ou son seul micro. Dans ce second cas, le module transmet d'abord le son
