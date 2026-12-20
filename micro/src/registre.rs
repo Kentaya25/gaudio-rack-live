@@ -65,6 +65,11 @@ impl Drop for RegKey {
 }
 
 impl RegKey {
+    #[cfg(test)]
+    pub fn brute(&self) -> Hkey {
+        self.0
+    }
+
     pub fn open(root: Hkey, path: &str) -> Option<RegKey> {
         let mut h: Hkey = 0;
         let p = wide(path);

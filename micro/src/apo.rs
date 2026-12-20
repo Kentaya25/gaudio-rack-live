@@ -909,6 +909,7 @@ mod tests {
     /// Le parcours complet : micro brut, Rack Live s'ouvre, coupe, se ferme, avec les deux secours.
     #[test]
     fn les_applis_recoivent_le_son_de_rack_live() {
+        let _seul = crate::UN_PAR_UN.lock().unwrap_or_else(|e| e.into_inner());
         let racine = std::env::temp_dir().join(format!("gaudio-micro-apo-{}", std::process::id()));
         std::env::set_var("ProgramData", &racine);
         std::fs::create_dir_all(lien::dossier()).unwrap();

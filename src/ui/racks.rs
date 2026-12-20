@@ -499,6 +499,12 @@ impl App {
     // -----------------------------------------------------------------------
     // Routage
     // -----------------------------------------------------------------------
+    /// Titre d'une sortie : « Sortie 3-4 » ou « Micro « Gaudio Rack Live » ».
+    fn out_title(&self, o: &OutPair) -> String {
+        let l = self.rack.out_label(o);
+        if o.micro_place().is_some() { l.replacen('m', "M", 1) } else { format!("Sortie {l}") }
+    }
+
     pub(super) fn routing(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let area = ui.max_rect();
         ui.painter().rect_filled(area, 0.0, CHASSIS_DEEP);
@@ -549,9 +555,7 @@ impl App {
                     ui.label(RichText::new("Rack").color(INK_DIM));
                     ui.label(RichText::new("Entrée").color(INK_DIM));
                     for o in &pairs {
-                        let mic = o.micro_place().is_some();
-                        let text = if mic { self.rack.out_label(o).replacen('m', "M", 1) } else { format!("Sortie {}", self.rack.out_label(o)) };
-                        ui.label(RichText::new(text).color(if mic { INK } else { INK_DIM }));
+                        ui.label(RichText::new(self.out_title(o)).color(if o.micro_place().is_some() { INK } else { INK_DIM }));
                     }
                     ui.label(RichText::new("Latence").color(INK_DIM));
                     ui.label(RichText::new("Alignement").color(INK_DIM));
@@ -639,7 +643,7 @@ impl App {
                         cpal::BufferSize::Fixed(b) => Some(b),
                         cpal::BufferSize::Default => None,
                     });
-                    let mut line = format!("Sortie {} : {} · plugins {}", self.rack.out_label(o), names.join(", "), ms(total, sr));
+                    let mut line = format!("{} : {} · plugins {}", self.out_title(o), names.join(", "), ms(total, sr));
                     if let Some(b) = buffer.filter(|_| o.micro_place().is_none()) {
                         line += &format!(" · avec le tampon (entrée + sortie) {}", ms(total + 2 * b, sr));
                     }
@@ -653,7 +657,9 @@ impl App {
                     actions.push(Action::AddRack);
                 }
                 ui.add_space(22.0);
-                self.micros_section(ui, actions);
+                // Largeur visible, même si le tableau, lui, déborde.
+                let w = area.width() - 36.0;
+                ui.allocate_ui_with_layout(vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| self.micros_section(ui, actions));
             });
         });
     }

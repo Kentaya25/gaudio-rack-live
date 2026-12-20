@@ -355,7 +355,9 @@ fn installer(id: &str, nom: Option<&str>) -> Result<(), String> {
 
     let s = refus("sauvegarde");
     let r = refus("réglages de l'entrée");
-    let fx = RegKey::open_values_rw(HKEY_LOCAL_MACHINE, &format!("{CAPTURE}\\{id}\\FxProperties")).map_err(&r)?;
+    let chemin_fx = format!("{CAPTURE}\\{id}\\FxProperties");
+    // Certains micros n'ont aucun effet déclaré : la clé est alors à créer.
+    let fx = RegKey::open_values_rw(HKEY_LOCAL_MACHINE, &chemin_fx).or_else(|_| RegKey::create(HKEY_LOCAL_MACHINE, &chemin_fx)).map_err(&r)?;
     let k = RegKey::create(HKEY_LOCAL_MACHINE, &format!("{CLE}\\{id}")).map_err(&s)?;
     let copie = RegKey::create(HKEY_LOCAL_MACHINE, &format!("{CLE}\\{id}\\Origine")).map_err(&s)?;
     // Valeurs d'origine : prises quand notre module n'est pas en place. Après une mise à jour du pilote,
@@ -371,7 +373,9 @@ fn installer(id: &str, nom: Option<&str>) -> Result<(), String> {
     if copie.get_string(Some("Nom")).is_none() {
         copie.set_string(Some("Nom"), &e.nom).map_err(&s)?;
     }
-    let affiche = nom.unwrap_or(&e.nom);
+    // Réparation sans nom précisé : on remet celui que portait le micro, si la mise à jour l'a effacé.
+    let ancien = k.get_string(Some("Nom")).filter(|_| nom.is_none() && copie.get_string(Some("Nom")).as_ref() == Some(&e.nom));
+    let affiche = nom.or(ancien.as_deref()).unwrap_or(&e.nom);
     k.set_dword("Place", place as u32).map_err(&s)?;
     k.set_string(Some("Nom"), affiche).map_err(&s)?;
 
@@ -456,6 +460,9 @@ fn retirer(ids: &[String]) -> Result<(), String> {
 
 /// Windows ne relit les effets d'une entrée qu'au démarrage de son service audio (environ une seconde de coupure).
 fn relancer_service_audio() -> Result<(), String> {
+    if cfg!(test) {
+        return Ok(());
+    }
     let s = commande("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", "Restart-Service -Name Audiosrv -Force -ErrorAction Stop"])
         .output()
@@ -506,9 +513,136 @@ mod tests {
         assert_eq!(textes(&d), ["{A}", "{B}"]);
     }
 
+    // ── Faux registre Windows : HKLM est détourné vers une clé d'essai de l'utilisateur ──
+
+    use windows_sys::Win32::System::Registry::RegOverridePredefKey;
+    const HKCU: isize = 0x8000_0001u32 as i32 as isize;
+
+    /// Tout le contenu d'une clé, pour comparer avant et après.
+    fn contenu(chemin: &str) -> Vec<(String, u32, Vec<u8>)> {
+        use windows_sys::Win32::System::Registry::*;
+        let mut v = Vec::new();
+        unsafe {
+            let mut h = std::ptr::null_mut();
+            if RegOpenKeyExW(HKEY_LOCAL_MACHINE as _, wide(chemin).as_ptr(), 0, KEY_READ, &mut h) != 0 {
+                return v;
+            }
+            for i in 0.. {
+                let (mut n, mut ln, mut d, mut ld, mut ty) = ([0u16; 256], 256u32, [0u8; 4096], 4096u32, 0u32);
+                if RegEnumValueW(h, i, n.as_mut_ptr(), &mut ln, std::ptr::null(), &mut ty, d.as_mut_ptr(), &mut ld) != 0 {
+                    break;
+                }
+                v.push((String::from_utf16_lossy(&n[..ln as usize]), ty, d[..ld as usize].to_vec()));
+            }
+            RegCloseKey(h);
+        }
+        v.sort();
+        v
+    }
+
+    struct FauxWindows {
+        cle: String,
+        dossier: PathBuf,
+        dll_posee: Option<PathBuf>,
+        _vraie: RegKey,
+    }
+    impl FauxWindows {
+        fn nouveau() -> FauxWindows {
+            let cle = format!("Software\\GaudioEssai{}", std::process::id());
+            let dossier = std::env::temp_dir().join(format!("gaudio-micro-inst-{}", std::process::id()));
+            std::env::set_var("ProgramData", dossier.join("donnees"));
+            std::env::set_var("ProgramW6432", dossier.join("programmes"));
+            let source = std::env::current_exe().unwrap().with_file_name(DLL);
+            let dll_posee = (!source.exists()).then(|| {
+                std::fs::write(&source, b"essai").unwrap();
+                source
+            });
+            let k = RegKey::create(HKCU, &cle).unwrap();
+            assert_eq!(unsafe { RegOverridePredefKey(HKEY_LOCAL_MACHINE as _, k.brute() as _) }, 0);
+            FauxWindows { cle, dossier, dll_posee, _vraie: k }
+        }
+        fn entree(&self, id: &str, nom: &str) -> (String, String) {
+            let base = format!("{CAPTURE}\\{id}");
+            RegKey::create(HKEY_LOCAL_MACHINE, &base).unwrap().set_dword("DeviceState", 1).unwrap();
+            let p = RegKey::create(HKEY_LOCAL_MACHINE, &format!("{base}\\Properties")).unwrap();
+            p.set_string(Some(NOM), nom).unwrap();
+            p.set_string(Some(NOM_CARTE), "Carte d'essai").unwrap();
+            (format!("{base}\\Properties"), format!("{base}\\FxProperties"))
+        }
+    }
+    impl Drop for FauxWindows {
+        fn drop(&mut self) {
+            unsafe { RegOverridePredefKey(HKEY_LOCAL_MACHINE as _, std::ptr::null_mut()) };
+            delete_tree(HKCU, &self.cle);
+            let _ = std::fs::remove_dir_all(&self.dossier);
+            if let Some(d) = &self.dll_posee {
+                let _ = std::fs::remove_file(d);
+            }
+        }
+    }
+
+    /// Poser puis retirer doit rendre chaque entrée à l'identique, valeur par valeur.
+    #[test]
+    fn installer_puis_retirer_rend_tout_a_l_identique() {
+        let _seul = crate::UN_PAR_UN.lock().unwrap_or_else(|e| e.into_inner());
+        let w = FauxWindows::nouveau();
+        let ids = [ID, "{00000000-0000-0000-0000-00000000000a}", "{00000000-0000-0000-0000-00000000000b}"];
+        // Comme l'Orion (effets coupés), pilote récent avec liste d'effets, micro sans aucun effet déclaré.
+        let a = w.entree(ids[0], "Recording 7/8");
+        RegKey::create(HKEY_LOCAL_MACHINE, &a.1).unwrap().set_dword(SANS_EFFETS, 1).unwrap();
+        let b = w.entree(ids[1], "Micro USB");
+        let fx = RegKey::create(HKEY_LOCAL_MACHINE, &b.1).unwrap();
+        fx.set_multi_sz(EFX_LISTE, &["{11111111-0000-0000-0000-000000000000}"]).unwrap();
+        fx.set_multi_sz(EFX_MODES, &["{22222222-0000-0000-0000-000000000000}"]).unwrap();
+        fx.set_string(Some(EFX), "{33333333-0000-0000-0000-000000000000}").unwrap();
+        let c = w.entree(ids[2], "Casque");
+        let tout = || [&a.0, &a.1, &b.0, &b.1, &c.0, &c.1].map(|p| contenu(p));
+        let avant = tout();
+        assert_eq!(entrees().len(), 3);
+        assert!(micros().is_empty());
+
+        let ok = |d: Demande| assert_eq!(executer(&d.arguments()[1..]), 0, "{:?}", std::fs::read_to_string(fichier_erreur()));
+        ok(Demande::Installer { id: ids[0].into(), nom: Some("Gaudio Rack Live".into()) });
+        ok(Demande::Installer { id: ids[1].into(), nom: None });
+        ok(Demande::Installer { id: ids[2].into(), nom: Some("Stream".into()) });
+        let m = micros();
+        assert_eq!(m.iter().map(|m| (m.place, m.nom.as_str(), m.etat)).collect::<Vec<_>>(), [
+            (0, "Gaudio Rack Live", EtatMicro::Pret),
+            (1, "Micro USB", EtatMicro::Pret),
+            (2, "Stream", EtatMicro::Pret)
+        ]);
+        let liste = RegKey::open(HKEY_LOCAL_MACHINE, &b.1).unwrap().get_raw(EFX_LISTE).unwrap().1;
+        assert_eq!(textes(&liste), ["{11111111-0000-0000-0000-000000000000}".to_string(), CLSID_MODULE.to_string()], "l'effet du pilote reste en place");
+        assert!(dll_installee().exists() && Lien::ouvrir(&lien::chemin(ids[0])).is_ok());
+        // Installer deux fois ne perd pas les valeurs d'origine.
+        ok(Demande::Installer { id: ids[0].into(), nom: None });
+        assert_eq!(micros()[0].nom, "Gaudio Rack Live");
+
+        // Le pilote est mis à jour : effets et nom remis à neuf. On répare, la place et le nom reviennent.
+        RegKey::create(HKEY_LOCAL_MACHINE, &a.1).unwrap().delete_value(EFX).unwrap();
+        RegKey::create(HKEY_LOCAL_MACHINE, &a.1).unwrap().delete_value(EFX_MODES).unwrap();
+        RegKey::create(HKEY_LOCAL_MACHINE, &a.1).unwrap().set_dword(SANS_EFFETS, 1).unwrap();
+        renommer(ids[0], "Recording 7/8").unwrap();
+        assert_eq!(micros()[0].etat, EtatMicro::Efface);
+        ok(Demande::Installer { id: ids[0].into(), nom: None });
+        assert_eq!((micros()[0].etat, micros()[0].place, micros()[0].nom.clone()), (EtatMicro::Pret, 0, "Gaudio Rack Live".to_string()));
+
+        ok(Demande::Retirer { id: ids[1].into() });
+        assert_eq!(micros().len(), 2);
+        assert!(dll_installee().exists(), "les autres s'en servent encore");
+        ok(Demande::ToutRetirer);
+        assert_eq!(tout(), avant, "chaque valeur est revenue");
+        assert!(RegKey::open(HKEY_LOCAL_MACHINE, CLE).is_none() && !dll_installee().exists() && !lien::chemin(ids[0]).exists());
+        assert!(RegKey::open(HKEY_LOCAL_MACHINE, &format!("SOFTWARE\\Classes\\CLSID\\{CLSID_MODULE}")).is_none());
+        // Entrée inconnue : refus, sans rien écrire.
+        assert_eq!(executer(&["installer".into(), "{00000000-0000-0000-0000-0000000000ff}".into()]), 1);
+        assert_eq!(tout(), avant);
+    }
+
     /// Lecture seule : ne doit pas échouer, quel que soit l'ordinateur.
     #[test]
     fn lecture_des_entrees_de_ce_pc() {
+        let _seul = crate::UN_PAR_UN.lock().unwrap_or_else(|e| e.into_inner());
         for e in entrees() {
             println!("{} | {} | {}", e.id, e.nom, e.carte);
             assert!(Guid::parse(&e.id).is_some());

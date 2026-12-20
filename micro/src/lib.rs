@@ -12,6 +12,10 @@ mod journal;
 pub mod lien;
 mod registre;
 
+/// Les essais qui changent des variables d'environnement ou le registre passent un par un.
+#[cfg(test)]
+pub(crate) static UN_PAR_UN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 use std::ffi::c_void;
 use std::fmt;
 use std::sync::atomic::Ordering;

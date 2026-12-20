@@ -117,6 +117,7 @@ impl App {
                 },
             };
             Frame::NONE.fill(PANEL_BOTTOM).corner_radius(3).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+                ui.set_min_width(ui.available_width().min(760.0));
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(12.0, 22.0), Sense::hover());
                     widgets::led(ui.painter(), r.center(), 4.5, couleur, allume);
@@ -152,7 +153,7 @@ impl App {
                         }
                     }
                     if self.micro.retirer.as_deref() == Some(&i.id) {
-                        ui.label(RichText::new("Retirer ? L'entrée reprend son nom et son son d'origine. L'audio de Windows se coupe environ une seconde.").color(INK));
+                        ui.label(RichText::new("Rendre l'entrée à Windows ? Son audio se coupe environ une seconde.").color(INK));
                         if widgets::hw_button(ui, "Retirer", Some(LED_RED)).clicked() {
                             actions.push(Action::Micro(Demande::Retirer { id: i.id.clone() }));
                         }
