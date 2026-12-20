@@ -1,5 +1,12 @@
 # Gaudio Rack Live
 
+## ⬇️ [Télécharger pour Windows](https://github.com/Kentaya25/gaudio-rack-live/releases/download/v0.6.1/Installer-Gaudio-Rack-Live-0.6.1.exe)
+
+Un clic sur ce lien télécharge l'installateur (version 0.6.1). Ouvre ensuite le fichier, c'est tout.
+Si Windows affiche « Windows a protégé votre ordinateur » : **Informations complémentaires**,
+puis **Exécuter quand même**. Le bouton vert **Code › Download ZIP** ne donne que le code
+source, sans installateur.
+
 Hôte de plugins VST3 léger pour le live et le stream, sous Windows.
 Une entrée → une chaîne de plugins → une sortie, avec des scènes rappelables
 à la souris, au clavier (1 à 9, Espace pour GO) ou au pédalier MIDI.
@@ -31,7 +38,8 @@ périphériques, avec leurs noms exacts et leurs nombres de canaux.
 
 ## Installation
 
-1. Télécharge `Installer-Gaudio-Rack-Live-<version>.exe` dans les *Releases* du dépôt.
+1. [Télécharge l'installateur](https://github.com/Kentaya25/gaudio-rack-live/releases/download/v0.6.1/Installer-Gaudio-Rack-Live-0.6.1.exe).
+   Toutes les versions sont dans les [Releases](https://github.com/Kentaya25/gaudio-rack-live/releases).
 2. Double-clic. Comme l'exe n'est pas signé, Windows SmartScreen peut afficher
    « Windows a protégé votre ordinateur » : clique sur **Informations complémentaires**
    puis **Exécuter quand même**.
