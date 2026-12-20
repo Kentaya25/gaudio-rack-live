@@ -913,7 +913,7 @@ mod tests {
         let racine = std::env::temp_dir().join(format!("gaudio-micro-apo-{}", std::process::id()));
         std::env::set_var("ProgramData", &racine);
         std::fs::create_dir_all(lien::dossier()).unwrap();
-        let id = "{8C213043-FECE-445D-8882-A0DA3CFD8737}";
+        let id = "{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}";
         // Une deuxième liaison : le module doit trouver la bonne grâce à l'identifiant reçu.
         Lien::creer(&lien::chemin("{00000000-0000-0000-0000-000000000001}")).unwrap();
         for ch in [1usize, 2, 4] {

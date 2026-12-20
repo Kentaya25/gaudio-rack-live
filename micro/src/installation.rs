@@ -483,7 +483,7 @@ fn textes(b: &[u8]) -> Vec<String> {
 mod tests {
     use super::*;
 
-    const ID: &str = "{8c213043-fece-445d-8882-a0da3cfd8737}";
+    const ID: &str = "{aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}";
 
     #[test]
     fn la_demande_fait_l_aller_retour() {

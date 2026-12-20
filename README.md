@@ -1,14 +1,15 @@
 # Gaudio Rack Live
 
-## ⬇️ [Télécharger pour Windows](https://github.com/Kentaya25/gaudio-rack-live/releases/download/v0.6.1/Installer-Gaudio-Rack-Live-0.6.1.exe)
+## ⬇️ [Télécharger pour Windows](https://github.com/Kentaya25/gaudio-rack-live/releases/download/v0.7.1/Installer-Gaudio-Rack-Live-0.7.1.exe)
 
-Un clic sur ce lien télécharge l'installateur (version 0.6.1). Ouvre ensuite le fichier, c'est tout.
+Un clic sur ce lien télécharge l'installateur (version 0.7.1). Ouvre ensuite le fichier, c'est tout.
 Si Windows affiche « Windows a protégé votre ordinateur » : **Informations complémentaires**,
 puis **Exécuter quand même**. Le bouton vert **Code › Download ZIP** ne donne que le code
 source, sans installateur.
 
 Hôte de plugins VST3 léger pour le live et le stream, sous Windows.
-Une entrée → une chaîne de plugins → une sortie, avec des scènes rappelables
+Un ou plusieurs racks (une entrée → une chaîne de plugins → une ou plusieurs sorties),
+vers la carte son ou vers Discord, OBS et les jeux comme un micro, avec des scènes rappelables
 à la souris, au clavier (1 à 9, Espace pour GO) ou au pédalier MIDI.
 Pilotes audio : **WASAPI** (toutes les cartes son) et **ASIO** (latence minimale).
 
@@ -38,7 +39,7 @@ périphériques, avec leurs noms exacts et leurs nombres de canaux.
 
 ## Installation
 
-1. [Télécharge l'installateur](https://github.com/Kentaya25/gaudio-rack-live/releases/download/v0.6.1/Installer-Gaudio-Rack-Live-0.6.1.exe).
+1. [Télécharge l'installateur](https://github.com/Kentaya25/gaudio-rack-live/releases/download/v0.7.1/Installer-Gaudio-Rack-Live-0.7.1.exe).
    Toutes les versions sont dans les [Releases](https://github.com/Kentaya25/gaudio-rack-live/releases).
 2. Double-clic. Comme l'exe n'est pas signé, Windows SmartScreen peut afficher
    « Windows a protégé votre ordinateur » : clique sur **Informations complémentaires**
@@ -151,9 +152,9 @@ Tout est aussi gardé dans `journal.txt`, dans le dossier des réglages. Si la s
 précédente s'est arrêtée brutalement (plantage, coupure de courant), Gaudio Rack Live
 le signale au lancement suivant.
 
-### Micro Windows pour Discord, OBS et les jeux (facultatif, à l'essai)
+### Micro Windows pour Discord, OBS et les jeux (facultatif)
 
-À partir de la version 0.7.1, un rack peut sortir dans une **entrée Windows** : les applis la choisissent
+Un rack peut sortir dans une **entrée Windows** : les applis la choisissent
 comme un micro et reçoivent le son traité. C'est au choix, rack par rack, en plus ou à la place des
 sorties de la carte, qui ne sont pas retardées. Tant que tu ne l'actives pas, rien n'est installé dans Windows.
 
@@ -208,7 +209,7 @@ d'état est vérifiée. Les plugins en échec sont signalés.
 - **WASAPI partagé** ajoute environ 10 à 20 ms de latence. Pour le stream, c'est
   sans importance. Pour un retour casque, utilise ASIO : en ASIO, Gaudio Rack Live
   n'ajoute aucune latence en plus de celle du pilote.
-- Une seule chaîne stéréo. Pas encore de MIDI vers les plugins (le MIDI sert aux
+- Pas encore de MIDI vers les plugins (le MIDI sert aux
   scènes, au GO, à la coupure et aux bypass).
 
 ## Compiler soi-même (optionnel)

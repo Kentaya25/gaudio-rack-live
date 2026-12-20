@@ -1,6 +1,6 @@
 # Nouveautés
 
-## Version 0.7.1 : micro traité pour Discord, OBS et les jeux (à l'essai)
+## Version 0.7.1 : micro traité pour Discord, OBS et les jeux
 
 - **Micro Windows** (facultatif, page Routage) : envoie un rack dans une entrée Windows, que les applis
   choisissent comme un micro. En plus ou à la place des sorties de la carte, rack par rack.
@@ -29,6 +29,7 @@
 - Les scènes et le mode scène couvrent tous les racks ; le mode scène affiche chaque rack dans sa couleur.
 - Les canaux ne se choisissent plus dans les Réglages audio : chaque rack a les siens (page Routage).
 - Une session 0.6 s'ouvre telle quelle dans « Rack 1 ».
+
 ## Version 0.6.1 : écran allégé
 
 - Écran allégé : les phrases d'aide permanentes disparaissent ; au survol, la petite ligne en bas dit à quoi sert l'élément (bulles d'aide comprises).
