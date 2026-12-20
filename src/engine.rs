@@ -20,6 +20,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::vst::plugin::AudioSlot;
+use gaudio_micro::lien::{Emetteur, Lien, RetourBrut};
 
 pub const MAX_CHAIN: usize = 64;
 /// Nombre de canaux d'entrée surveillés individuellement (diagnostic).
@@ -28,6 +29,11 @@ pub const MAX_IN_CH: usize = 32;
 pub const MAX_RACKS: usize = 64;
 /// Paires de sortie par rack.
 pub const MAX_OUTS: usize = 8;
+/// Sorties « Micro Windows » au plus.
+pub const MAX_MICROS: usize = gaudio_micro::installation::MAX;
+/// Les canaux de sortie à partir d'ici ne sont pas ceux de la carte : le Micro Windows `k`
+/// occupe les canaux `MICRO_BASE + 2k` et `MICRO_BASE + 2k + 1`.
+pub const MICRO_BASE: usize = 10_000;
 /// Retard d'alignement maximal, en échantillons (0,68 s à 48 kHz).
 pub const MAX_DELAY: usize = 1 << 15;
 
@@ -101,12 +107,15 @@ pub enum Command {
     Route(u64, Route),
     /// Retard de chaque paire de sortie du rack (alignement), en échantillons.
     Delays(u64, [u32; MAX_OUTS]),
+    /// Branche (ou débranche) un Micro Windows ; l'ancien est rendu par la file « garbage ».
+    Micro(usize, Option<Box<Emetteur>>),
 }
 
 /// Ce que le thread audio rend à l'interface pour libération.
 pub enum Garbage {
     Slot(Box<AudioSlot>),
     Rack(Box<RackDsp>),
+    Micro(Box<Emetteur>),
 }
 
 #[derive(Default)]
@@ -192,6 +201,8 @@ pub struct Negotiated {
     pub out_channels: u16,
     pub out_format: SampleFormat,
     pub in_device: Option<String>,
+    /// Identifiant Windows de l'entrée (« {…} »), hors ASIO.
+    pub in_endpoint: Option<String>,
     pub in_channels: u16,
     pub in_format: SampleFormat,
     /// Fréquence du flux d'entrée (rééchantillonnée vers `sample_rate` si différente).
@@ -402,6 +413,7 @@ impl Engine {
             out_channels: 2,
             out_format: SampleFormat::F32,
             in_device: None,
+            in_endpoint: None,
             in_channels: 2,
             in_format: SampleFormat::F32,
             in_rate: sample_rate,
@@ -461,6 +473,7 @@ impl Engine {
             picked.ok_or_else(|| anyhow!("la sortie « {} » n'accepte aucun format audio utilisable", device_name(&out)))?;
 
         let mut in_dev = None;
+        let mut in_endpoint = None;
         let (mut in_device, mut in_channels, mut in_format, mut in_rate) = (None, 0, SampleFormat::F32, sample_rate);
         if s.input.is_some() {
             // ASIO : un seul pilote à la fois, l'entrée vient forcément du pilote de sortie.
@@ -495,6 +508,10 @@ impl Engine {
             }
             in_rate = rate;
             in_device = Some(device_name(&d));
+            if !host.id().name().eq_ignore_ascii_case("asio") {
+                // « {0.0.1.00000000}.{xxxxxxxx-…} » : la deuxième partie désigne l'entrée.
+                in_endpoint = d.id().ok().and_then(|i| i.id().rsplit_once('.').map(|(_, g)| g.to_lowercase()));
+            }
             in_channels = c;
             in_format = f;
             in_dev = Some(d);
@@ -513,6 +530,7 @@ impl Engine {
             out_channels,
             out_format,
             in_device,
+            in_endpoint,
             in_channels,
             in_format,
             in_rate,
@@ -522,7 +540,9 @@ impl Engine {
     }
 
     /// Étape 2 : ouvre les flux avec les racks déjà préparés (plugins activés).
-    pub fn start(&mut self, n: Negotiated, s: &AudioSettings, racks: Vec<Box<RackDsp>>) -> Result<()> {
+    /// `micros` : sorties Micro Windows à alimenter. `brut` : l'entrée ouverte porte aussi un Micro
+    /// Windows, il faut y lire le micro brut et non notre propre son.
+    pub fn start(&mut self, n: Negotiated, s: &AudioSettings, racks: Vec<Box<RackDsp>>, micros: Micros, brut: Option<Arc<Lien>>) -> Result<()> {
         self.stop();
         *self.error.lock() = None;
         self.meters.in_callbacks.store(0, Ordering::Relaxed);
@@ -569,7 +589,8 @@ impl Engine {
             for buffer in attempts {
                 let (tx, rx) = rtrb::RingBuffer::<f32>::new(ring_frames * in_ch.max(1));
                 let cfg = cpal::StreamConfig { channels: n.in_channels, sample_rate: n.in_rate, buffer_size: buffer };
-                match build_input(&dev, cfg, n.in_format, in_ch, tx, in_chunk.clone(), self.meters.clone(), mk_err.clone()) {
+                let brut = brut.clone().map(|l| RetourBrut::nouveau(l, n.in_rate));
+                match build_input(&dev, cfg, n.in_format, in_ch, tx, brut, in_chunk.clone(), self.meters.clone(), mk_err.clone()) {
                     Ok(st) => {
                         opened = Some((st, rx));
                         break;
@@ -597,6 +618,7 @@ impl Engine {
             // ASIO : entrée et sortie partagent la même horloge et le même cycle.
             crate::input_stage::InputStage::new(n.in_rate, n.sample_rate, s.host.eq_ignore_ascii_case("asio"), in_ch),
         );
+        proc.micros = micros;
         let out_cfg = cpal::StreamConfig { channels: n.out_channels, sample_rate: n.sample_rate, buffer_size: n.buffer };
         let fmt = n.out_format;
         let err2 = mk_err.clone();
@@ -643,6 +665,7 @@ impl Engine {
                         racks.push(r.id);
                         slots.extend(r.take_slots());
                     }
+                    Garbage::Micro(m) => drop(m),
                 }
             }
         }
@@ -657,6 +680,7 @@ fn build_input(
     fmt: SampleFormat,
     nch: usize,
     mut tx: rtrb::Producer<f32>,
+    mut brut: Option<RetourBrut>,
     in_chunk: Arc<std::sync::atomic::AtomicUsize>,
     meters: Arc<Meters>,
     err: impl FnMut(cpal::Error) + Send + 'static,
@@ -675,7 +699,12 @@ fn build_input(
         macro_rules! go {
             ($t:ty) => {
                 if let Some(buf) = data.as_slice::<$t>() {
-                    push_input(buf, nch, &mut tx, &meters);
+                    let frames = buf.len() / nch.max(1);
+                    match brut.as_mut().and_then(|b| b.prendre(frames)) {
+                        // Le son brut (stéréo) remplace ce que Windows nous donne : gauche et droite alternées.
+                        Some(son) => push_stereo(son, nch, &mut tx, &meters),
+                        None => push_input(buf, nch, &mut tx, &meters),
+                    }
                 }
             };
         }
@@ -702,6 +731,24 @@ fn build_input(
 /// Les micro-coupures et le refus de priorité temps réel n'arrêtent pas le son.
 pub fn is_fatal(k: cpal::ErrorKind) -> bool {
     !matches!(k, cpal::ErrorKind::Xrun | cpal::ErrorKind::RealtimeDenied)
+}
+
+/// Micro brut rendu par le module Micro Windows : deux voies, réparties sur les `nch` canaux de l'entrée.
+fn push_stereo(son: &[f32], nch: usize, tx: &mut rtrb::Producer<f32>, meters: &Meters) {
+    if nch == 0 {
+        return;
+    }
+    meters.in_callbacks.fetch_add(1, Ordering::Relaxed);
+    for side in 0..2 {
+        let pk = son.iter().skip(side).step_by(2).fold(0f32, |m, v| m.max(v.abs()));
+        for c in (side..nch.min(MAX_IN_CH)).step_by(2) {
+            store_max(&meters.in_ch[c], pk);
+        }
+    }
+    let k = (son.len() / 2).min(tx.slots() / nch) * nch;
+    if let Ok(chunk) = tx.write_chunk_uninit(k) {
+        chunk.fill_from_iter((0..k).map(|i| son[(i / nch) * 2 + (i % nch) % 2]));
+    }
 }
 
 fn push_input<T: SizedSample>(buf: &[T], nch: usize, tx: &mut rtrb::Producer<f32>, meters: &Meters)
@@ -849,6 +896,10 @@ impl RackDsp {
             store_max(&meters.out_r, or);
         }
 
+        // Place d'un canal dans les bus : ceux de la carte, puis ceux des Micros Windows.
+        let card = bus.len() - 2 * MAX_MICROS;
+        let place = |c: usize| if c >= MICRO_BASE { card + c - MICRO_BASE } else if c < card { c } else { usize::MAX };
+
         // Historique (pour les sorties retardées), puis somme dans les sorties.
         let cap = self.hl.len();
         for i in 0..n {
@@ -858,6 +909,7 @@ impl RackDsp {
         }
         for k in 0..self.route.n_outs {
             let (cl, cr) = self.route.outs[k];
+            let (cl, cr) = (place(cl), place(cr));
             let d = (self.delays[k] as usize).min(MAX_DELAY);
             for i in 0..n {
                 let (a, b) = if d == 0 {
@@ -891,6 +943,9 @@ impl RackDsp {
     }
 }
 
+/// Les Micros Windows branchés, par place.
+pub type Micros = [Option<Box<Emetteur>>; MAX_MICROS];
+
 struct Processor {
     racks: Vec<Box<RackDsp>>,
     cmd_rx: rtrb::Consumer<Command>,
@@ -899,8 +954,9 @@ struct Processor {
     /// Canaux d'entrée désentrelacés, un tampon par canal de la carte.
     inbuf: Vec<Vec<f32>>,
     tone: Vec<f32>,
-    /// Sorties de la carte, où les racks s'additionnent.
+    /// Sorties de la carte, puis deux canaux par Micro Windows : les racks s'y additionnent.
     bus: Vec<Vec<f32>>,
+    micros: Micros,
     meters: Arc<Meters>,
     controls: Arc<Controls>,
     max_block: usize,
@@ -950,7 +1006,8 @@ impl Processor {
             in_rx,
             inbuf: (0..in_ch).map(|_| vec![0.0; max_block]).collect(),
             tone: vec![0.0; max_block],
-            bus: (0..out_ch).map(|_| vec![0.0; max_block]).collect(),
+            bus: (0..out_ch + 2 * MAX_MICROS).map(|_| vec![0.0; max_block]).collect(),
+            micros: Default::default(),
             meters,
             controls,
             max_block,
@@ -1025,6 +1082,15 @@ impl Processor {
                         r.delays = d;
                     }
                 }
+                Command::Micro(k, m) => {
+                    let Some(slot) = self.micros.get_mut(k) else { continue };
+                    if let Some(old) = std::mem::replace(slot, m) {
+                        // File pleine (ne devrait jamais arriver) : on l'oublie plutôt que de libérer ici.
+                        if let Err(rtrb::PushError::Full(g)) = self.garbage_tx.push(Garbage::Micro(old)) {
+                            std::mem::forget(g);
+                        }
+                    }
+                }
             }
         }
     }
@@ -1080,6 +1146,9 @@ impl Processor {
             }
             None => false,
         };
+        for m in self.micros.iter().flatten() {
+            m.bloc(total);
+        }
         let any_solo = self.racks.iter().any(|r| r.ctl.solo.load(Ordering::Relaxed));
 
         let mut done = 0;
@@ -1106,6 +1175,14 @@ impl Processor {
             let tone = if tone_on { Some(&self.tone[..n]) } else { None };
             for rack in self.racks.iter_mut() {
                 rack.run(&self.inbuf, tone, &mut self.bus, n, any_solo, master_mute, &self.meters, self.sample_rate);
+            }
+
+            // Micros Windows : copie pour les applis. « Tout couper » y envoie du silence, jamais le micro brut.
+            for (k, m) in self.micros.iter().enumerate() {
+                if let Some(m) = m {
+                    let c = self.out_ch + 2 * k;
+                    m.ecrire(&self.bus[c][..n], &self.bus[c + 1][..n], master_mute);
+                }
             }
 
             // Coupure générale, protection NaN et limite dure à +12 dBFS pour protéger le matériel.
@@ -1182,6 +1259,56 @@ mod tests {
                 tx.push(*v).unwrap();
             }
         }
+    }
+
+    /// Un rack vers la carte et un Micro Windows à la fois ; l'un ne change rien à l'autre.
+    #[test]
+    fn rack_feeds_card_and_windows_mic() {
+        use gaudio_micro::lien::{Etat, Lecteur, Sens};
+        let dir = std::env::temp_dir().join(format!("grl-micro-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lien = Lien::creer(&dir.join("essai.lien")).unwrap();
+        let mut reader = Lecteur::nouveau(lien.clone(), Sens::Traite, 48_000.0);
+        let (mut tx, rx) = rtrb::RingBuffer::<f32>::new(1 << 16);
+        let mic = (MICRO_BASE + 2, MICRO_BASE + 3);
+        let a = RackDsp::new(1, Default::default(), Route::new(0, 1, &[(0, 1), mic]), vec![], 1024);
+        let b = RackDsp::new(2, Default::default(), Route::new(0, 0, &[mic]), vec![], 1024);
+        let (mut p, mut cmd, mut garbage) = processor(vec![a, b], Some(rx), 2, 2);
+        let mut turn = |p: &mut Processor| {
+            feed(&mut tx, 480, &[0.25, -0.25]);
+            let mut out = vec![9.0f32; 2 * 480];
+            p.callback(&mut out, 480);
+            let (mut l, mut r) = (vec![0.0; 480], vec![0.0; 480]);
+            (out[0], out[1], reader.lire(&mut l, &mut r), l[479], r[479])
+        };
+        // Micro visé mais pas installé : la carte joue normalement.
+        assert_eq!(turn(&mut p), (0.25, -0.25, Etat::Absent, 0.0, 0.0));
+        assert!(cmd.push(Command::Micro(1, Some(Box::new(Emetteur::exclusif(lien.clone(), 48_000).unwrap())))).is_ok());
+        for _ in 0..8 {
+            turn(&mut p);
+        }
+        assert_eq!(turn(&mut p), (0.25, -0.25, Etat::Son, 0.5, 0.0), "deux racks additionnés dans le micro, un seul sur la carte");
+        p.controls.mute.store(true, Ordering::Relaxed);
+        for _ in 0..8 {
+            turn(&mut p);
+        }
+        assert_eq!(turn(&mut p), (0.0, 0.0, Etat::Son, 0.0, 0.0), "tout couper : silence, mais toujours présent");
+        assert!(cmd.push(Command::Micro(1, None)).is_ok());
+        turn(&mut p);
+        assert!(matches!(garbage.pop(), Ok(Garbage::Micro(_))), "rendu à l'interface");
+        assert!(Emetteur::exclusif(lien, 48_000).is_ok(), "verrou libéré");
+    }
+
+    #[test]
+    fn raw_mic_is_spread_on_input_channels() {
+        let (mut tx, mut rx) = rtrb::RingBuffer::<f32>::new(64);
+        let m = Meters::default();
+        push_stereo(&[0.1, -0.2, 0.3, -0.4], 1, &mut tx, &m);
+        push_stereo(&[0.1, -0.2], 3, &mut tx, &m);
+        let got: Vec<f32> = std::iter::from_fn(|| rx.pop().ok()).collect();
+        assert_eq!(got, [0.1, 0.3, 0.1, -0.2, 0.1]);
+        assert_eq!(load_f32(&m.in_ch[0]), 0.3);
+        assert_eq!(load_f32(&m.in_ch[1]), 0.2);
     }
 
     #[test]

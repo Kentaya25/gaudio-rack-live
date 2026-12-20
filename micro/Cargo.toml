@@ -1,0 +1,21 @@
+[package]
+name = "gaudio-micro"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Sortie « Micro Windows » de Gaudio Rack Live : module chargé par le son Windows, liaison audio et installation"
+
+[lib]
+name = "gaudio_micro"
+crate-type = ["cdylib", "rlib"]
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.60", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Memory",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

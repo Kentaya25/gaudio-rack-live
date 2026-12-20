@@ -1057,6 +1057,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gaudio-micro"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.60.2",
+]
+
+[[package]]
 name = "gethostname"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2386,7 +2393,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "racklive"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "anyhow",
  "base64",
@@ -2394,6 +2401,7 @@ dependencies = [
  "dirs",
  "eframe",
  "env_logger",
+ "gaudio-micro",
  "libloading 0.9.1",
  "log",
  "midir",

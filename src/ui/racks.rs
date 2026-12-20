@@ -52,7 +52,7 @@ impl App {
     /// Nombre de canaux d'entrée et de sortie proposés dans les listes.
     fn channel_counts(&self) -> (usize, usize) {
         let need_in = self.rack.session.racks.iter().map(|r| r.in_l.max(r.in_r) + 1).max().unwrap_or(1);
-        let need_out = self.rack.session.racks.iter().flat_map(|r| r.outs.iter().map(|o| o.l.max(o.r) + 1)).max().unwrap_or(2);
+        let need_out = self.rack.session.racks.iter().flat_map(|r| r.outs.iter().filter(|o| o.micro_place().is_none()).map(|o| o.l.max(o.r) + 1)).max().unwrap_or(2);
         match &self.rack.engine.running {
             Some(n) => {
                 let i = if n.in_device.is_some() { n.in_channels as usize } else { need_in.max(2) };
@@ -65,7 +65,7 @@ impl App {
     /// Texte des branchements d'un rack : « Entrée 1 → 3-4 ».
     fn route_text(&self, k: usize) -> String {
         let cfg = &self.rack.session.racks[k];
-        let outs: Vec<String> = cfg.outs.iter().map(|o| pair_label(o.l, o.r)).collect();
+        let outs: Vec<String> = cfg.outs.iter().map(|o| self.rack.out_label(o)).collect();
         format!(
             "Entrée {} · {}",
             pair_label(cfg.in_l, cfg.in_r),
@@ -374,7 +374,7 @@ impl App {
             actions.push(Action::SelectRack(k));
         }
         let small = FontId::new(12.0, egui::FontFamily::Proportional);
-        let outs: Vec<String> = cfg.outs.iter().map(|o| pair_label(o.l, o.r)).collect();
+        let outs: Vec<String> = cfg.outs.iter().map(|o| self.rack.out_label(o)).collect();
         if cfg.on {
             p.text(r.left_top() + vec2(10.0, 44.0), Align2::LEFT_TOP, format!("Entrée {}", pair_label(cfg.in_l, cfg.in_r)), small.clone(), INK_DIM);
         } else {
@@ -504,15 +504,20 @@ impl App {
         ui.painter().rect_filled(area, 0.0, CHASSIS_DEEP);
         let (n_in, n_out) = self.channel_counts();
         let sr = self.sample_rate();
-        // Paires de sortie proposées : 1-2, 3-4… puis celles déjà utilisées hors de ce découpage.
+        // Paires de sortie proposées : 1-2, 3-4…, celles déjà utilisées hors de ce découpage, puis les Micros Windows.
         let mut pairs: Vec<OutPair> = (0..n_out.div_ceil(2).min(16)).map(|j| OutPair { l: 2 * j, r: (2 * j + 1).min(n_out - 1) }).collect();
         for cfg in &self.rack.session.racks {
             for o in &cfg.outs {
-                if !pairs.contains(o) {
+                if !pairs.contains(o) && o.micro_place().is_none() {
                     pairs.push(*o);
                 }
             }
         }
+        let used = self.rack.session.racks.iter().flat_map(|r| r.outs.iter().filter_map(|o| o.micro_place()));
+        let mut places: Vec<usize> = self.rack.micros.iter().map(|m| m.info.place).chain(used).collect();
+        places.sort_unstable();
+        places.dedup();
+        pairs.extend(places.into_iter().map(OutPair::micro));
         ui.scope_builder(UiBuilder::new().max_rect(area.shrink(18.0)), |ui| {
             egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
                 ui.label(RichText::new("Routage").font(FontId::new(20.0, strong())).color(INK));
@@ -544,7 +549,9 @@ impl App {
                     ui.label(RichText::new("Rack").color(INK_DIM));
                     ui.label(RichText::new("Entrée").color(INK_DIM));
                     for o in &pairs {
-                        ui.label(RichText::new(format!("Sortie {}", pair_label(o.l, o.r))).color(INK_DIM));
+                        let mic = o.micro_place().is_some();
+                        let text = if mic { self.rack.out_label(o).replacen('m', "M", 1) } else { format!("Sortie {}", self.rack.out_label(o)) };
+                        ui.label(RichText::new(text).color(if mic { INK } else { INK_DIM }));
                     }
                     ui.label(RichText::new("Latence").color(INK_DIM));
                     ui.label(RichText::new("Alignement").color(INK_DIM));
@@ -576,7 +583,7 @@ impl App {
                         let mut outs = cfg.outs.clone();
                         for o in &pairs {
                             let mut on = outs.contains(o);
-                            let beyond = running.is_some() && o.l.max(o.r) >= n_out;
+                            let beyond = running.is_some() && o.micro_place().is_none() && o.l.max(o.r) >= n_out;
                             let resp = ui.add_enabled(!beyond, egui::Checkbox::without_text(&mut on));
                             if resp.changed() {
                                 if on {
@@ -632,8 +639,8 @@ impl App {
                         cpal::BufferSize::Fixed(b) => Some(b),
                         cpal::BufferSize::Default => None,
                     });
-                    let mut line = format!("Sortie {} : {} · plugins {}", pair_label(o.l, o.r), names.join(", "), ms(total, sr));
-                    if let Some(b) = buffer {
+                    let mut line = format!("Sortie {} : {} · plugins {}", self.rack.out_label(o), names.join(", "), ms(total, sr));
+                    if let Some(b) = buffer.filter(|_| o.micro_place().is_none()) {
                         line += &format!(" · avec le tampon (entrée + sortie) {}", ms(total + 2 * b, sr));
                     }
                     ui.label(RichText::new(line).color(INK_DIM));
@@ -645,6 +652,8 @@ impl App {
                 if widgets::hw_button(ui, "+ Rack", None).hint("Ajouter un rack vide (première entrée libre)").clicked() {
                     actions.push(Action::AddRack);
                 }
+                ui.add_space(22.0);
+                self.micros_section(ui, actions);
             });
         });
     }

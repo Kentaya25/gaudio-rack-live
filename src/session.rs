@@ -6,7 +6,7 @@ use anyhow::Result;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
-use crate::engine::AudioSettings;
+use crate::engine::{AudioSettings, MICRO_BASE};
 use crate::vst::module::ClassEntry;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -63,6 +63,18 @@ fn yes() -> bool {
 pub struct OutPair {
     pub l: usize,
     pub r: usize,
+}
+
+impl OutPair {
+    /// Sortie vers le Micro Windows de place `k`.
+    pub fn micro(k: usize) -> OutPair {
+        OutPair { l: MICRO_BASE + 2 * k, r: MICRO_BASE + 2 * k + 1 }
+    }
+
+    /// Place du Micro Windows visé (`None` : sortie de la carte).
+    pub fn micro_place(&self) -> Option<usize> {
+        (self.l >= MICRO_BASE).then(|| (self.l - MICRO_BASE) / 2)
+    }
 }
 
 /// Un rack : son nom, sa couleur, ses branchements et sa chaîne de plugins.

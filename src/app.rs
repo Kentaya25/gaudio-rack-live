@@ -24,6 +24,8 @@ mod stage;
 mod live;
 #[path = "ui/racks.rs"]
 mod racks;
+#[path = "ui/micros.rs"]
+mod micros;
 
 use crate::ui::theme;
 use crate::ui::widgets::{self, Hint, Icon, MeterState};
@@ -70,6 +72,8 @@ enum Action {
     RackSolo(usize, bool),
     SetRoute(usize, (usize, usize), Vec<OutPair>),
     SetAlign(bool),
+    /// Installer, réparer ou retirer un Micro Windows (Windows demande l'accord de l'utilisateur).
+    Micro(gaudio_micro::installation::Demande),
     SnapNew,
     SnapRecall(usize),
     SnapUpdate(usize),
@@ -137,6 +141,7 @@ struct App {
     confirm_remove_rack: Option<usize>,
     /// Faire défiler la barre des onglets jusqu'au rack choisi.
     scroll_to_tab: bool,
+    micro: micros::EtatPage,
 }
 
 /// Pages du mode réglages.
@@ -218,6 +223,7 @@ impl App {
             renaming_rack: None,
             confirm_remove_rack: None,
             scroll_to_tab: false,
+            micro: Default::default(),
         };
         app.start_scan(false);
         if let Some(port) = app.rack.session.midi_input.clone() {
@@ -312,6 +318,7 @@ impl App {
                 Action::RackSolo(k, b) => self.rack.set_rack_solo(k, b),
                 Action::SetRoute(k, input, outs) => self.rack.set_rack_route(k, input, outs),
                 Action::SetAlign(b) => self.rack.set_align(b),
+                Action::Micro(d) => self.lancer_micro(d),
                 Action::SnapNew => self.rack.snapshot_new(),
                 Action::SnapRecall(i) => self.rack.snapshot_recall(i),
                 Action::SnapUpdate(i) => self.rack.snapshot_update(i),
@@ -350,6 +357,7 @@ impl App {
     }
 
     fn poll_background(&mut self) {
+        self.suivre_micro();
         if let Some(rx) = &self.scan_rx {
             let mut done = None;
             let mut changed = false;

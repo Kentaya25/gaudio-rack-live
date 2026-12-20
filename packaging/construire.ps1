@@ -16,6 +16,14 @@ $env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=~ --remap-path-prefix=$ro
 cargo build --release --features asio
 if ($LASTEXITCODE) { throw "échec de la compilation" }
 
+# Module « Micro Windows » (gaudio_micro.dll), chargé par le son de Windows. crt-static : il doit marcher
+# dans le service audio même sans « Visual C++ Redistributable ». Compilé en dernier : c'est cette DLL qu'on livre.
+$flags = $env:RUSTFLAGS
+$env:RUSTFLAGS = "$flags -C target-feature=+crt-static"
+cargo build --release -p gaudio-micro
+if ($LASTEXITCODE) { throw "échec de la compilation du module Micro Windows" }
+$env:RUSTFLAGS = $flags
+
 $env:RACKLIVE_PAYLOAD = Join-Path $root "target\release"
 cargo build --release --manifest-path packaging\installateur\Cargo.toml
 if ($LASTEXITCODE) { throw "échec de la compilation de l'installateur" }

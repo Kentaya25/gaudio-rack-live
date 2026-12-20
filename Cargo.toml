@@ -1,11 +1,15 @@
 [package]
 name = "racklive"
-version = "0.7.0"
+version = "0.7.1"
 build = "build.rs"
 exclude = ["packaging"]
 edition = "2021"
 description = "Hôte de plugins VST3 léger et stable pour le live (stream, scène)"
 license = "GPL-3.0-or-later"
+
+[workspace]
+members = ["micro"]
+exclude = ["packaging"]
 
 [features]
 default = []
@@ -31,6 +35,8 @@ serde_json = "1"
 vst3 = "0.3"
 
 [target.'cfg(windows)'.dependencies]
+# Sortie « Micro Windows » : liaison audio, installation et module chargé par Windows.
+gaudio-micro = { path = "micro" }
 windows-sys = { version = "0.60", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

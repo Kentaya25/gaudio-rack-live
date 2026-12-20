@@ -25,6 +25,10 @@ fn main() {
         // Processus d'analyse des plugins (voir vst::scan).
         std::process::exit(vst::scan::worker_main());
     }
+    if args.len() >= 2 && args[1] == gaudio_micro::installation::ARGUMENT {
+        // Relancé en administrateur par l'interface pour poser ou retirer un Micro Windows.
+        std::process::exit(gaudio_micro::installation::executer(&args[2..]));
+    }
     if args.len() >= 3 && args[1] == "--bench-scan" {
         #[cfg(windows)]
         unsafe {

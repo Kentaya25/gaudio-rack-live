@@ -7,10 +7,12 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, Result};
 
 use crate::control::{self, Target};
-use crate::engine::{AudioSettings, Command, Engine, RackControls, RackDsp, Route, MAX_CHAIN, MAX_DELAY, MAX_OUTS, MAX_RACKS};
+use crate::engine::{AudioSettings, Command, Engine, Micros, RackControls, RackDsp, Route, MAX_CHAIN, MAX_DELAY, MAX_OUTS, MAX_RACKS};
 use crate::session::{self, b64, unb64, OutPair, RackConfig, Scope, Session, SlotConfig, SnapEntry, Snapshot};
 use crate::vst::module::ClassEntry;
 use crate::vst::plugin::{AudioSlot, PluginInstance};
+use gaudio_micro::installation::{EtatMicro, Micro};
+use gaudio_micro::lien::{Emetteur, Lien};
 
 use std::sync::atomic::Ordering;
 use vst3::Steinberg::Vst::RestartFlags_;
@@ -66,6 +68,20 @@ pub struct Rack {
     /// Plugins de la session encore à recharger (rechargement progressif au démarrage), avec leur rack.
     restore_queue: std::collections::VecDeque<(u64, SlotConfig)>,
     pub restore_total: usize,
+    /// Micros Windows installés sur cet ordinateur (sorties pour Discord, OBS, jeux).
+    pub micros: Vec<MicroLive>,
+}
+
+/// Un Micro Windows installé et son lien avec le moteur.
+pub struct MicroLive {
+    pub info: Micro,
+    pub lien: Option<Arc<Lien>>,
+    /// Alimenté par le thread audio.
+    pub branche: bool,
+    pub erreur: Option<String>,
+    /// Une appli est en train de l'écouter.
+    pub ecoute: bool,
+    vu: (u64, Instant),
 }
 
 pub fn db_to_gain(db: f32) -> f32 {
@@ -146,7 +162,9 @@ impl Rack {
             dirty: false,
             restore_queue: Default::default(),
             restore_total: 0,
+            micros: Vec::new(),
         };
+        r.relire_micros();
         for k in 0..r.chains.len() {
             r.apply_rack_controls(k);
         }
@@ -241,7 +259,7 @@ impl Rack {
     /// Canaux d'entrée et de sortie demandés par l'ensemble des racks.
     fn channels_needed(&self) -> (usize, usize) {
         let need_in = self.session.racks.iter().map(|r| r.in_l.max(r.in_r) + 1).max().unwrap_or(1);
-        let need_out = self.session.racks.iter().flat_map(|r| r.outs.iter().map(|o| o.l.max(o.r) + 1)).max().unwrap_or(2);
+        let need_out = self.session.racks.iter().flat_map(|r| r.outs.iter().filter(|o| o.micro_place().is_none()).map(|o| o.l.max(o.r) + 1)).max().unwrap_or(2);
         (need_in, need_out.max(2))
     }
 
@@ -250,7 +268,7 @@ impl Rack {
         let Some(n) = &self.engine.running else { return true };
         let cfg = &self.session.racks[k];
         let in_ok = n.in_device.is_none() || cfg.in_l.max(cfg.in_r) < n.in_channels as usize;
-        let out_ok = cfg.outs.iter().all(|o| o.l.max(o.r) < n.out_channels as usize);
+        let out_ok = cfg.outs.iter().all(|o| o.micro_place().is_some() || o.l.max(o.r) < n.out_channels as usize);
         in_ok && out_ok
     }
 
@@ -397,7 +415,17 @@ impl Rack {
                 cpal::BufferSize::Default => "auto".into(),
             }
         );
-        if let Err(e) = self.engine.start(neg, settings, dsps) {
+        let brut = self
+            .micros
+            .iter()
+            .find(|m| m.info.etat == EtatMicro::Pret && neg.in_endpoint.as_deref() == Some(&m.info.id))
+            .and_then(|m| m.lien.clone());
+        if brut.is_some() {
+            self.info("Cette entrée porte aussi un Micro Windows : Rack Live y lit le micro brut");
+        }
+        let micros = self.ouvrir_micros(neg.sample_rate);
+        if let Err(e) = self.engine.start(neg, settings, dsps, micros, brut) {
+            self.micros.iter_mut().for_each(|m| m.branche = false);
             for ch in self.chains.iter_mut() {
                 for p in ch.plugins.iter_mut() {
                     p.deactivate();
@@ -416,6 +444,7 @@ impl Rack {
     pub fn stop_audio(&mut self) {
         let was = self.engine.is_running();
         self.engine.stop();
+        self.micros.iter_mut().for_each(|m| m.branche = false);
         for ch in self.chains.iter_mut() {
             for p in ch.plugins.iter_mut() {
                 p.deactivate();
@@ -425,6 +454,91 @@ impl Rack {
         self.zombies.clear();
         if was {
             self.info("Audio arrêté");
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Micros Windows
+    // -----------------------------------------------------------------------
+
+    /// Relit les Micros Windows installés et branche ceux qui viennent d'apparaître.
+    pub fn relire_micros(&mut self) {
+        let mut avant = std::mem::take(&mut self.micros);
+        self.micros = gaudio_micro::installation::micros()
+            .into_iter()
+            .map(|info| {
+                // Même micro, toujours en état : on garde sa liaison ouverte.
+                if let Some(i) = avant.iter().position(|m| m.info.id == info.id && m.lien.is_some() && info.etat == EtatMicro::Pret) {
+                    return MicroLive { info, ..avant.swap_remove(i) };
+                }
+                let (lien, erreur) = match info.etat {
+                    EtatMicro::Pret => match Lien::ouvrir(&gaudio_micro::lien::chemin(&info.id)) {
+                        Ok(l) => (Some(l), None),
+                        Err(e) => (None, Some(format!("liaison illisible : {e}"))),
+                    },
+                    _ => (None, None),
+                };
+                MicroLive { info, lien, branche: false, erreur, ecoute: false, vu: (0, Instant::now()) }
+            })
+            .collect();
+        let Some(rate) = self.engine.running.as_ref().map(|n| n.sample_rate) else { return };
+        for m in avant.iter().filter(|m| m.branche) {
+            let _ = self.engine.send(Command::Micro(m.info.place, None));
+        }
+        for (k, e) in self.ouvrir_micros(rate).into_iter().enumerate() {
+            if e.is_some() && self.engine.send(Command::Micro(k, e)).is_err() {
+                self.micros.iter_mut().filter(|m| m.info.place == k).for_each(|m| m.branche = false);
+            }
+        }
+    }
+
+    /// Lâche la liaison d'un micro qu'on va retirer (sinon son fichier resterait pris).
+    /// Si le retrait est refusé, `relire_micros` la rouvre.
+    pub fn liberer_micro(&mut self, id: &str) {
+        let Some(m) = self.micros.iter_mut().find(|m| m.info.id == id) else { return };
+        m.lien = None;
+        if std::mem::take(&mut m.branche) {
+            let place = m.info.place;
+            let _ = self.engine.send(Command::Micro(place, None));
+        }
+    }
+
+    /// Prépare l'envoi vers chaque Micro Windows pas encore branché.
+    fn ouvrir_micros(&mut self, rate: u32) -> Micros {
+        let mut v = Micros::default();
+        for m in self.micros.iter_mut().filter(|m| !m.branche) {
+            let Some(l) = &m.lien else { continue };
+            match Emetteur::exclusif(l.clone(), rate) {
+                Ok(e) => {
+                    v[m.info.place] = Some(Box::new(e));
+                    m.branche = true;
+                    m.erreur = None;
+                }
+                Err(e) => m.erreur = Some(e.to_string()),
+            }
+        }
+        v
+    }
+
+    /// Nom d'une sortie de rack : « 3-4 » pour la carte, le nom du micro sinon.
+    pub fn out_label(&self, o: &OutPair) -> String {
+        match o.micro_place() {
+            None => pair_label(o.l, o.r),
+            Some(k) => match self.micros.iter().find(|m| m.info.place == k) {
+                Some(m) => format!("micro « {} »", m.info.nom),
+                None => "micro Windows absent".into(),
+            },
+        }
+    }
+
+    /// Envoie aussi le rack `k` vers le Micro Windows `place`.
+    pub fn send_rack_to_micro(&mut self, k: usize, place: usize) {
+        let Some(cfg) = self.session.racks.get(k) else { return };
+        let o = OutPair::micro(place);
+        if !cfg.outs.contains(&o) && cfg.outs.len() < MAX_OUTS {
+            let (input, mut outs) = ((cfg.in_l, cfg.in_r), cfg.outs.clone());
+            outs.push(o);
+            self.set_rack_route(k, input, outs);
         }
     }
 
@@ -1099,6 +1213,14 @@ impl Rack {
         let _ = latency_changed;
         self.update_alignment();
 
+        for m in self.micros.iter_mut() {
+            if m.vu.1.elapsed() > Duration::from_millis(700) {
+                let n = m.lien.as_ref().map_or(0, |l| l.passages());
+                m.ecoute = n != m.vu.0;
+                m.vu = (n, Instant::now());
+            }
+        }
+
         // Erreur de périphérique (interface USB débranchée…) : nouvel essai régulier.
         // Seules les vraies pannes arrivent ici (les micro-coupures sont juste comptées).
         let err = self.engine.error.lock().take();
@@ -1226,6 +1348,20 @@ mod rack_tests {
         let o2 = [pair(3, 3)];
         let d = alignment(&[10, 0], &[&o1, &o2], true);
         assert_eq!(d[1][0], 10);
+    }
+
+    /// Un rack envoyé vers un Micro Windows ne demande aucun canal de plus à la carte.
+    #[test]
+    fn windows_mic_needs_no_card_channel() {
+        let mut rack = Rack::new(Session::default());
+        rack.set_rack_route(0, (0, 0), vec![pair(0, 1)]);
+        rack.send_rack_to_micro(0, 2);
+        rack.send_rack_to_micro(0, 2);
+        assert_eq!(rack.session.racks[0].outs, vec![pair(0, 1), OutPair::micro(2)], "ajouté une seule fois");
+        assert_eq!(rack.channels_needed(), (1, 2));
+        assert_eq!((OutPair::micro(2).micro_place(), pair(4, 5).micro_place()), (Some(2), None));
+        let back: Session = serde_json::from_str(&serde_json::to_string(&rack.session).unwrap()).unwrap();
+        assert_eq!(back.racks[0].outs[1], OutPair::micro(2));
     }
 
     #[test]

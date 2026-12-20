@@ -18,8 +18,14 @@ const APP_EXE: &str = "Gaudio Rack Live.exe";
 const UNINSTALLER: &str = "Désinstaller.exe";
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Gaudio Rack Live";
 
-const FILES: [(&str, &[u8]); 2] = [
+/// Module « Micro Windows » : copié dans Program Files par l'application, seulement si l'utilisateur s'en sert.
+const MICRO_DLL: &str = "gaudio_micro.dll";
+/// Présente tant qu'un Micro Windows est installé.
+const MICRO_KEY: &str = r"SOFTWARE\Gaudio\Rack Live\Micros";
+
+const FILES: [(&str, &[u8]); 3] = [
     (APP_EXE, include_bytes!(concat!(env!("RACKLIVE_PAYLOAD"), "/racklive.exe"))),
+    (MICRO_DLL, include_bytes!(concat!(env!("RACKLIVE_PAYLOAD"), "/gaudio_micro.dll"))),
     ("LICENSE.txt", include_bytes!("../../../LICENSE")),
 ];
 
@@ -32,6 +38,8 @@ const MB_ICONQUESTION: u32 = 0x20;
 const IDYES: i32 = 6;
 const MOVEFILE_DELAY_UNTIL_REBOOT: u32 = 0x4;
 const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as i32 as isize;
+const HKEY_LOCAL_MACHINE: isize = 0x8000_0002u32 as i32 as isize;
+const KEY_READ_64: u32 = 0x20019 | 0x0100;
 const KEY_WRITE: u32 = 0x20006;
 const REG_SZ: u32 = 1;
 const REG_DWORD: u32 = 4;
@@ -59,6 +67,7 @@ extern "system" {
     ) -> i32;
     fn RegSetValueExW(key: isize, name: *const u16, reserved: u32, ty: u32, data: *const u8, len: u32) -> i32;
     fn RegCloseKey(key: isize) -> i32;
+    fn RegOpenKeyExW(key: isize, sub: *const u16, options: u32, sam: u32, result: *mut isize) -> i32;
     fn RegDeleteTreeW(key: isize, sub: *const u16) -> i32;
 }
 
@@ -188,12 +197,42 @@ fn register_uninstall(dir: &Path, app: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn windows_mics_installed() -> bool {
+    unsafe {
+        let mut key = 0isize;
+        let found = RegOpenKeyExW(HKEY_LOCAL_MACHINE, wide(MICRO_KEY).as_ptr(), 0, KEY_READ_64, &mut key) == 0;
+        if found {
+            RegCloseKey(key);
+        }
+        found
+    }
+}
+
+/// Des entrées Windows portent encore le son de Rack Live : les rendre à Windows avant de partir.
+fn remove_windows_mics(dir: &Path) -> Result<(), String> {
+    if !windows_mics_installed() {
+        return Ok(());
+    }
+    message(
+        "Tu as des Micros Windows : leurs entrées vont reprendre leur son d'origine.\n\nWindows va demander ton accord, puis son audio se coupera environ une seconde.",
+        MB_OK | MB_ICONINFORMATION,
+    );
+    let app = dir.join(APP_EXE).display().to_string().replace('\'', "''");
+    let script = format!("Start-Process -FilePath '{app}' -ArgumentList '--micro','tout-retirer' -Verb RunAs -Wait");
+    let _ = Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", &script]).creation_flags(CREATE_NO_WINDOW).output();
+    if windows_mics_installed() {
+        return Err("les Micros Windows sont toujours en place, rien n'a été désinstallé. Relance la désinstallation et réponds Oui à la demande de Windows.".into());
+    }
+    Ok(())
+}
+
 fn uninstall() -> Result<(), String> {
     if !ask("Désinstaller Gaudio Rack Live ?\n\nTa session et ta liste de plugins sont gardées, pour une prochaine installation.") {
         return Ok(());
     }
     close_app();
     let dir = install_dir()?;
+    remove_windows_mics(&dir)?;
     let _ = std::fs::remove_file(start_menu_link()?);
     unsafe {
         RegDeleteTreeW(HKEY_CURRENT_USER, wide(UNINSTALL_KEY).as_ptr());
