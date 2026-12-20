@@ -225,7 +225,8 @@ Le multi-racks devait venir en dernier ; Guillaume a décidé le 18/12 de l'avan
 
 ## Micro traité pour Discord, OBS et les jeux (prioritaire)
 
-_Étude du 20 décembre 2026. Rien n'est codé._
+_Codé le 20 décembre 2026 (0.7.1, dossier `micro/`), essais automatiques réussis. Pas encore essayé dans
+Windows ni avec Discord._
 
 **Besoin** : le son traité par Rack Live doit se choisir comme un micro dans Discord, sans câble virtuel
 ni routage dans la carte son.

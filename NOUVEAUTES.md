@@ -1,5 +1,13 @@
 # Nouveautés
 
+## Version 0.7.1 : micro traité pour Discord, OBS et les jeux (à l'essai)
+
+- **Micro Windows** (facultatif, page Routage) : envoie un rack dans une entrée Windows, que les applis
+  choisissent comme un micro. En plus ou à la place des sorties de la carte, rack par rack.
+- Marche avec une entrée inutilisée de la carte son ou avec un micro unique.
+- Rack Live fermé : micro brut ou silence, au choix. Un bouton retire tout et rend l'entrée comme avant.
+- Aide mieux visible : en-tête de rack sur deux lignes, boutons « Mode scène » et « MIDI » en haut.
+
 ## Version 0.7.0 : plusieurs racks
 
 - **Plusieurs racks**, chacun avec son nom, sa couleur et sa chaîne de plugins.

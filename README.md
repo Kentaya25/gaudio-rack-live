@@ -151,6 +151,24 @@ Tout est aussi gardé dans `journal.txt`, dans le dossier des réglages. Si la s
 précédente s'est arrêtée brutalement (plantage, coupure de courant), Gaudio Rack Live
 le signale au lancement suivant.
 
+### Micro Windows pour Discord, OBS et les jeux (facultatif, à l'essai)
+
+À partir de la version 0.7.1, un rack peut sortir dans une **entrée Windows** : les applis la choisissent
+comme un micro et reçoivent le son traité. C'est au choix, rack par rack, en plus ou à la place des
+sorties de la carte, qui ne sont pas retardées. Tant que tu ne l'actives pas, rien n'est installé dans Windows.
+
+1. Page **Routage**, en bas : **+ Micro Windows**.
+2. Choisis l'entrée : une entrée de ta carte dont tu ne te sers pas (elle prend le nom
+   « Gaudio Rack Live »), ou ton seul micro s'il est unique. Dans ce cas il garde son nom, et Rack Live
+   continue de recevoir le son brut.
+3. Windows demande ton accord, puis son audio se coupe environ une seconde.
+4. Dans Discord, choisis ce micro et coupe la suppression de bruit.
+
+**Couper** envoie du silence. Rack Live fermé, les applis entendent le micro brut, ou rien : au choix.
+**Retirer…** rend l'entrée à Windows comme avant ; la désinstallation de Rack Live le fait aussi.
+Une mise à jour du pilote peut effacer le module : la page Routage le signale et propose **Réparer**.
+Les applis qui ouvrent le micro en ASIO ou en mode exclusif ne passent pas par lui.
+
 ### Envoyer le son vers OBS
 
 Dans OBS, ajoute la **sortie** choisie dans Gaudio Rack Live comme
