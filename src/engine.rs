@@ -160,6 +160,8 @@ pub struct RackControls {
     pub out_r: AtomicU32,
     /// Part du temps disponible prise par ce rack (lissée).
     pub cpu: AtomicU32,
+    /// Gain envoyé vers chaque sortie, dans l'ordre des branchements.
+    pub send: [AtomicU32; MAX_OUTS],
 }
 
 impl Default for RackControls {
@@ -175,6 +177,7 @@ impl Default for RackControls {
             out_l: AtomicU32::new(0),
             out_r: AtomicU32::new(0),
             cpu: AtomicU32::new(0),
+            send: std::array::from_fn(|_| AtomicU32::new(1.0f32.to_bits())),
         }
     }
 }
@@ -911,6 +914,7 @@ impl RackDsp {
             let (cl, cr) = self.route.outs[k];
             let (cl, cr) = (place(cl), place(cr));
             let d = (self.delays[k] as usize).min(MAX_DELAY);
+            let g = load_f32(&c.send[k]);
             for i in 0..n {
                 let (a, b) = if d == 0 {
                     (l[i], r[i])
@@ -918,6 +922,7 @@ impl RackDsp {
                     let j = (self.hpos + i + cap - d) % cap;
                     (self.hl[j], self.hr[j])
                 };
+                let (a, b) = (a * g, b * g);
                 if cl == cr {
                     if let Some(o) = bus.get_mut(cl) {
                         o[i] += 0.5 * (a + b);
@@ -1348,6 +1353,15 @@ mod tests {
         assert!(near(out[2], 0.25) && near(out[3], 0.25), "{} {}", out[2], out[3]);
         cb.mute.store(false, Ordering::Relaxed);
         ca.out_gain.store(1.0f32.to_bits(), Ordering::Relaxed);
+
+        // Niveau par destination : le rack A envoie moitié moins vers sa sortie.
+        ca.send[0].store(0.5f32.to_bits(), Ordering::Relaxed);
+        cb.mute.store(true, Ordering::Relaxed);
+        feed(&mut tx, 64, &input);
+        p.callback(&mut out, 64);
+        assert!(near(out[2], 0.25) && near(out[3], 0.25), "départ à -6 dB : {} {}", out[2], out[3]);
+        cb.mute.store(false, Ordering::Relaxed);
+        ca.send[0].store(1.0f32.to_bits(), Ordering::Relaxed);
 
         // Rebranchement en direct : le rack A part sur la sortie 1-2.
         assert!(cmd.push(Command::Route(1, Route::new(0, 0, &[(0, 1)]))).is_ok());

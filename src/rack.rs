@@ -243,7 +243,11 @@ impl Rack {
     pub fn apply_rack_controls(&mut self, k: usize) {
         let (Some(cfg), Some(ch)) = (self.session.racks.get(k), self.chains.get(k)) else { return };
         let c = &ch.controls;
-        c.in_gain.store(db_to_gain(cfg.in_gain_db).to_bits(), Ordering::Relaxed);
+        let sign = if cfg.invert { -1.0 } else { 1.0 };
+        c.in_gain.store((sign * db_to_gain(cfg.in_gain_db)).to_bits(), Ordering::Relaxed);
+        for (j, o) in cfg.outs.iter().enumerate().take(MAX_OUTS) {
+            c.send[j].store(db_to_gain(cfg.out_db(o)).to_bits(), Ordering::Relaxed);
+        }
         c.out_gain.store(db_to_gain(cfg.out_gain_db).to_bits(), Ordering::Relaxed);
         c.on.store(cfg.on, Ordering::Relaxed);
         c.mute.store(cfg.mute, Ordering::Relaxed);
@@ -293,6 +297,7 @@ impl Rack {
             match PluginInstance::load(&sc.entry, sc.uid) {
                 Ok(inst) => {
                     inst.flags.bypass.store(sc.bypass, Ordering::Relaxed);
+                    inst.set_mix(sc.mix);
                     inst.set_states(&unb64(&sc.comp), &unb64(&sc.ctrl));
                     self.chains[k].plugins.push(inst);
                 }
@@ -341,6 +346,7 @@ impl Rack {
                         bypass: p.flags.bypass.load(Ordering::Relaxed),
                         comp: b64(&c),
                         ctrl: b64(&s),
+                        mix: p.mix(),
                     }
                 })
                 .chain(ch.missing.iter().cloned())
@@ -700,21 +706,22 @@ impl Rack {
         cfg.color = (cfg.color + 1) % RACK_COLORS;
         cfg.slots.clear();
         cfg.solo = false;
-        let sources: Vec<(ClassEntry, Vec<u8>, Vec<u8>, bool)> = self.chains[k]
+        let sources: Vec<(ClassEntry, Vec<u8>, Vec<u8>, bool, f32)> = self.chains[k]
             .plugins
             .iter()
             .map(|p| {
                 let (c, s) = p.get_states();
-                (p.entry.clone(), c, s, p.flags.bypass.load(Ordering::Relaxed))
+                (p.entry.clone(), c, s, p.flags.bypass.load(Ordering::Relaxed), p.mix())
             })
             .collect();
         let mut plugins = Vec::new();
-        for (entry, c, s, bypass) in sources {
+        for (entry, c, s, bypass, mix) in sources {
             let uid = self.next_uid();
             match PluginInstance::load(&entry, uid) {
                 Ok(inst) => {
                     inst.set_states(&c, &s);
                     inst.flags.bypass.store(bypass, Ordering::Relaxed);
+                    inst.set_mix(mix);
                     plugins.push(inst);
                 }
                 Err(e) => self.info(format!("{} non copié : {e:#}", entry.name)),
@@ -814,6 +821,9 @@ impl Rack {
         cfg.in_l = input.0;
         cfg.in_r = input.1;
         cfg.outs = outs.into_iter().take(MAX_OUTS).collect();
+        let keep = cfg.outs.clone();
+        cfg.out_levels.retain(|(p, _)| keep.contains(p));
+        self.apply_rack_controls(k);
         self.mark_dirty();
         if self.engine.is_running() {
             if self.fits_running(k) {
@@ -834,6 +844,30 @@ impl Rack {
         if let Err(e) = self.start_audio() {
             self.info(format!("Démarrage audio impossible : {e:#}"));
             self.schedule_restart();
+        }
+    }
+
+    /// Inverse la phase de l'entrée du rack.
+    pub fn set_rack_invert(&mut self, k: usize, invert: bool) {
+        let Some(cfg) = self.session.racks.get_mut(k) else { return };
+        cfg.invert = invert;
+        self.apply_rack_controls(k);
+        self.mark_dirty();
+    }
+
+    /// Niveau envoyé par le rack `k` vers la sortie `o` (dB, -60 = rien).
+    pub fn set_out_level(&mut self, k: usize, o: OutPair, db: f32) {
+        let Some(cfg) = self.session.racks.get_mut(k) else { return };
+        cfg.set_out_db(o, db.clamp(-60.0, 12.0));
+        self.apply_rack_controls(k);
+        self.mark_dirty();
+    }
+
+    /// Dosage d'un plugin (1 = tout traité, 0 = son direct).
+    pub fn set_plugin_mix(&mut self, uid: u64, mix: f32) {
+        if let Some(p) = self.plugin(uid) {
+            p.set_mix(mix);
+            self.mark_dirty();
         }
     }
 
@@ -1000,7 +1034,7 @@ impl Rack {
 
     fn capture_one(p: &PluginInstance, scope: Scope) -> SnapEntry {
         let (c, k) = p.get_states();
-        SnapEntry { uid: p.uid, bypass: p.flags.bypass.load(Ordering::Relaxed), comp: b64(&c), ctrl: b64(&k), scope }
+        SnapEntry { uid: p.uid, bypass: p.flags.bypass.load(Ordering::Relaxed), comp: b64(&c), ctrl: b64(&k), scope, mix: p.mix() }
     }
 
     fn capture(&self) -> Vec<SnapEntry> {
@@ -1078,6 +1112,7 @@ impl Rack {
                     self.with_suspended(k, i, |p| p.set_states(&c, &s));
                     reloaded += 1;
                 }
+                self.chains[k].plugins[i].set_mix(e.mix);
             }
             self.chains[k].plugins[i].flags.bypass.store(e.bypass, Ordering::Relaxed);
         }

@@ -18,6 +18,13 @@ pub struct SlotConfig {
     pub comp: String,
     #[serde(default)]
     pub ctrl: String,
+    /// Dosage du plugin : 1 = tout traité, 0 = son direct.
+    #[serde(default = "full")]
+    pub mix: f32,
+}
+
+fn full() -> f32 {
+    1.0
 }
 
 /// Ce qu'une scène modifie sur un plugin.
@@ -40,6 +47,8 @@ pub struct SnapEntry {
     pub ctrl: String,
     #[serde(default)]
     pub scope: Scope,
+    #[serde(default = "full")]
+    pub mix: f32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -107,6 +116,12 @@ pub struct RackConfig {
     /// Taille du rack à l'écran : 12 ou 24 unités (U).
     #[serde(default = "twelve")]
     pub units: usize,
+    /// Phase de l'entrée inversée.
+    #[serde(default)]
+    pub invert: bool,
+    /// Niveau envoyé vers chaque sortie (dB), quand il n'est pas à 0 dB.
+    #[serde(default)]
+    pub out_levels: Vec<(OutPair, f32)>,
 }
 
 fn twelve() -> usize {
@@ -129,6 +144,20 @@ impl RackConfig {
             solo: false,
             slots: Vec::new(),
             units: 12,
+            invert: false,
+            out_levels: Vec::new(),
+        }
+    }
+
+    /// Niveau envoyé vers la sortie `o` (dB).
+    pub fn out_db(&self, o: &OutPair) -> f32 {
+        self.out_levels.iter().find(|(p, _)| p == o).map_or(0.0, |(_, d)| *d)
+    }
+
+    pub fn set_out_db(&mut self, o: OutPair, db: f32) {
+        self.out_levels.retain(|(p, _)| *p != o);
+        if db.abs() > 0.05 {
+            self.out_levels.push((o, db));
         }
     }
 }
@@ -293,6 +322,21 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn out_levels_follow_their_output() {
+        use super::*;
+        let mut r = RackConfig::new(1, "R".into(), 0, (0, 0), vec![OutPair { l: 0, r: 1 }, OutPair { l: 2, r: 3 }]);
+        assert_eq!(r.out_db(&OutPair { l: 2, r: 3 }), 0.0);
+        r.set_out_db(OutPair { l: 2, r: 3 }, -6.0);
+        assert_eq!(r.out_db(&OutPair { l: 2, r: 3 }), -6.0);
+        assert_eq!(r.out_db(&OutPair { l: 0, r: 1 }), 0.0);
+        r.set_out_db(OutPair { l: 2, r: 3 }, 0.0);
+        assert!(r.out_levels.is_empty(), "0 dB n'est pas stocké");
+        // Une session sans dosage ni niveaux se relit avec les valeurs par défaut.
+        let old: SlotConfig = serde_json::from_str(r#"{"uid":1,"entry":{"name":"x","vendor":"","category":"","sub_categories":"","version":"","cid":"","path":""},"bypass":false}"#).expect("ancienne session");
+        assert_eq!(old.mix, 1.0);
+    }
+
     use super::adopt_previous;
 
     #[test]

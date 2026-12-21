@@ -21,6 +21,8 @@ const MONO: SpeakerArrangement = 1 << 19; // kSpeakerM
 #[derive(Default)]
 pub struct SlotFlags {
     pub bypass: AtomicBool,
+    /// Part de son direct mélangée à la sortie (f32 ; 0 = tout traité).
+    pub dry: AtomicU32,
     pub suspend_req: AtomicBool,
     pub suspend_ack: AtomicBool,
     pub faulted: AtomicBool,
@@ -278,6 +280,7 @@ impl PluginInstance {
             &self.out_arrs,
             max_block,
             sample_rate,
+            self.latency,
         ))
     }
 
@@ -360,6 +363,15 @@ impl PluginInstance {
         self.shared.restart_flags.swap(0, Ordering::AcqRel)
     }
 
+    /// Dosage : 1 = tout traité, 0 = son direct.
+    pub fn mix(&self) -> f32 {
+        1.0 - f32::from_bits(self.flags.dry.load(Ordering::Relaxed))
+    }
+
+    pub fn set_mix(&self, mix: f32) {
+        self.flags.dry.store((1.0 - mix.clamp(0.0, 1.0)).to_bits(), Ordering::Relaxed);
+    }
+
     pub fn refresh_latency(&mut self) {
         unsafe {
             self.latency = self.processor.getLatencySamples();
@@ -424,6 +436,11 @@ pub struct AudioSlot {
     ctx: ProcessContext,
     max_block: usize,
     errors: u32,
+    /// Son direct retardé de la latence du plugin (pour le dosage sans effet de peigne).
+    dry_l: Vec<f32>,
+    dry_r: Vec<f32>,
+    dry_pos: usize,
+    lat: usize,
 }
 
 // Le processeur VST3 est conçu pour être appelé depuis le thread audio ;
@@ -442,6 +459,7 @@ impl AudioSlot {
         out_arrs: &[SpeakerArrangement],
         max_block: usize,
         sample_rate: f64,
+        latency: u32,
     ) -> AudioSlot {
         let mut ins: Vec<Bus> = in_arrs.iter().map(|&a| Bus::new(channel_count(a), max_block)).collect();
         let mut outs: Vec<Bus> = out_arrs.iter().map(|&a| Bus::new(channel_count(a), max_block)).collect();
@@ -481,6 +499,10 @@ impl AudioSlot {
             ctx,
             max_block,
             errors: 0,
+            dry_l: vec![0.0; latency as usize + max_block + 1],
+            dry_r: vec![0.0; latency as usize + max_block + 1],
+            dry_pos: 0,
+            lat: latency as usize,
         }
     }
 
@@ -511,6 +533,12 @@ impl AudioSlot {
 
         store_peak(&f.peak_in, &l[..n]);
         store_peak(&f.peak_in, &r[..n]);
+        let cap = self.dry_l.len();
+        for i in 0..n {
+            let k = (self.dry_pos + i) % cap;
+            self.dry_l[k] = l[i];
+            self.dry_r[k] = r[i];
+        }
         unsafe {
             if !f.processing_started.load(Ordering::Relaxed) {
                 self.processor.setProcessing(1);
@@ -603,6 +631,16 @@ impl AudioSlot {
                 }
             }
 
+            let dry = f32::from_bits(f.dry.load(Ordering::Relaxed)).clamp(0.0, 1.0);
+            if dry > 0.0 {
+                let wet = 1.0 - dry;
+                for i in 0..n {
+                    let k = (self.dry_pos + i + cap - self.lat.min(cap - 1)) % cap;
+                    l[i] = wet * l[i] + dry * self.dry_l[k];
+                    r[i] = wet * r[i] + dry * self.dry_r[k];
+                }
+            }
+            self.dry_pos = (self.dry_pos + n) % cap;
             f.process_calls.fetch_add(1, Ordering::Relaxed);
             store_peak(&f.peak_out, &l[..n]);
             store_peak(&f.peak_out, &r[..n]);
