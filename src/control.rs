@@ -3,11 +3,13 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Ce qui déclenche une commande : une note ou un contrôleur (CC) sur un canal.
+/// Ce qui déclenche une commande : une note ou un contrôleur (CC) sur un canal,
+/// ou une touche du clavier de l'ordi (lettre A à Z, Rack Live au premier plan).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Trigger {
     Note { ch: u8, note: u8 },
     Cc { ch: u8, cc: u8 },
+    Key(char),
 }
 
 /// Ce que fait la commande.
@@ -26,12 +28,30 @@ pub enum Target {
     RackOn(u64),
     /// Couper ou rétablir un rack.
     RackMute(u64),
+    /// Mettre un rack en solo ou l'en sortir.
+    RackSolo(u64),
+}
+
+/// Appareil d'où vient le déclencheur : `ANY_DEVICE` (n'importe lequel : touches du clavier,
+/// assignations d'avant la 0.9) ou l'empreinte du nom de l'appareil MIDI (`device_id`).
+pub const ANY_DEVICE: u64 = 0;
+
+/// Empreinte stable du nom d'un appareil MIDI (FNV-1a), jamais `ANY_DEVICE`.
+pub fn device_id(name: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in name.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    if h == ANY_DEVICE { 1 } else { h }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Binding {
     pub trigger: Trigger,
     pub target: Target,
+    #[serde(default)]
+    pub dev: u64,
 }
 
 /// Message MIDI reçu, réduit à ce qui nous intéresse.
@@ -54,15 +74,22 @@ pub fn decode(msg: &[u8]) -> Incoming {
     }
 }
 
-/// Apprend une commande : un déclencheur ne pilote qu'une seule chose,
-/// et une chose n'a qu'un seul déclencheur (le nouveau remplace l'ancien).
-pub fn learn(bindings: &mut Vec<Binding>, trigger: Trigger, target: Target) {
-    bindings.retain(|b| b.trigger != trigger && b.target != target);
-    bindings.push(Binding { trigger, target });
+/// Deux déclencheurs se confondent-ils ? Même message, et même appareil (ou l'un des deux vaut pour tous).
+fn same_source(a: &Binding, trigger: Trigger, dev: u64) -> bool {
+    a.trigger == trigger && (a.dev == dev || a.dev == ANY_DEVICE || dev == ANY_DEVICE)
 }
 
-pub fn find(bindings: &[Binding], trigger: Trigger) -> Option<Target> {
-    bindings.iter().find(|b| b.trigger == trigger).map(|b| b.target)
+/// Apprend une commande : un déclencheur ne pilote qu'une seule chose,
+/// et une chose n'a qu'un seul déclencheur (le nouveau remplace l'ancien).
+pub fn learn(bindings: &mut Vec<Binding>, dev: u64, trigger: Trigger, target: Target) {
+    let dev = if matches!(trigger, Trigger::Key(_)) { ANY_DEVICE } else { dev };
+    bindings.retain(|b| !same_source(b, trigger, dev) && b.target != target);
+    bindings.push(Binding { trigger, target, dev });
+}
+
+/// Ce que pilote ce déclencheur venu de cet appareil.
+pub fn find(bindings: &[Binding], dev: u64, trigger: Trigger) -> Option<Target> {
+    bindings.iter().find(|b| b.trigger == trigger && (b.dev == dev || b.dev == ANY_DEVICE)).map(|b| b.target)
 }
 
 pub fn trigger_of(bindings: &[Binding], target: Target) -> Option<Trigger> {
@@ -95,9 +122,25 @@ impl Trigger {
             // Numéro et nom de note, sans octave (do3 ou do4 selon les marques).
             Trigger::Note { ch, note } => format!("note {note} ({}) · canal {}", NOTES[(note % 12) as usize], ch + 1),
             Trigger::Cc { ch, cc } => format!("CC {cc} · canal {}", ch + 1),
+            Trigger::Key(c) => format!("touche {c}"),
+        }
+    }
+
+    /// Étiquette courte, en capitales, pour les pastilles ambre : « NOTE 36 · CAN. 10 ».
+    pub fn tag(&self) -> String {
+        match *self {
+            Trigger::Note { ch, note } => format!("NOTE {note} · CAN. {}", ch + 1),
+            Trigger::Cc { ch, cc } => format!("CC {cc} · CAN. {}", ch + 1),
+            Trigger::Key(c) => format!("TOUCHE {c}"),
         }
     }
 }
+
+/// Touches du clavier qui peuvent piloter une commande : les lettres (les chiffres,
+/// Espace et les flèches gardent leur rôle fixe : scènes, GO, précédente).
+pub const KEYS: [char; 26] = [
+    'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z',
+];
 
 #[cfg(test)]
 mod tests {
@@ -120,17 +163,46 @@ mod tests {
         let pedal_a = Trigger::Cc { ch: 0, cc: 80 };
         let pedal_b = Trigger::Cc { ch: 0, cc: 81 };
         let mut b = Vec::new();
-        learn(&mut b, pedal_a, Target::Next);
-        learn(&mut b, pedal_b, Target::Previous);
-        assert_eq!(find(&b, pedal_a), Some(Target::Next));
+        learn(&mut b, 7, pedal_a, Target::Next);
+        learn(&mut b, 7, pedal_b, Target::Previous);
+        assert_eq!(find(&b, 7, pedal_a), Some(Target::Next));
         // La pédale A passe à la coupure : elle ne fait plus GO.
-        learn(&mut b, pedal_a, Target::Mute);
-        assert_eq!(find(&b, pedal_a), Some(Target::Mute));
+        learn(&mut b, 7, pedal_a, Target::Mute);
+        assert_eq!(find(&b, 7, pedal_a), Some(Target::Mute));
         assert_eq!(trigger_of(&b, Target::Next), None);
         // GO réappris sur B : B ne fait plus « précédente ».
-        learn(&mut b, pedal_b, Target::Next);
+        learn(&mut b, 7, pedal_b, Target::Next);
         assert_eq!(trigger_of(&b, Target::Previous), None);
         assert_eq!(b.len(), 2);
+    }
+
+    #[test]
+    fn each_device_keeps_its_own_triggers() {
+        let (pedal, keys) = (device_id("Pédalier USB"), device_id("Clavier maître"));
+        assert_ne!(pedal, keys);
+        assert_ne!(device_id(""), ANY_DEVICE);
+        let n36 = Trigger::Note { ch: 9, note: 36 };
+        let mut b = Vec::new();
+        learn(&mut b, pedal, n36, Target::Next);
+        learn(&mut b, keys, n36, Target::Mute);
+        // Le même message venu de deux appareils pilote deux choses différentes.
+        assert_eq!(find(&b, pedal, n36), Some(Target::Next));
+        assert_eq!(find(&b, keys, n36), Some(Target::Mute));
+        assert_eq!(find(&b, device_id("autre"), n36), None);
+        // Une assignation d'avant (tous les appareils) marche partout, et l'apprendre sur un appareil la remplace.
+        let mut old = vec![Binding { trigger: n36, target: Target::Previous, dev: ANY_DEVICE }];
+        assert_eq!(find(&old, pedal, n36), Some(Target::Previous));
+        learn(&mut old, pedal, n36, Target::Next);
+        assert_eq!(old.len(), 1);
+        // Les touches valent pour tous les appareils.
+        learn(&mut b, pedal, Trigger::Key('G'), Target::RackMute(3));
+        assert_eq!(find(&b, ANY_DEVICE, Trigger::Key('G')), Some(Target::RackMute(3)));
+        let json = serde_json::to_string(&b).unwrap();
+        let back: Vec<Binding> = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, b);
+        // Fichier d'avant : pas de champ « dev ».
+        let old: Vec<Binding> = serde_json::from_str(r#"[{"trigger":{"Cc":{"ch":0,"cc":80}},"target":"Next"}]"#).unwrap();
+        assert_eq!(old[0].dev, ANY_DEVICE);
     }
 
     #[test]
@@ -149,5 +221,7 @@ mod tests {
     fn labels() {
         assert_eq!(Trigger::Note { ch: 0, note: 60 }.label(), "note 60 (do) · canal 1");
         assert_eq!(Trigger::Cc { ch: 9, cc: 64 }.label(), "CC 64 · canal 10");
+        assert_eq!(Trigger::Note { ch: 9, note: 36 }.tag(), "NOTE 36 · CAN. 10");
+        assert_eq!(Trigger::Key('G').tag(), "TOUCHE G");
     }
 }

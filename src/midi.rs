@@ -1,5 +1,6 @@
-//! Entrée MIDI : les messages reçus sont transmis à l'interface, qui les
-//! interprète (Program Change, commandes apprises : voir `control`).
+//! Entrées MIDI : chaque appareil allumé a sa connexion ; les messages reçus sont
+//! transmis à l'interface avec l'empreinte de l'appareil (`control::device_id`),
+//! qui les interprète (Program Change, commandes apprises : voir `control`).
 
 use std::sync::mpsc::Sender;
 
@@ -8,12 +9,16 @@ pub struct MidiIn {
     pub port_name: String,
 }
 
+/// Message reçu : appareil d'origine et octets (status, données).
+pub type Msg = (u64, [u8; 3]);
+
 pub fn list_ports() -> Vec<String> {
     let Ok(m) = midir::MidiInput::new("RackLive-list") else { return vec![] };
     m.ports().iter().filter_map(|p| m.port_name(p).ok()).collect()
 }
 
-pub fn connect(name: &str, tx: Sender<[u8; 3]>, wake: impl Fn() + Send + 'static) -> anyhow::Result<MidiIn> {
+pub fn connect(name: &str, tx: Sender<Msg>, wake: impl Fn() + Send + 'static) -> anyhow::Result<MidiIn> {
+    let dev = crate::control::device_id(name);
     let mut m = midir::MidiInput::new("Gaudio Rack Live")?;
     // Horloge, sensing et SysEx ne servent à rien ici : on ne les reçoit pas.
     m.ignore(midir::Ignore::All);
@@ -33,7 +38,7 @@ pub fn connect(name: &str, tx: Sender<[u8; 3]>, wake: impl Fn() + Send + 'static
                     for (d, s) in b.iter_mut().zip(msg) {
                         *d = *s;
                     }
-                    let _ = tx.send(b);
+                    let _ = tx.send((dev, b));
                     wake();
                 }
             },

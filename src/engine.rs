@@ -36,6 +36,30 @@ pub const MAX_MICROS: usize = gaudio_micro::installation::MAX;
 pub const MICRO_BASE: usize = 10_000;
 /// Retard d'alignement maximal, en échantillons (0,68 s à 48 kHz).
 pub const MAX_DELAY: usize = 1 << 15;
+/// Canaux de sortie de la carte réglables un par un (volume, muet, vu-mètre).
+pub const MAX_CARD_OUT: usize = 128;
+/// Places des réglages de sortie : les canaux de la carte, puis deux par Micro Windows.
+pub const BUS_SLOTS: usize = MAX_CARD_OUT + 2 * MAX_MICROS;
+
+/// Place d'un canal de sortie (numérotation des branchements) dans les réglages de sortie.
+pub fn bus_slot(ch: usize) -> Option<usize> {
+    if ch >= MICRO_BASE {
+        let k = ch - MICRO_BASE;
+        (k < 2 * MAX_MICROS).then_some(MAX_CARD_OUT + k)
+    } else {
+        (ch < MAX_CARD_OUT).then_some(ch)
+    }
+}
+
+/// Gain linéaire d'un niveau en dB (−60 dB et moins : silence).
+#[inline]
+fn gain_of(db: f32) -> f32 {
+    if db <= -59.95 {
+        0.0
+    } else {
+        10f32.powf(db / 20.0)
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct AudioSettings {
@@ -118,7 +142,6 @@ pub enum Garbage {
     Micro(Box<Emetteur>),
 }
 
-#[derive(Default)]
 pub struct Meters {
     /// Crêtes de l'ensemble des racks (mode scène).
     pub in_l: AtomicU32,
@@ -135,16 +158,63 @@ pub struct Meters {
     pub in_ch: [AtomicU32; MAX_IN_CH],
     pub in_callbacks: AtomicU64,
     pub in_channels: AtomicU32,
+    /// Crête de chaque canal de sortie après son volume et celui du maître (voir `bus_slot`).
+    pub bus_peak: [AtomicU32; BUS_SLOTS],
+}
+
+impl Default for Meters {
+    fn default() -> Self {
+        Meters {
+            in_l: AtomicU32::new(0),
+            in_r: AtomicU32::new(0),
+            out_l: AtomicU32::new(0),
+            out_r: AtomicU32::new(0),
+            cpu: AtomicU32::new(0),
+            underruns: AtomicU32::new(0),
+            xruns: AtomicU32::new(0),
+            callbacks: AtomicU64::new(0),
+            in_ch: Default::default(),
+            in_callbacks: AtomicU64::new(0),
+            in_channels: AtomicU32::new(0),
+            bus_peak: std::array::from_fn(|_| AtomicU32::new(0)),
+        }
+    }
 }
 
 /// Commandes générales.
-#[derive(Default)]
 pub struct Controls {
     /// Coupe toutes les sorties.
     pub mute: AtomicBool,
     /// Remplace l'entrée de chaque rack par un signal de test (440 Hz, environ -12 dBFS).
     pub test_tone: AtomicBool,
+    /// Volume général (dB, bits d'un f32), sur toutes les sorties.
+    pub master_db: AtomicU32,
+    /// Maître : chaque paire de sortie passe en mono (gauche + droite).
+    pub mono: AtomicBool,
+    /// Maître : tout baisse de 20 dB.
+    pub dim: AtomicBool,
+    /// Volume de chaque canal de sortie (dB, bits d'un f32 ; voir `bus_slot`).
+    pub bus_db: [AtomicU32; BUS_SLOTS],
+    /// Canal de sortie coupé.
+    pub bus_mute: [AtomicBool; BUS_SLOTS],
 }
+
+impl Default for Controls {
+    fn default() -> Self {
+        Controls {
+            mute: AtomicBool::new(false),
+            test_tone: AtomicBool::new(false),
+            master_db: AtomicU32::new(0.0f32.to_bits()),
+            mono: AtomicBool::new(false),
+            dim: AtomicBool::new(false),
+            bus_db: std::array::from_fn(|_| AtomicU32::new(0.0f32.to_bits())),
+            bus_mute: std::array::from_fn(|_| AtomicBool::new(false)),
+        }
+    }
+}
+
+/// Atténuation du bouton « Atténuer » du maître.
+pub const DIM_DB: f32 = -20.0;
 
 /// Commandes et mesures d'un rack, partagées entre l'interface et le thread audio.
 pub struct RackControls {
@@ -876,8 +946,13 @@ impl RackDsp {
         store_max(&meters.in_r, pr);
 
         if c.on.load(Ordering::Relaxed) {
+            let budget = n as f32 / sample_rate;
             for slot in self.chain.iter_mut() {
+                let t = Instant::now();
                 slot.process(l, r, n);
+                if budget > 0.0 {
+                    slot.note_load(t.elapsed().as_secs_f32() / budget);
+                }
             }
         } else {
             for slot in self.chain.iter() {
@@ -961,6 +1036,8 @@ struct Processor {
     tone: Vec<f32>,
     /// Sorties de la carte, puis deux canaux par Micro Windows : les racks s'y additionnent.
     bus: Vec<Vec<f32>>,
+    /// Gain appliqué à chaque canal de sortie au bloc précédent (pour glisser sans clic).
+    bus_prev: Vec<f32>,
     micros: Micros,
     meters: Arc<Meters>,
     controls: Arc<Controls>,
@@ -1012,6 +1089,7 @@ impl Processor {
             inbuf: (0..in_ch).map(|_| vec![0.0; max_block]).collect(),
             tone: vec![0.0; max_block],
             bus: (0..out_ch + 2 * MAX_MICROS).map(|_| vec![0.0; max_block]).collect(),
+            bus_prev: vec![1.0; out_ch + 2 * MAX_MICROS],
             micros: Default::default(),
             meters,
             controls,
@@ -1181,6 +1259,7 @@ impl Processor {
             for rack in self.racks.iter_mut() {
                 rack.run(&self.inbuf, tone, &mut self.bus, n, any_solo, master_mute, &self.meters, self.sample_rate);
             }
+            output_stage(&mut self.bus, &mut self.bus_prev, self.out_ch, n, &self.controls, &self.meters);
 
             // Micros Windows : copie pour les applis. « Tout couper » y envoie du silence, jamais le micro brut.
             for (k, m) in self.micros.iter().enumerate() {
@@ -1200,6 +1279,53 @@ impl Processor {
                 }
             }
             done += n;
+        }
+    }
+}
+
+/// Étage de sortie : mono du maître, puis volume de chaque canal (muet compris) et volume général,
+/// en glissant d'un bloc à l'autre pour éviter les clics ; mesure la crête de chaque canal.
+fn output_stage(bus: &mut [Vec<f32>], prev: &mut [f32], out_ch: usize, n: usize, ctl: &Controls, meters: &Meters) {
+    if ctl.mono.load(Ordering::Relaxed) {
+        // Paires de la carte (1-2, 3-4…), puis celles des Micros Windows.
+        let pairs = |start: usize, end: usize| (start..end).step_by(2).filter(move |c| c + 1 < end);
+        for c in pairs(0, out_ch).chain(pairs(out_ch, bus.len())) {
+            let (a, b) = bus.split_at_mut(c + 1);
+            let (l, r) = (&mut a[c][..n], &mut b[0][..n]);
+            for i in 0..n {
+                let m = 0.5 * (l[i] + r[i]);
+                l[i] = m;
+                r[i] = m;
+            }
+        }
+    }
+    let master = gain_of(load_f32(&ctl.master_db)) * if ctl.dim.load(Ordering::Relaxed) { gain_of(DIM_DB) } else { 1.0 };
+    for (c, buf) in bus.iter_mut().enumerate() {
+        let slot = if c < out_ch { bus_slot(c) } else { bus_slot(MICRO_BASE + c - out_ch) };
+        let target = match slot {
+            Some(s) if ctl.bus_mute[s].load(Ordering::Relaxed) => 0.0,
+            Some(s) => gain_of(load_f32(&ctl.bus_db[s])) * master,
+            None => master,
+        };
+        let g0 = prev.get(c).copied().unwrap_or(target);
+        let x = &mut buf[..n];
+        if g0 == target {
+            if target != 1.0 {
+                for v in x.iter_mut() {
+                    *v *= target;
+                }
+            }
+        } else {
+            let step = (target - g0) / n.max(1) as f32;
+            for (i, v) in x.iter_mut().enumerate() {
+                *v *= g0 + step * (i + 1) as f32;
+            }
+        }
+        if let Some(p) = prev.get_mut(c) {
+            *p = target;
+        }
+        if let Some(s) = slot {
+            store_max(&meters.bus_peak[s], peak(x));
         }
     }
 }
@@ -1381,6 +1507,64 @@ mod tests {
         feed(&mut tx, 64, &input);
         p.callback(&mut out, 64);
         assert!(out.iter().all(|&x| x == 0.0));
+    }
+
+    /// Étage de sortie : volume et muet par canal, volume général, Atténuer et Mono.
+    #[test]
+    fn output_volumes_master_mono_dim() {
+        let (mut tx, rx) = rtrb::RingBuffer::<f32>::new(1 << 16);
+        // Entrée 1 = 0,5 et entrée 2 = 0,1, en stéréo vers la sortie 1-2 ; entrée 1 en mono vers la 3.
+        let a = RackDsp::new(1, Arc::new(RackControls::default()), Route::new(0, 1, &[(0, 1)]), vec![], 1024);
+        let b = RackDsp::new(2, Arc::new(RackControls::default()), Route::new(0, 0, &[(2, 2)]), vec![], 1024);
+        let (mut p, _cmd, _garbage) = processor(vec![a, b], Some(rx), 2, 3);
+        let near = |x: f32, y: f32| (x - y).abs() < 1e-4;
+        let mut out = vec![0.0f32; 3 * 64];
+        // Deux blocs : le premier glisse vers le nouveau gain, le second est stable.
+        let run = |p: &mut Processor, out: &mut Vec<f32>, tx: &mut rtrb::Producer<f32>| {
+            for _ in 0..2 {
+                feed(tx, 64, &[0.5, 0.1]);
+                p.callback(out, 64);
+            }
+        };
+        let set = |a: &AtomicU32, db: f32| a.store(db.to_bits(), Ordering::Relaxed);
+
+        run(&mut p, &mut out, &mut tx);
+        assert!(near(out[0], 0.5) && near(out[1], 0.1) && near(out[2], 0.5), "au repos : {:?}", &out[..3]);
+
+        // Sortie 1 à −6 dB, sortie 3 coupée.
+        set(&p.controls.bus_db[0], -6.0206);
+        p.controls.bus_mute[2].store(true, Ordering::Relaxed);
+        run(&mut p, &mut out, &mut tx);
+        take_peak(&p.meters.bus_peak[0]);
+        feed(&mut tx, 64, &[0.5, 0.1]);
+        p.callback(&mut out, 64);
+        assert!(near(out[0], 0.25) && near(out[1], 0.1) && out[2] == 0.0, "par canal : {:?}", &out[..3]);
+        assert!(near(take_peak(&p.meters.bus_peak[0]), 0.25), "vu-mètre après le volume");
+        set(&p.controls.bus_db[0], 0.0);
+        p.controls.bus_mute[2].store(false, Ordering::Relaxed);
+
+        // Volume général et Atténuer s'ajoutent sur toutes les sorties.
+        set(&p.controls.master_db, -6.0206);
+        run(&mut p, &mut out, &mut tx);
+        assert!(near(out[0], 0.25) && near(out[2], 0.25), "maître : {:?}", &out[..3]);
+        p.controls.dim.store(true, Ordering::Relaxed);
+        run(&mut p, &mut out, &mut tx);
+        assert!(near(out[0], 0.025), "atténuer −20 dB : {}", out[0]);
+        p.controls.dim.store(false, Ordering::Relaxed);
+        set(&p.controls.master_db, 0.0);
+
+        // Mono : la paire 1-2 devient (G + D) / 2 des deux côtés.
+        p.controls.mono.store(true, Ordering::Relaxed);
+        run(&mut p, &mut out, &mut tx);
+        assert!(near(out[0], 0.3) && near(out[1], 0.3), "mono : {:?}", &out[..2]);
+        p.controls.mono.store(false, Ordering::Relaxed);
+
+        // Volume tout en bas : silence.
+        set(&p.controls.bus_db[1], -60.0);
+        run(&mut p, &mut out, &mut tx);
+        assert_eq!(out[1], 0.0);
+        assert_eq!(bus_slot(MICRO_BASE + 1), Some(MAX_CARD_OUT + 1));
+        assert_eq!(bus_slot(MAX_CARD_OUT), None);
     }
 
     #[test]

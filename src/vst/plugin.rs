@@ -34,6 +34,8 @@ pub struct SlotFlags {
     pub process_calls: std::sync::atomic::AtomicU64,
     pub peak_in: AtomicU32,
     pub peak_out: AtomicU32,
+    /// Charge moyenne du plugin (f32, part du temps disponible pour un bloc).
+    pub cpu: AtomicU32,
 }
 
 fn store_peak(a: &AtomicU32, x: &[f32]) {
@@ -511,6 +513,14 @@ impl AudioSlot {
     pub fn idle(&self) {
         let f = &*self.flags;
         f.suspend_ack.store(f.suspend_req.load(Ordering::Acquire), Ordering::Release);
+        f.cpu.store(0, Ordering::Relaxed);
+    }
+
+    /// Note la charge d'un bloc (temps passé / temps disponible), lissée. Thread audio.
+    pub fn note_load(&self, load: f32) {
+        let c = &self.flags.cpu;
+        let prev = f32::from_bits(c.load(Ordering::Relaxed));
+        c.store((prev * 0.9 + load * 0.1).to_bits(), Ordering::Relaxed);
     }
 
     /// Traite `n` échantillons de `l`/`r` sur place. Thread audio.

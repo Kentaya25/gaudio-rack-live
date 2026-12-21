@@ -282,6 +282,7 @@ impl Rack {
 
     /// Prépare le rechargement des chaînes enregistrées (un plugin par appel de `restore_step`).
     pub fn begin_restore(&mut self) {
+        self.apply_outputs();
         self.restore_queue = self.session.racks.iter().flat_map(|r| r.slots.iter().map(move |s| (r.id, s.clone()))).collect();
         self.restore_total = self.restore_queue.len();
     }
@@ -772,7 +773,7 @@ impl Rack {
         self.session.recall_safe.retain(|u| !uids.contains(u));
         self.session.midi_bindings.retain(|b| match b.target {
             Target::Bypass(u) => !uids.contains(&u),
-            Target::RackOn(r) | Target::RackMute(r) => r != id,
+            Target::RackOn(r) | Target::RackMute(r) | Target::RackSolo(r) => r != id,
             _ => true,
         });
         if self.session.current_rack >= k && self.session.current_rack > 0 {
@@ -856,6 +857,56 @@ impl Rack {
     }
 
     /// Niveau envoyé par le rack `k` vers la sortie `o` (dB, -60 = rien).
+    /// Envoie au moteur le volume général et celui de chaque sortie réglée.
+    pub fn apply_outputs(&self) {
+        let c = &self.engine.controls;
+        c.master_db.store(self.session.master_db.to_bits(), Ordering::Relaxed);
+        for s in 0..crate::engine::BUS_SLOTS {
+            c.bus_db[s].store(0.0f32.to_bits(), Ordering::Relaxed);
+            c.bus_mute[s].store(false, Ordering::Relaxed);
+        }
+        for o in &self.session.outputs {
+            for ch in [o.l, o.r] {
+                if let Some(s) = crate::engine::bus_slot(ch) {
+                    c.bus_db[s].store(o.db.to_bits(), Ordering::Relaxed);
+                    c.bus_mute[s].store(o.mute, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+
+    /// Volume général (maître).
+    pub fn set_master_db(&mut self, db: f32) {
+        self.session.master_db = db.clamp(-60.0, 12.0);
+        self.apply_outputs();
+        self.mark_dirty();
+    }
+
+    fn output_entry(&mut self, o: OutPair) -> &mut crate::session::OutputLevel {
+        let i = match self.session.outputs.iter().position(|x| x.l == o.l && x.r == o.r) {
+            Some(i) => i,
+            None => {
+                self.session.outputs.push(crate::session::OutputLevel { l: o.l, r: o.r, db: 0.0, mute: false });
+                self.session.outputs.len() - 1
+            }
+        };
+        &mut self.session.outputs[i]
+    }
+
+    /// Volume d'une sortie (tranche de sortie de la Console).
+    pub fn set_output_db(&mut self, o: OutPair, db: f32) {
+        self.output_entry(o).db = db.clamp(-60.0, 12.0);
+        self.apply_outputs();
+        self.mark_dirty();
+    }
+
+    /// Coupe ou rétablit une sortie.
+    pub fn set_output_mute(&mut self, o: OutPair, mute: bool) {
+        self.output_entry(o).mute = mute;
+        self.apply_outputs();
+        self.mark_dirty();
+    }
+
     pub fn set_out_level(&mut self, k: usize, o: OutPair, db: f32) {
         let Some(cfg) = self.session.racks.get_mut(k) else { return };
         cfg.set_out_db(o, db.clamp(-60.0, 12.0));
@@ -1211,6 +1262,14 @@ impl Rack {
                     self.set_rack_mute(k, m);
                     let name = self.session.racks[k].name.clone();
                     self.info(format!("{name} {}", if m { "coupé" } else { "rétabli" }));
+                }
+            }
+            Target::RackSolo(id) => {
+                if let Some(k) = self.rack_index(id) {
+                    let s = !self.session.racks[k].solo;
+                    self.set_rack_solo(k, s);
+                    let name = self.session.racks[k].name.clone();
+                    self.info(format!("{name} {}", if s { "en solo" } else { "sorti du solo" }));
                 }
             }
         }

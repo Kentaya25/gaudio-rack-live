@@ -75,6 +75,11 @@ pub struct OutPair {
 }
 
 impl OutPair {
+    /// Volume et coupure de cette sortie (0 dB et active si jamais réglée).
+    pub fn level<'a>(&self, outputs: &'a [OutputLevel]) -> Option<&'a OutputLevel> {
+        outputs.iter().find(|o| o.l == self.l && o.r == self.r)
+    }
+
     /// Sortie vers le Micro Windows de place `k`.
     pub fn micro(k: usize) -> OutPair {
         OutPair { l: MICRO_BASE + 2 * k, r: MICRO_BASE + 2 * k + 1 }
@@ -84,6 +89,33 @@ impl OutPair {
     pub fn micro_place(&self) -> Option<usize> {
         (self.l >= MICRO_BASE).then(|| (self.l - MICRO_BASE) / 2)
     }
+}
+
+/// Volume et coupure d'une sortie (tranches de sortie de la Console).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OutputLevel {
+    pub l: usize,
+    pub r: usize,
+    #[serde(default)]
+    pub db: f32,
+    #[serde(default)]
+    pub mute: bool,
+}
+
+/// Ce que montre le haut de la Console (choisi dans Réglages).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ConsoleTop {
+    /// Le conducteur des scènes, avec Précédente et GO.
+    Scenes,
+    /// L'état de chaque rack : CPU, retard, alertes ; l'heure et la durée du concert.
+    #[default]
+    Etat,
+    /// Rien : les faders prennent toute la hauteur.
+    Rien,
+}
+
+fn show_all() -> [bool; 4] {
+    [true; 4]
 }
 
 /// Un rack : son nom, sa couleur, ses branchements et sa chaîne de plugins.
@@ -200,6 +232,60 @@ pub struct Session {
     /// Commandes MIDI apprises (pédalier, contrôleur).
     #[serde(default)]
     pub midi_bindings: Vec<crate::control::Binding>,
+    /// Volume général (maître), en dB.
+    #[serde(default)]
+    pub master_db: f32,
+    /// Volume et coupure de chaque sortie réglée (les autres sont à 0 dB).
+    #[serde(default)]
+    pub outputs: Vec<OutputLevel>,
+    /// Haut de la Console.
+    #[serde(default)]
+    pub console_top: ConsoleTop,
+    /// Parties des tranches affichées : entrée, chaîne, départs, fader.
+    #[serde(default = "show_all")]
+    pub console_show: [bool; 4],
+    /// Page Routing en câbles (sinon en grille).
+    #[serde(default)]
+    pub routing_cables: bool,
+    /// Appareils MIDI connus (allumés ou non), dans l'ordre où ils sont apparus.
+    #[serde(default)]
+    pub midi_devices: Vec<MidiDevice>,
+    /// Le clavier de l'ordi pilote les assignations « touche ».
+    #[serde(default = "yes")]
+    pub keys_on: bool,
+}
+
+/// Un appareil MIDI et ses réglages. Il n'est écouté que s'il est allumé : sous Windows,
+/// une entrée MIDI ouverte par Rack Live n'est plus disponible pour les autres logiciels.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MidiDevice {
+    pub name: String,
+    #[serde(default)]
+    pub on: bool,
+    /// Canal écouté (0 à 15) ; `None` : tous.
+    #[serde(default)]
+    pub channel: Option<u8>,
+    /// Un Program Change n rappelle la scène n+1.
+    #[serde(default = "yes")]
+    pub program_change: bool,
+}
+
+impl MidiDevice {
+    pub fn new(name: &str) -> Self {
+        MidiDevice { name: name.to_string(), on: false, channel: None, program_change: true }
+    }
+}
+
+impl Session {
+    /// Sessions d'avant la 0.9 : un seul appareil choisi dans Réglages audio. Il devient
+    /// le premier appareil de la liste, allumé, avec le réglage Program Change d'alors.
+    pub fn migrate_midi(&mut self) {
+        if self.midi_devices.is_empty() {
+            if let Some(name) = self.midi_input.clone() {
+                self.midi_devices.push(MidiDevice { name, on: true, channel: None, program_change: self.midi_program_change });
+            }
+        }
+    }
 }
 
 impl Default for Session {
@@ -220,6 +306,13 @@ impl Default for Session {
             next_uid: 1,
             recall_safe: Vec::new(),
             midi_bindings: Vec::new(),
+            master_db: 0.0,
+            outputs: Vec::new(),
+            console_top: ConsoleTop::Etat,
+            console_show: show_all(),
+            routing_cables: false,
+            midi_devices: Vec::new(),
+            keys_on: true,
         }
     }
 }
@@ -270,6 +363,7 @@ mod compat_tests {
         assert_eq!(e.scope, Scope::Full, "les anciennes scènes modifient tout, comme avant");
         assert!(s.snapshots[0].note.is_empty());
         assert!(s.recall_safe.is_empty() && s.midi_bindings.is_empty());
+        assert!(s.midi_devices.is_empty() && s.keys_on);
         // Et la nouvelle forme fait l'aller-retour.
         let back: Session = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back.snapshots[0].name, "Couplet");
@@ -352,6 +446,22 @@ mod tests {
         adopt_previous(&old, &new);
         assert_eq!(std::fs::read(new.join("session.json")).unwrap(), b"{\"a\":1}", "pas de seconde copie");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn old_midi_choice_becomes_a_device() {
+        use super::{MidiDevice, Session};
+        let mut s = Session { midi_input: Some("Pédalier USB".into()), midi_program_change: false, ..Default::default() };
+        s.migrate_midi();
+        assert_eq!(s.midi_devices, vec![MidiDevice { name: "Pédalier USB".into(), on: true, channel: None, program_change: false }]);
+        // Une seule fois : l'appareil éteint ensuite reste éteint.
+        s.midi_devices[0].on = false;
+        s.migrate_midi();
+        assert_eq!(s.midi_devices.len(), 1);
+        assert!(!s.midi_devices[0].on);
+        let mut none = Session::default();
+        none.migrate_midi();
+        assert!(none.midi_devices.is_empty());
     }
 }
 
