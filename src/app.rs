@@ -30,6 +30,8 @@ mod micros;
 mod regie;
 #[path = "ui/ensemble.rs"]
 mod ensemble;
+#[path = "ui/show.rs"]
+mod show;
 
 use crate::ui::theme;
 use crate::ui::widgets::{self, Hint, Icon, MeterState};
@@ -121,6 +123,8 @@ struct App {
     editing_scene: Option<usize>,
     /// Mode scène verrouillé : impossible d'en sortir ou de fermer par erreur.
     stage_locked: bool,
+    /// Scène en cours et depuis quand (page Show).
+    scene_since: Option<(Option<usize>, std::time::Instant)>,
     unlock_since: Option<std::time::Instant>,
     diag_tab: usize,
     /// Aide de l'élément survolé, affichée sur la ligne du bas.
@@ -161,6 +165,8 @@ enum View {
     Overview,
     /// Entrées et sorties de chaque rack.
     Routing,
+    /// Conducteur des scènes, GO et accès direct aux racks (aussi en plein écran, F11).
+    Show,
 }
 
 fn window_handle(cc: &eframe::CreationContext<'_>) -> Option<isize> {
@@ -212,6 +218,7 @@ impl App {
             show_midi: false,
             editing_scene: None,
             stage_locked: false,
+            scene_since: None,
             unlock_since: None,
             diag_tab: 0,
             hint: None,
@@ -562,7 +569,6 @@ impl eframe::App for App {
         self.regie_bar(ui, &mut actions);
         self.confirm_rack_removal(ui.ctx(), &mut actions);
         self.status_bar(ui);
-        self.scene_bar(ui, &mut actions);
         match self.view {
             View::Rack => self.racks_page(ui, &mut actions),
             View::Overview => {
@@ -570,6 +576,9 @@ impl eframe::App for App {
             }
             View::Routing => {
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.routing(ui, &mut actions));
+            }
+            View::Show => {
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.show_page(ui, &mut actions));
             }
         }
         if self.show_settings {

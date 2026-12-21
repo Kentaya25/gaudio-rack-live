@@ -1,15 +1,14 @@
-//! Éléments communs aux pages : ligne de messages, barre de scènes, bannière de
+//! Éléments communs aux pages : ligne de messages, bannière de
 //! diagnostic de l'entrée et balistique des vu-mètres.
 
 use std::time::Duration;
 
 use eframe::egui::{self, vec2, FontId, Frame, Margin, RichText, Sense, Stroke};
 
-use super::{Action, App};
-use crate::control::Target;
+use super::App;
 use crate::engine;
 use crate::ui::theme::*;
-use crate::ui::widgets::{self, Hint, MeterState};
+use crate::ui::widgets::{self, MeterState};
 
 impl App {
     // -----------------------------------------------------------------------
@@ -36,136 +35,6 @@ impl App {
             });
     }
 
-    // -----------------------------------------------------------------------
-    // Barre de scènes (snapshots)
-    // -----------------------------------------------------------------------
-    pub(super) fn scene_bar(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        egui::Panel::bottom("scenes")
-            .exact_size(86.0)
-            .frame(Frame::NONE.fill(CHASSIS).inner_margin(Margin { left: 14, right: 14, top: 8, bottom: 8 }))
-            .show_separator_line(false)
-            .show(ui, |ui| {
-                let r = ui.max_rect().expand2(vec2(14.0, 10.0));
-                ui.painter().line_segment([r.left_top(), r.right_top()], Stroke::new(1.0, PANEL_EDGE));
-                ui.painter().line_segment([r.left_top() + vec2(0.0, 1.0), r.right_top() + vec2(0.0, 1.0)], Stroke::new(1.0, HIGHLIGHT.gamma_multiply(0.5)));
-                ui.horizontal_top(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("Scènes").font(FontId::new(16.0, strong())).color(INK))
-                            .hint("Touches 1 à 9 : rappeler une scène · Espace ou Page suivante : GO · Page précédente : revenir");
-                    });
-                    ui.add_space(10.0);
-                    let active = self.rack.session.active_snapshot;
-                    let n = self.rack.session.snapshots.len();
-                    let right_w = widgets::hw_button_width(ui, "Précédente") + widgets::hw_button_width(ui, "GO  Suivante") + 24.0;
-                    egui::ScrollArea::horizontal()
-                        .auto_shrink([false, true])
-                        .max_width(ui.available_width() - right_w)
-                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                        .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            for i in 0..n {
-                                let name = self.rack.session.snapshots[i].name.clone();
-                                if let Some((ri, text)) = &mut self.renaming {
-                                    if *ri == i {
-                                        let resp = ui.add(egui::TextEdit::singleline(text).desired_width(150.0).font(FontId::new(15.0, strong())));
-                                        if resp.lost_focus() || ui.input(|x| x.key_pressed(egui::Key::Enter)) {
-                                            let t = text.trim().to_string();
-                                            if !t.is_empty() {
-                                                self.rack.session.snapshots[i].name = t;
-                                                self.rack.mark_dirty();
-                                            }
-                                            self.renaming = None;
-                                        } else {
-                                            resp.request_focus();
-                                        }
-                                        continue;
-                                    }
-                                }
-                                let note = self.rack.session.snapshots[i].note.clone();
-                                let hint = "Clic : rappeler · double-clic : renommer · clic droit : modifier, MIDI, déplacer, supprimer";
-                                let resp = widgets::scene_button(ui, i + 1, &name, active == Some(i), 150.0)
-                                    .hint(if note.trim().is_empty() { hint.to_string() } else { format!("{} · {hint}", note.trim().replace('\n', " · ")) });
-                                if resp.clicked() {
-                                    actions.push(Action::SnapRecall(i));
-                                }
-                                if resp.double_clicked() {
-                                    self.renaming = Some((i, name.clone()));
-                                }
-                                resp.context_menu(|ui| {
-                                    if ui.button("Rappeler").clicked() {
-                                        actions.push(Action::SnapRecall(i));
-                                        ui.close();
-                                    }
-                                    if ui.button("Remplacer par les réglages actuels").clicked() {
-                                        actions.push(Action::SnapUpdate(i));
-                                        ui.close();
-                                    }
-                                    if ui.button("Renommer").clicked() {
-                                        self.renaming = Some((i, name.clone()));
-                                        ui.close();
-                                    }
-                                    if ui.button("Modifier : ce qu'elle change, note…").clicked() {
-                                        actions.push(Action::EditScene(i));
-                                        ui.close();
-                                    }
-                                    if ui.button("Apprendre une commande MIDI").clicked() {
-                                        actions.push(Action::Learn(Target::Scene(i)));
-                                        ui.close();
-                                    }
-                                    ui.separator();
-                                    if ui.add_enabled(i > 0, egui::Button::new("Déplacer à gauche")).clicked() {
-                                        actions.push(Action::SnapMove(i, i - 1));
-                                        ui.close();
-                                    }
-                                    if ui.add_enabled(i + 1 < n, egui::Button::new("Déplacer à droite")).clicked() {
-                                        actions.push(Action::SnapMove(i, i + 1));
-                                        ui.close();
-                                    }
-                                    ui.separator();
-                                    if ui.button(RichText::new("Supprimer").color(LED_RED)).clicked() {
-                                        actions.push(Action::SnapDelete(i));
-                                        ui.close();
-                                    }
-                                });
-                            }
-                            if n == 0 {
-                                // Pas de phrase d'aide permanente : la zone vide explique au survol.
-                                let (_, r) = ui.allocate_exact_size(vec2(360.0, 54.0), Sense::hover());
-                                r.hint("Règle ton rack, puis « Capturer une scène » pour la rappeler d'un geste");
-                            }
-                        });
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 6.0;
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                                if widgets::hw_button(ui, "Capturer une scène", None)
-                                    .hint("Enregistre les réglages et le bypass de tous les modules")
-                                    .clicked()
-                                {
-                                    actions.push(Action::SnapNew);
-                                }
-                            });
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                                let next = crate::control::next_scene(active, n);
-                                let go = widgets::hw_button(ui, "GO  Suivante", next.map(|_| LED_GREEN)).hint(match next {
-                                    Some(k) => format!("Rappelle la scène {} « {} » (Espace)", k + 1, self.rack.session.snapshots[k].name),
-                                    None => "Pas de scène suivante".to_string(),
-                                });
-                                if go.clicked() {
-                                    actions.push(Action::Run(Target::Next));
-                                }
-                                if widgets::hw_button(ui, "Précédente", None).hint("Page précédente ou flèche gauche").clicked() {
-                                    actions.push(Action::Run(Target::Previous));
-                                }
-                            });
-                        });
-                    });
-                });
-            });
-    }
-
-    /// Bannière de diagnostic de l'entrée (pas de signal, mauvais canal…), en haut de la page.
     pub(super) fn diag_banner(&mut self, ui: &mut egui::Ui) {
         if let Some(problem) = self.diag.problem(&self.rack) {
             Frame::NONE

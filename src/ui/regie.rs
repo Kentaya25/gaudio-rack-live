@@ -75,7 +75,7 @@ fn family_rank(code: &str) -> usize {
 }
 
 /// Commande MIDI en abrégé pour une colonne étroite : « N38 c10 », « CC20 c1 ».
-fn short_trigger(t: Trigger) -> String {
+pub(super) fn short_trigger(t: Trigger) -> String {
     match t {
         Trigger::Note { ch, note } => format!("N{note} c{}", ch + 1),
         Trigger::Cc { ch, cc } => format!("CC{cc} c{}", ch + 1),
@@ -214,8 +214,7 @@ impl App {
             self.view = View::Routing;
         }
         if keys[3] {
-            let ctx = ui.ctx().clone();
-            self.set_stage(&ctx, true);
+            self.view = View::Show;
         }
         if keys[4] {
             self.show_midi = true;
@@ -252,11 +251,11 @@ impl App {
                         ("F1", "Racks", "Le rack choisi, unité par unité", 0),
                         ("F2", if narrow { "Ensemble" } else { "Vue d'ensemble" }, "Tous les racks côte à côte", 1),
                         ("F3", "Routage", "Entrées et sorties de chaque rack, Micro Windows, alignement", 2),
-                        ("F4", "Show", "Plein écran pour le concert : scènes, GO, coupure (Échap pour revenir)", 3),
+                        ("F4", "Show", "Conducteur des scènes, GO et coupures · F11 : plein écran pour le concert", 3),
                         ("F5", "MIDI", "Commandes MIDI apprises : pédalier, GO, scènes, bypass, racks", 4),
                     ];
                     for (key, label, hint, which) in tabs {
-                        let active = matches!((which, self.view), (0, View::Rack) | (1, View::Overview) | (2, View::Routing)) || (which == 4 && self.show_midi);
+                        let active = matches!((which, self.view), (0, View::Rack) | (1, View::Overview) | (2, View::Routing) | (3, View::Show)) || (which == 4 && self.show_midi);
                         let font = FontId::new(15.0, if active { strong() } else { egui::FontFamily::Proportional });
                         let lw = ui.painter().layout_no_wrap(label.to_string(), font.clone(), INK).size().x;
                         let kw = if tiny { 0.0 } else { 24.0 };
@@ -276,10 +275,7 @@ impl App {
                                 0 => self.view = View::Rack,
                                 1 => self.view = View::Overview,
                                 2 => self.view = View::Routing,
-                                3 => {
-                                    let ctx = ui.ctx().clone();
-                                    self.set_stage(&ctx, true);
-                                }
+                                3 => self.view = View::Show,
                                 _ => self.show_midi = true,
                             }
                         }
@@ -349,9 +345,8 @@ impl App {
                                     p.text(pos2(sr.left() + used + 6.0, sr.center().y + 9.0), Align2::LEFT_CENTER, t, small, INK_DIM);
                                 }
                             }
-                            if sresp.hint("Scène en cours et suivante · clic : mode Show (F4)").clicked() {
-                                let ctx = ui.ctx().clone();
-                                self.set_stage(&ctx, true);
+                            if sresp.hint("Scène en cours et suivante · clic : page Show (F4)").clicked() {
+                                self.view = View::Show;
                             }
                         }
                         let (sep, _) = ui.allocate_exact_size(vec2(1.0, 42.0), Sense::hover());

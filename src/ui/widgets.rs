@@ -71,16 +71,6 @@ impl MeterState {
     }
 }
 
-fn seg_color(db: f32) -> Color32 {
-    if db > -3.0 {
-        LED_RED
-    } else if db > -12.0 {
-        LED_AMBER
-    } else {
-        LED_GREEN
-    }
-}
-
 /// Échelle non linéaire : plus de précision en haut, comme une console.
 pub fn meter_pos(db: f32) -> f32 {
     let db = db.clamp(METER_FLOOR, 0.0);
@@ -88,33 +78,6 @@ pub fn meter_pos(db: f32) -> f32 {
         0.40 + 0.60 * (db + 24.0) / 24.0
     } else {
         0.40 * (db - METER_FLOOR) / (-24.0 - METER_FLOOR)
-    }
-}
-
-/// Échelle LED verticale segmentée.
-pub fn ladder(p: &Painter, r: Rect, m: &MeterState) {
-    p.rect_filled(r.expand(2.0), 2.0, GROOVE);
-    let n = 40;
-    let gap = 1.5;
-    let h = (r.height() - gap * (n as f32 - 1.0)) / n as f32;
-    let hold_seg = ((meter_pos(m.hold) * n as f32).ceil() as usize).min(n);
-    for i in 0..n {
-        let frac_top = (i + 1) as f32 / n as f32;
-        // dB correspondant au haut du segment (inverse de meter_pos).
-        let db = if frac_top > 0.40 {
-            -24.0 + (frac_top - 0.40) / 0.60 * 24.0
-        } else {
-            METER_FLOOR + frac_top / 0.40 * (-24.0 - METER_FLOOR)
-        };
-        let y1 = r.bottom() - i as f32 * (h + gap);
-        let sr = Rect::from_min_max(pos2(r.left(), y1 - h), pos2(r.right(), y1));
-        let lit = meter_pos(m.level) >= (i as f32 + 0.5) / n as f32;
-        let held = m.hold > METER_FLOOR && i + 1 == hold_seg && !lit;
-        let c = seg_color(db);
-        p.rect_filled(sr, 1.0, if lit || held { c } else { c.gamma_multiply(0.13) });
-        if lit {
-            p.rect_filled(Rect::from_min_size(sr.min, vec2(sr.width(), 1.0)), 0.0, Color32::from_white_alpha(40));
-        }
     }
 }
 
@@ -170,31 +133,6 @@ pub fn hw_button(ui: &mut Ui, text: &str, lit: Option<Color32>) -> Response {
     }
     let text_color = if lit.is_some() { CHASSIS_DEEP } else { INK };
     p.text(rect.center() + vec2(0.0, if pressed { 1.0 } else { 0.0 }), egui::Align2::CENTER_CENTER, text, font, text_color);
-    resp
-}
-
-/// Bouton de scène : numéro et nom, allumé (bleu de sélection) quand la scène est active.
-pub fn scene_button(ui: &mut Ui, number: usize, name: &str, lit: bool, width: f32) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, 54.0), Sense::click());
-    let p = ui.painter();
-    // Scène active : à plat, couleur « en cours » de la charte ; sinon surface et filet.
-    p.rect_filled(rect, 8.0, if lit { ACCENT } else if resp.hovered() { HIGHLIGHT } else { PANEL_BOTTOM });
-    if !lit {
-        p.rect_stroke(rect, 8.0, Stroke::new(1.0, if resp.hovered() { INK_FAINT } else { EDGE_STRONG }), egui::StrokeKind::Inside);
-    }
-    let (num_c, name_c) = if lit { (Color32::from_rgb(0xD6, 0xE2, 0xFF), Color32::WHITE) } else { (ACCENT_INK, INK) };
-    p.text(rect.left_top() + vec2(10.0, 7.0), egui::Align2::LEFT_TOP, number.to_string(), FontId::monospace(12.0), num_c);
-    // Nom tronqué proprement s'il est trop long.
-    let max_w = rect.width() - 20.0;
-    let mut shown = name.to_string();
-    let font = FontId::new(16.0, strong());
-    while shown.chars().count() > 1 && p.layout_no_wrap(shown.clone(), font.clone(), name_c).size().x > max_w {
-        shown.pop();
-        shown = shown.trim_end().to_string();
-        shown.pop();
-        shown.push('…');
-    }
-    p.text(rect.left_bottom() + vec2(10.0, -8.0), egui::Align2::LEFT_BOTTOM, shown, font, name_c);
     resp
 }
 
