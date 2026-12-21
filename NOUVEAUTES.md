@@ -1,5 +1,17 @@
 # Nouveautés
 
+## Version 0.8.1 : une console qui gère tout
+
+- **Console** (F1, la page d'accueil) : une tranche par rack, qui se lit de haut en bas comme le son.
+  Marche, entrée, gain et phase ; la chaîne avec le **dosage** de chaque plugin (glisse sur le %) ;
+  les **départs**, avec un niveau pour chaque sortie (carte ou Sortie Windows) ; le fader, Muet et Solo.
+- **Dosage par plugin** : de 100 % (tout traité) à 0 % (son direct), sans effet de peigne. Les scènes
+  le rappellent.
+- **Barre des pages à gauche** : Console, Rack, Scènes, Patch, MIDI (F1 à F5), puis Réglages et Jouer.
+- En haut, sur toutes les pages : **le rack choisi** (clic ou Ctrl+Tab pour changer), l'audio, la scène
+  en cours en jaune, GO et Couper tout.
+- Couleurs : cyan = traitement, magenta = départs, jaune = scènes.
+
 ## Version 0.8.0 : nouvelle interface « Régie »
 
 - **Barre du haut à onglets** (F1 à F5) : Racks, Vue d'ensemble, Routage, Show, MIDI. Toujours visibles :
