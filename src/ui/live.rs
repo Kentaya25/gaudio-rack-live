@@ -1,5 +1,4 @@
-//! Fenêtres du compagnon de scène : commandes MIDI apprises et modification
-//! d'une scène (nom, note, ce qu'elle modifie).
+//! Fenêtre de modification d'une scène (nom, note, ce qu'elle modifie).
 
 use eframe::egui::{self, RichText};
 
@@ -18,104 +17,6 @@ fn scope_label(s: Scope) -> &'static str {
 }
 
 impl App {
-    pub(super) fn midi_window(&mut self, ctx: &egui::Context) {
-        let mut open = true;
-        let mut learn: Option<Target> = None;
-        let mut clear: Option<Target> = None;
-        let mut cancel = false;
-        let mut pc_changed = false;
-
-        // Toutes les commandes possibles, par groupe.
-        let mut groups: Vec<(&str, Vec<Target>)> = vec![("Jeu", vec![Target::Next, Target::Previous, Target::Mute])];
-        groups.push(("Scènes", (0..self.rack.session.snapshots.len()).map(Target::Scene).collect()));
-        groups.push(("Racks : allumer, couper", self.rack.chains.iter().flat_map(|c| [Target::RackOn(c.id), Target::RackMute(c.id)]).collect()));
-        groups.push(("Bypass des plugins", self.rack.all_plugins().map(|p| Target::Bypass(p.uid)).collect()));
-        let labels: Vec<Vec<(Target, String, Option<String>)>> = groups
-            .iter()
-            .map(|(_, ts)| {
-                ts.iter()
-                    .map(|t| (*t, self.target_label(*t), control::trigger_of(&self.rack.session.midi_bindings, *t).map(|x| x.label())))
-                    .collect()
-            })
-            .collect();
-
-        egui::Window::new("Commandes MIDI").open(&mut open).default_width(560.0).show(ctx, |ui| {
-            match &self.midi {
-                Some(m) => ui.label(format!("Contrôleur : {}", m.port_name)),
-                None => ui.label(RichText::new("Aucun contrôleur MIDI : choisis-le dans Réglages audio.").color(LED_AMBER)),
-            };
-            if let Some(t) = self.learning {
-                ui.add_space(4.0);
-                egui::Frame::NONE
-                    .fill(LAMP.gamma_multiply(0.12))
-                    .stroke(egui::Stroke::new(1.0, LAMP))
-                    .corner_radius(4.0)
-                    .inner_margin(egui::Margin::symmetric(10, 6))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(format!("En attente : appuie sur la commande MIDI pour « {} »", self.target_label(t))).color(INK));
-                            if ui.button("Annuler").clicked() {
-                                cancel = true;
-                            }
-                        });
-                    });
-            }
-            ui.add_space(4.0);
-            egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
-                for ((title, _), rows) in groups.iter().zip(&labels) {
-                    if rows.is_empty() {
-                        continue;
-                    }
-                    ui.add_space(6.0);
-                    ui.label(RichText::new(*title).font(egui::FontId::new(15.0, strong())).color(INK))
-                        .hint("Au clavier : Espace, Page suivante ou flèche droite = suivante · Page précédente ou flèche gauche = précédente · 1 à 9 = scène");
-                    egui::Grid::new(("midi_grid", *title)).num_columns(4).spacing([12.0, 6.0]).striped(true).show(ui, |ui| {
-                        for (t, label, trig) in rows {
-                            ui.label(label);
-                            ui.label(RichText::new(trig.clone().unwrap_or_else(|| "—".into())).monospace().color(if trig.is_some() { LAMP } else { INK_FAINT }));
-                            let waiting = self.learning == Some(*t);
-                            if widgets::hw_button(ui, if waiting { "En attente…" } else { "Apprendre" }, waiting.then_some(LAMP))
-                                .hint("Clique, puis appuie sur la pédale ou la touche : une note, ou un CC à 64 et plus")
-                                .clicked()
-                            {
-                                if waiting {
-                                    cancel = true;
-                                } else {
-                                    learn = Some(*t);
-                                }
-                            }
-                            if ui.add_enabled(trig.is_some(), egui::Button::new("Effacer")).clicked() {
-                                clear = Some(*t);
-                            }
-                            ui.end_row();
-                        }
-                    });
-                }
-            });
-            ui.separator();
-            pc_changed = ui
-                .checkbox(&mut self.rack.session.midi_program_change, "Un Program Change n rappelle aussi la scène n+1")
-                .changed();
-        });
-        if pc_changed {
-            self.rack.mark_dirty();
-        }
-        if cancel {
-            self.learning = None;
-        }
-        if let Some(t) = learn {
-            self.start_learning(t);
-        }
-        if let Some(t) = clear {
-            self.rack.session.midi_bindings.retain(|b| b.target != t);
-            self.rack.mark_dirty();
-        }
-        if !open {
-            self.show_midi = false;
-            self.learning = None;
-        }
-    }
-
     pub(super) fn scene_window(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
         let Some(idx) = self.editing_scene else { return };
         if idx >= self.rack.session.snapshots.len() {

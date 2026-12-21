@@ -217,7 +217,7 @@ impl App {
             self.view = View::Show;
         }
         if keys[4] {
-            self.show_midi = true;
+            self.view = View::Midi;
         }
 
         egui::Panel::top("regie_bar")
@@ -252,10 +252,10 @@ impl App {
                         ("F2", if narrow { "Ensemble" } else { "Vue d'ensemble" }, "Tous les racks côte à côte", 1),
                         ("F3", "Routage", "Entrées et sorties de chaque rack, sortie Windows, alignement", 2),
                         ("F4", "Show", "Conducteur des scènes, GO et coupures · F11 : plein écran pour le concert", 3),
-                        ("F5", "MIDI", "Commandes MIDI apprises : pédalier, GO, scènes, bypass, racks", 4),
+                        ("F5", "MIDI", "Assignations MIDI : qui déclenche quoi (pédalier, GO, scènes, racks, plugins)", 4),
                     ];
                     for (key, label, hint, which) in tabs {
-                        let active = matches!((which, self.view), (0, View::Rack) | (1, View::Overview) | (2, View::Routing) | (3, View::Show)) || (which == 4 && self.show_midi);
+                        let active = matches!((which, self.view), (0, View::Rack) | (1, View::Overview) | (2, View::Routing) | (3, View::Show) | (4, View::Midi));
                         let font = FontId::new(15.0, if active { strong() } else { egui::FontFamily::Proportional });
                         let lw = ui.painter().layout_no_wrap(label.to_string(), font.clone(), INK).size().x;
                         let kw = if tiny { 0.0 } else { 24.0 };
@@ -276,7 +276,7 @@ impl App {
                                 1 => self.view = View::Overview,
                                 2 => self.view = View::Routing,
                                 3 => self.view = View::Show,
-                                _ => self.show_midi = true,
+                                _ => self.view = View::Midi,
                             }
                         }
                     }

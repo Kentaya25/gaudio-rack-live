@@ -34,6 +34,8 @@ mod ensemble;
 mod show;
 #[path = "ui/routage.rs"]
 mod routage;
+#[path = "ui/assign.rs"]
+mod assign;
 
 use crate::ui::theme;
 use crate::ui::widgets::{self, Hint, Icon, MeterState};
@@ -120,7 +122,11 @@ struct App {
     midi_rx: Receiver<[u8; 3]>,
     /// Commande en attente d'apprentissage : le prochain message MIDI lui est associé.
     learning: Option<Target>,
-    show_midi: bool,
+    /// Page MIDI : assignation en cours de modification, apprentissage de son déclencheur,
+    /// dernier message reçu.
+    midi_draft: Option<assign::Draft>,
+    midi_learn_draft: bool,
+    midi_last: Option<(Vec<u8>, std::time::Instant)>,
     /// Scène ouverte dans la fenêtre de modification (portée, note).
     editing_scene: Option<usize>,
     /// Mode scène verrouillé : impossible d'en sortir ou de fermer par erreur.
@@ -175,6 +181,8 @@ enum View {
     Routing,
     /// Conducteur des scènes, GO et accès direct aux racks (aussi en plein écran, F11).
     Show,
+    /// Assignations MIDI : qui déclenche quoi.
+    Midi,
 }
 
 fn window_handle(cc: &eframe::CreationContext<'_>) -> Option<isize> {
@@ -223,7 +231,9 @@ impl App {
             midi_tx,
             midi_rx,
             learning: None,
-            show_midi: false,
+            midi_draft: None,
+            midi_learn_draft: false,
+            midi_last: None,
             editing_scene: None,
             stage_locked: false,
             scene_since: None,
@@ -434,6 +444,16 @@ impl App {
             }
         }
         while let Ok(msg) = self.midi_rx.try_recv() {
+            self.midi_last = Some((msg.to_vec(), std::time::Instant::now()));
+            if self.midi_learn_draft {
+                if let Incoming::Press(trigger) = control::decode(&msg) {
+                    if let Some(d) = self.midi_draft.as_mut() {
+                        d.trigger = Some(trigger);
+                    }
+                    self.midi_learn_draft = false;
+                    continue;
+                }
+            }
             match control::decode(&msg) {
                 Incoming::Program(pc) => {
                     if self.rack.session.midi_program_change && (pc as usize) < self.rack.session.snapshots.len() {
@@ -493,7 +513,6 @@ impl App {
         }
         let what = self.target_label(t);
         self.learning = Some(t);
-        self.show_midi = true;
         self.rack.status(format!("Appuie sur la pédale ou la touche MIDI pour « {what} »"));
     }
 
@@ -560,8 +579,9 @@ impl eframe::App for App {
 
         // F11 : bascule mode scène / réglages ; Échap quitte le mode scène (ou annule l'apprentissage MIDI).
         let (f11, esc) = ctx.input(|i| (i.key_pressed(egui::Key::F11), i.key_pressed(egui::Key::Escape)));
-        if esc && self.learning.is_some() {
+        if esc && (self.learning.is_some() || self.midi_learn_draft) {
             self.learning = None;
+            self.midi_learn_draft = false;
             self.rack.status("Apprentissage MIDI annulé");
         } else if (f11 || (esc && self.stage)) && !(self.stage && self.stage_locked) {
             self.set_stage(&ctx, !self.stage);
@@ -593,15 +613,15 @@ impl eframe::App for App {
             View::Show => {
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.show_page(ui, &mut actions));
             }
+            View::Midi => {
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.midi_page(ui, &mut actions));
+            }
         }
         if self.show_settings {
             self.settings_window(&ctx, &mut actions);
         }
         if self.show_diag {
             self.diag_window(&ctx);
-        }
-        if self.show_midi {
-            self.midi_window(&ctx);
         }
         if self.editing_scene.is_some() {
             self.scene_window(&ctx, &mut actions);
@@ -759,8 +779,9 @@ impl App {
             {
                 self.rack.mark_dirty();
             }
-            if ui.button("Commandes MIDI (pédalier, GO, bypass)…").clicked() {
-                self.show_midi = true;
+            if ui.button("Assignations MIDI (pédalier, GO, bypass)…").clicked() {
+                self.view = View::Midi;
+                self.show_settings = false;
             }
             ui.separator();
             ui.label(RichText::new("Dossiers VST3 supplémentaires").strong());

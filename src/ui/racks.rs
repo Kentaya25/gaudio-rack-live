@@ -1,5 +1,4 @@
-//! Plusieurs racks : menu d'un rack, vue d'ensemble en colonnes et page Routage
-//! (entrées, sorties, alignement des sorties).
+//! Plusieurs racks : outils communs (durées, couleurs, canaux) et menu d'un rack.
 
 
 use eframe::egui::{self, vec2, FontId, RichText};
