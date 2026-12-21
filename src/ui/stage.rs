@@ -1,4 +1,4 @@
-//! Mode scène (F11) : la page Show en plein écran, avec un bandeau d'état et un verrou
+//! Mode scène (F11) : la page Scènes en plein écran, sans le menu des pages, avec un bandeau d'état et un verrou
 //! (Échap, F11 et la fermeture de la fenêtre bloqués pendant le concert).
 
 use std::sync::atomic::Ordering;
@@ -15,6 +15,8 @@ impl App {
         self.stage = on;
         if on {
             self.view = super::View::Show;
+            self.learn_all = false;
+            self.learning = None;
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
         self.rack.info(if on { "Mode scène : Échap ou F11 pour revenir aux réglages" } else { "Mode réglages" });
@@ -23,8 +25,12 @@ impl App {
     pub(super) fn stage_ui(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let ctx = ui.ctx().clone();
         self.stage_top(ui, &ctx);
-        self.status_bar(ui);
-        egui::CentralPanel::default().frame(Frame::NONE).show(ui, |ui| self.show_page(ui, actions));
+        egui::Panel::bottom("stage_info")
+            .exact_size(super::console::INFO_H)
+            .frame(Frame::NONE.fill(super::ua::BAR_BG))
+            .show_separator_line(false)
+            .show(ui, |ui| self.ua_info(ui));
+        egui::CentralPanel::default().frame(Frame::NONE.fill(super::ua::hex(0x141517))).show(ui, |ui| self.scenes_body(ui, actions, true));
     }
 
     fn stage_top(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
