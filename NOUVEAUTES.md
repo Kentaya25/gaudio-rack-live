@@ -1,5 +1,23 @@
 # Nouveautés
 
+## Version 0.8.0 : nouvelle interface « Régie »
+
+- **Barre du haut à onglets** (F1 à F5) : Racks, Vue d'ensemble, Routage, Show, MIDI. Toujours visibles :
+  l'état de l'audio, la scène en cours et la suivante, GO et « Couper tout ».
+- **Racks** : la liste des racks à gauche (M pour couper d'un clic), la bibliothèque rangée par type ou
+  par marque (glisse un plugin sur le rack), le rack en 12 ou 24 U avec une ligne par plugin (famille,
+  ce que les scènes en font, MIDI, latence, activité), et la fiche du plugin choisi à droite.
+- **Vue d'ensemble** en tranches de console : entrée en haut, chaîne (un clic contourne un plugin),
+  fader de sortie et indicateurs avec un trait au niveau d'entrée, gros bouton Couper.
+- **Routage en câbles** : entrées › racks › sorties. Tire un câble pour brancher, clique-le pour voir
+  son retard ou le retirer.
+- **Show** : le conducteur des scènes, la scène en cours avec son pense-bête, ce qui va changer au GO,
+  un grand GO et les racks en accès direct. F11 ou « Plein écran » : le mode scène, verrouillable.
+  La barre de scènes du bas disparaît : tout est dans cette page.
+- **Assignations MIDI** : une ligne par commande, le dernier message reçu, et un éditeur en quatre
+  étapes (déclencheur, action, cible, réaction).
+- Le « Micro Windows » s'appelle maintenant **Sortie Windows**.
+
 ## Version 0.7.1 : micro traité pour Discord, OBS et les jeux
 
 - **Micro Windows** (facultatif, page Routage) : envoie un rack dans une entrée Windows, que les applis
