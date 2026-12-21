@@ -9,8 +9,10 @@ use anyhow::{anyhow, Result};
 use eframe::egui::{self, Color32, RichText};
 
 use crate::engine::{self, AudioSettings, DeviceInfo};
-use crate::control::{self, Incoming, Target};
+use crate::control::Target;
 use crate::midi::{self, MidiIn};
+use std::collections::HashMap;
+use std::time::Instant;
 use crate::rack::Rack;
 use crate::session::{self, OutPair, Scope, Session};
 use crate::vst::module::ClassEntry;
@@ -28,20 +30,26 @@ mod racks;
 mod micros;
 #[path = "ui/regie.rs"]
 mod regie;
-#[path = "ui/ensemble.rs"]
-mod ensemble;
-#[path = "ui/show.rs"]
-mod show;
 #[path = "ui/routage.rs"]
 mod routage;
 #[path = "ui/assign.rs"]
 mod assign;
+#[path = "ui/apprendre.rs"]
+mod apprendre;
+#[path = "ui/ua.rs"]
+mod ua;
+#[path = "ui/console.rs"]
+mod console;
+#[path = "ui/baie.rs"]
+mod baie;
+#[path = "ui/scenes.rs"]
+mod scenes;
+#[path = "ui/reglages.rs"]
+mod reglages;
 
 use crate::ui::theme;
-use crate::ui::widgets::{self, Hint, Icon, MeterState};
+use crate::ui::widgets::{self, Hint, MeterState};
 
-const ACCENT: Color32 = theme::LAMP;
-const OK_GREEN: Color32 = theme::LED_GREEN;
 const MUTED: Color32 = theme::INK_DIM;
 
 pub fn run() -> Result<()> {
@@ -116,17 +124,27 @@ struct App {
     hosts: Vec<String>,
     devices: (Vec<DeviceInfo>, Vec<DeviceInfo>),
     devices_host: String,
+    /// Entrées MIDI branchées (relues toutes les deux secondes), appareils ouverts,
+    /// appareils qui ont refusé de s'ouvrir, dernière relecture.
     midi_ports: Vec<String>,
-    midi: Option<MidiIn>,
-    midi_tx: Sender<[u8; 3]>,
-    midi_rx: Receiver<[u8; 3]>,
+    midi_conns: Vec<MidiIn>,
+    midi_failed: Vec<String>,
+    midi_poll: Option<Instant>,
+    midi_tx: Sender<midi::Msg>,
+    midi_rx: Receiver<midi::Msg>,
+    /// Dernier message de chaque appareil (témoins), journal « Ce qui arrive en ce moment ».
+    midi_seen: HashMap<u64, Instant>,
+    midi_log: apprendre::Log,
+    /// Appareil choisi dans la page MIDI (`None` : le clavier de l'ordi).
+    midi_sel: Option<String>,
     /// Commande en attente d'apprentissage : le prochain message MIDI lui est associé.
     learning: Option<Target>,
-    /// Page MIDI : assignation en cours de modification, apprentissage de son déclencheur,
-    /// dernier message reçu.
+    /// Mode MIDI « Apprendre partout » (l'appli passe en ambre), dernière commande apprise.
+    learn_all: bool,
+    learn_done: Option<(String, Instant)>,
+    /// Page MIDI : assignation en cours de modification, apprentissage de son déclencheur.
     midi_draft: Option<assign::Draft>,
     midi_learn_draft: bool,
-    midi_last: Option<(Vec<u8>, std::time::Instant)>,
     /// Scène ouverte dans la fenêtre de modification (portée, note).
     editing_scene: Option<usize>,
     /// Mode scène verrouillé : impossible d'en sortir ou de fermer par erreur.
@@ -168,6 +186,12 @@ struct App {
     unit_sel: Option<u64>,
     /// Bibliothèque classée par marque (sinon par type).
     lib_by_vendor: bool,
+    /// Console : vu-mètres de chaque sortie (après son volume) et du maître.
+    out_meters: std::collections::HashMap<(usize, usize), [MeterState; 2]>,
+    master_meters: [MeterState; 2],
+    /// Début du concert : premier rappel de scène de cette séance.
+    show_start: Option<std::time::Instant>,
+    show_seen: Option<Option<usize>>,
 }
 
 /// Pages du mode réglages.
@@ -183,6 +207,8 @@ enum View {
     Show,
     /// Assignations MIDI : qui déclenche quoi.
     Midi,
+    /// Carte son, affichage, plugins, diagnostic.
+    Settings,
 }
 
 fn window_handle(cc: &eframe::CreationContext<'_>) -> Option<isize> {
@@ -198,6 +224,8 @@ impl App {
         theme::install(&cc.egui_ctx);
         let first_launch = !session::session_path().exists();
         let sess: Session = session::read_json(&session::session_path()).unwrap_or_default();
+        let mut sess = sess;
+        sess.migrate_midi();
         let mut rack = Rack::new(sess);
         let abrupt = crate::journal::previous_run_ended_abruptly();
         rack.info(format!("Démarrage de Gaudio Rack Live {}", env!("CARGO_PKG_VERSION")));
@@ -226,14 +254,20 @@ impl App {
             hosts: engine::host_names(),
             devices: (vec![], vec![]),
             devices_host: String::new(),
-            midi_ports: midi::list_ports(),
-            midi: None,
+            midi_ports: Vec::new(),
+            midi_conns: Vec::new(),
+            midi_failed: Vec::new(),
+            midi_poll: None,
             midi_tx,
             midi_rx,
+            midi_seen: HashMap::new(),
+            midi_log: Default::default(),
+            midi_sel: None,
             learning: None,
+            learn_all: false,
+            learn_done: None,
             midi_draft: None,
             midi_learn_draft: false,
-            midi_last: None,
             editing_scene: None,
             stage_locked: false,
             scene_since: None,
@@ -264,11 +298,14 @@ impl App {
             micro: Default::default(),
             unit_sel: None,
             lib_by_vendor: false,
+            out_meters: Default::default(),
+            master_meters: Default::default(),
+            show_start: None,
+            show_seen: None,
         };
         app.start_scan(false);
-        if let Some(port) = app.rack.session.midi_input.clone() {
-            app.connect_midi(&port);
-        }
+        app.midi_sync(true);
+        app.midi_sel = app.rack.session.midi_devices.first().map(|d| d.name.clone()).or_else(|| app.midi_ports.first().cloned());
         // L'audio démarre une fois la session rechargée (voir `ui`).
         app.pending_autostart = app.rack.session.audio.autostart && !first_launch;
         app
@@ -285,18 +322,6 @@ impl App {
         });
         self.scan_ctl = Some(ctl);
         self.scan_rx = Some(rx);
-    }
-
-    fn connect_midi(&mut self, port: &str) {
-        self.midi = None;
-        let ctx = self.ctx.clone();
-        match midi::connect(port, self.midi_tx.clone(), move || ctx.request_repaint()) {
-            Ok(m) => {
-                self.midi = Some(m);
-                self.rack.info(format!("MIDI connecté : {port}"));
-            }
-            Err(e) => self.rack.info(format!("MIDI : {e:#}")),
-        }
     }
 
     fn refresh_devices(&mut self) {
@@ -443,36 +468,8 @@ impl App {
                 }
             }
         }
-        while let Ok(msg) = self.midi_rx.try_recv() {
-            self.midi_last = Some((msg.to_vec(), std::time::Instant::now()));
-            if self.midi_learn_draft {
-                if let Incoming::Press(trigger) = control::decode(&msg) {
-                    if let Some(d) = self.midi_draft.as_mut() {
-                        d.trigger = Some(trigger);
-                    }
-                    self.midi_learn_draft = false;
-                    continue;
-                }
-            }
-            match control::decode(&msg) {
-                Incoming::Program(pc) => {
-                    if self.rack.session.midi_program_change && (pc as usize) < self.rack.session.snapshots.len() {
-                        self.rack.snapshot_recall(pc as usize);
-                    }
-                }
-                Incoming::Press(trigger) => {
-                    if let Some(target) = self.learning.take() {
-                        control::learn(&mut self.rack.session.midi_bindings, trigger, target);
-                        let what = self.target_label(target);
-                        self.rack.info(format!("MIDI appris : {} pour {what}", trigger.label()));
-                        self.rack.mark_dirty();
-                    } else if let Some(target) = control::find(&self.rack.session.midi_bindings, trigger) {
-                        self.rack.run(target);
-                    }
-                }
-                Incoming::Other => {}
-            }
-        }
+        self.midi_sync(false);
+        self.midi_receive();
     }
 
     /// Nom lisible d'une commande (fenêtre MIDI, journal).
@@ -480,7 +477,7 @@ impl App {
         match t {
             Target::Next => "Scène suivante (GO)".into(),
             Target::Previous => "Scène précédente".into(),
-            Target::Mute => "Couper la sortie".into(),
+            Target::Mute => "Couper tout".into(),
             Target::Scene(k) => match self.rack.session.snapshots.get(k) {
                 Some(s) => format!("Scène {} « {} »", k + 1, s.name),
                 None => format!("Scène {}", k + 1),
@@ -500,26 +497,35 @@ impl App {
                 Some(k) => format!("Couper ou rétablir {}", self.rack.session.racks[k].name),
                 None => "Rack retiré".into(),
             },
+            Target::RackSolo(id) => match self.rack.rack_index(id) {
+                Some(k) => format!("Solo de {}", self.rack.session.racks[k].name),
+                None => "Rack retiré".into(),
+            },
         }
     }
 
     /// Lance l'apprentissage MIDI d'une commande.
     fn start_learning(&mut self, t: Target) {
-        if self.midi.is_none() {
-            self.rack.info("Choisis d'abord ton contrôleur MIDI dans Réglages audio");
-            self.show_settings = true;
-            self.draft = self.rack.session.audio.clone();
+        if self.midi_conns.is_empty() && !self.rack.session.keys_on {
+            self.rack.info("Allume d'abord un appareil dans la page MIDI");
+            self.view = View::Midi;
             return;
         }
         let what = self.target_label(t);
         self.learning = Some(t);
-        self.rack.status(format!("Appuie sur la pédale ou la touche MIDI pour « {what} »"));
+        self.learn_done = None;
+        self.rack.status(format!("Touche ta pédale, ton contrôleur ou une touche du clavier pour « {what} »"));
     }
 
     /// Raccourcis clavier de jeu (hors saisie de texte). Les touches sont consommées
     /// pour qu'un bouton qui a le focus ne les reçoive pas en plus.
     fn shortcuts(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
         if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        self.midi_keys(ctx);
+        // Mode MIDI : les touches de jeu ne jouent pas, on est en train d'assigner.
+        if self.learn_all {
             return;
         }
         use egui::{Key, Modifiers};
@@ -570,6 +576,8 @@ impl eframe::App for App {
         ctx.request_repaint_after(Duration::from_millis(33));
 
         self.feed_meters();
+        self.feed_output_meters();
+        self.track_show();
         self.diag.update(&self.rack);
 
         let mut actions: Vec<Action> = Vec::new();
@@ -579,7 +587,10 @@ impl eframe::App for App {
 
         // F11 : bascule mode scène / réglages ; Échap quitte le mode scène (ou annule l'apprentissage MIDI).
         let (f11, esc) = ctx.input(|i| (i.key_pressed(egui::Key::F11), i.key_pressed(egui::Key::Escape)));
-        if esc && (self.learning.is_some() || self.midi_learn_draft) {
+        if esc && self.learn_all && self.learning.is_none() && !self.midi_learn_draft {
+            self.set_learn_all(false);
+            self.rack.status("Mode MIDI terminé");
+        } else if esc && (self.learning.is_some() || self.midi_learn_draft) {
             self.learning = None;
             self.midi_learn_draft = false;
             self.rack.status("Apprentissage MIDI annulé");
@@ -599,27 +610,23 @@ impl eframe::App for App {
             self.apply(actions);
             return;
         }
-        self.nav_rail(ui);
-        self.regie_bar(ui, &mut actions);
+        self.page_keys(&ctx);
         self.confirm_rack_removal(ui.ctx(), &mut actions);
-        self.status_bar(ui);
-        match self.view {
-            View::Rack => self.racks_page(ui, &mut actions),
-            View::Overview => {
-                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.overview(ui, &mut actions));
-            }
-            View::Routing => {
-                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.routing(ui, &mut actions));
-            }
-            View::Show => {
-                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.show_page(ui, &mut actions));
-            }
-            View::Midi => {
-                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.midi_page(ui, &mut actions));
-            }
-        }
         if self.show_settings {
-            self.settings_window(&ctx, &mut actions);
+            // Les anciens boutons « Réglages audio » mènent à la page Réglages.
+            self.show_settings = false;
+            self.open_settings();
+        }
+        if matches!(self.view, View::Overview | View::Rack | View::Show | View::Routing | View::Midi | View::Settings) {
+            // Pages façon UA : leur propre barre de titre, leur menu et leur barre d'infos.
+            self.ua_page(ui, &mut actions);
+        } else {
+            self.nav_rail(ui);
+            self.regie_bar(ui, &mut actions);
+            self.status_bar(ui);
+        }
+        match self.view {
+            View::Rack | View::Overview | View::Show | View::Routing | View::Midi | View::Settings => {}
         }
         if self.show_diag {
             self.diag_window(&ctx);
@@ -627,6 +634,7 @@ impl eframe::App for App {
         if self.editing_scene.is_some() {
             self.scene_window(&ctx, &mut actions);
         }
+        self.learn_overlay(&ctx);
         self.apply(actions);
     }
 
@@ -634,192 +642,6 @@ impl eframe::App for App {
         self.rack.shutdown();
         for ch in self.rack.chains.iter_mut() {
             ch.plugins.clear();
-        }
-    }
-}
-
-impl App {
-    fn settings_window(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
-        if self.devices_host != self.draft.host {
-            self.refresh_devices();
-        }
-        let mut open = true;
-        egui::Window::new("Réglages audio").collapsible(false).resizable(false).open(&mut open).show(ctx, |ui| {
-            egui::Grid::new("audio_grid").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
-                ui.label("Pilote");
-                let before = self.draft.host.clone();
-                egui::ComboBox::from_id_salt("host").selected_text(self.draft.host.clone()).width(260.0).show_ui(ui, |ui| {
-                    for h in &self.hosts {
-                        ui.selectable_value(&mut self.draft.host, h.clone(), h);
-                    }
-                })
-                .response
-                .hint("ASIO : latence minimale ; la fréquence et le tampon du pilote passent en priorité (règle-les aussi dans le panneau de ta carte)");
-                if self.draft.host != before {
-                    // Les périphériques d'un pilote n'existent pas dans un autre :
-                    // on repart des périphériques par défaut du nouveau pilote.
-                    self.draft.output = None;
-                    self.draft.input = Some(String::new());
-                }
-                ui.end_row();
-
-                let (ins, outs) = self.devices.clone();
-                let asio = self.draft.host.eq_ignore_ascii_case("asio");
-                ui.label("Entrée");
-                if asio {
-                    // Un seul pilote ASIO à la fois : l'entrée vient forcément du même pilote.
-                    let mut use_in = self.draft.input.is_some();
-                    if ui.checkbox(&mut use_in, "Utiliser les entrées du pilote ASIO choisi en sortie").changed() {
-                        self.draft.input = if use_in { Some(String::new()) } else { None };
-                    }
-                } else {
-                    let shown = match self.draft.input.as_deref() {
-                        None => "Aucune".to_string(),
-                        Some("") => "Par défaut".to_string(),
-                        Some(n) => n.to_string(),
-                    };
-                    egui::ComboBox::from_id_salt("in")
-                        .selected_text(shown)
-                        .width(260.0)
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut self.draft.input, None, "Aucune");
-                            ui.selectable_value(&mut self.draft.input, Some(String::new()), "Par défaut");
-                            for d in &ins {
-                                ui.selectable_value(&mut self.draft.input, Some(d.name.clone()), format!("{} ({} can.)", d.name, d.channels));
-                            }
-                        });
-                }
-                ui.end_row();
-
-                ui.label(if asio { "Pilote ASIO" } else { "Sortie" });
-                egui::ComboBox::from_id_salt("out")
-                    .selected_text(self.draft.output.clone().unwrap_or_else(|| if asio { "Choisir…".into() } else { "Par défaut".into() }))
-                    .width(260.0)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.draft.output, None, "Par défaut");
-                        for d in &outs {
-                            ui.selectable_value(&mut self.draft.output, Some(d.name.clone()), format!("{} ({} can.)", d.name, d.channels));
-                        }
-                    });
-                ui.end_row();
-
-                ui.label("Fréquence");
-                let sr_label = |sr: u32| if sr == 0 { "Auto (celle du périphérique)".to_string() } else { format!("{sr} Hz") };
-                egui::ComboBox::from_id_salt("sr").selected_text(sr_label(self.draft.sample_rate)).width(260.0).show_ui(ui, |ui| {
-                    for sr in [0, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 32_000] {
-                        ui.selectable_value(&mut self.draft.sample_rate, sr, sr_label(sr));
-                    }
-                });
-                ui.end_row();
-
-                ui.label("Tampon");
-                let label = |b: u32, sr: u32| {
-                    if b == 0 {
-                        "Auto (pilote)".to_string()
-                    } else {
-                        format!("{b} échantillons ({:.1} ms)", b as f32 * 1000.0 / if sr == 0 { 48_000 } else { sr } as f32).replace('.', ",")
-                    }
-                };
-                egui::ComboBox::from_id_salt("buf")
-                    .selected_text(label(self.draft.buffer, self.draft.sample_rate))
-                    .width(260.0)
-                    .show_ui(ui, |ui| {
-                        for b in [0, 32, 64, 128, 256, 512, 1024, 2048] {
-                            ui.selectable_value(&mut self.draft.buffer, b, label(b, self.draft.sample_rate));
-                        }
-                    });
-                ui.end_row();
-
-                ui.label("");
-                ui.checkbox(&mut self.draft.autostart, "Démarrer l'audio automatiquement (et relancer après une coupure)");
-                ui.end_row();
-            });
-            if cfg!(windows) && !self.draft.host.eq_ignore_ascii_case("asio") && !self.hosts.iter().any(|h| h.eq_ignore_ascii_case("asio")) {
-                ui.label(RichText::new("Pilote ASIO non inclus dans cet exécutable.").small().color(MUTED));
-            }
-            let nch = self.rack.engine.meters.in_channels.load(Ordering::Relaxed) as usize;
-            if self.rack.engine.is_running() && nch > 0 {
-                ui.separator();
-                let a = &self.rack.session.racks[self.rack.cur()];
-                channel_meters(ui, &self.diag, nch, (a.in_l, a.in_r));
-                ui.label(RichText::new("Les canaux de chaque rack se choisissent dans la page Routage.").small().color(MUTED));
-            }
-            ui.separator();
-            ui.label(RichText::new("Contrôleur MIDI").strong());
-            ui.horizontal(|ui| {
-                let cur = self.midi.as_ref().map(|m| m.port_name.clone());
-                let mut chosen: Option<Option<String>> = None;
-                egui::ComboBox::from_id_salt("midi")
-                    .selected_text(cur.clone().unwrap_or_else(|| "Aucun".into()))
-                    .width(240.0)
-                    .show_ui(ui, |ui| {
-                        if ui.selectable_label(cur.is_none(), "Aucun").clicked() {
-                            chosen = Some(None);
-                        }
-                        for p in &self.midi_ports {
-                            if ui.selectable_label(cur.as_deref() == Some(p), p).clicked() {
-                                chosen = Some(Some(p.clone()));
-                            }
-                        }
-                    });
-                if ui.button("Actualiser").clicked() {
-                    self.midi_ports = midi::list_ports();
-                }
-                if let Some(c) = chosen {
-                    self.rack.session.midi_input = c.clone();
-                    self.rack.mark_dirty();
-                    match c {
-                        Some(p) => self.connect_midi(&p),
-                        None => self.midi = None,
-                    }
-                }
-            });
-            if ui
-                .checkbox(&mut self.rack.session.midi_program_change, "Un Program Change n rappelle la scène n+1")
-                .changed()
-            {
-                self.rack.mark_dirty();
-            }
-            if ui.button("Assignations MIDI (pédalier, GO, bypass)…").clicked() {
-                self.view = View::Midi;
-                self.show_settings = false;
-            }
-            ui.separator();
-            ui.label(RichText::new("Dossiers VST3 supplémentaires").strong());
-            let mut remove = None;
-            for (k, p) in self.rack.session.extra_vst3_paths.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.label(p.display().to_string());
-                    if widgets::icon_button(ui, Icon::Close, true).clicked() {
-                        remove = Some(k);
-                    }
-                });
-            }
-            if let Some(k) = remove {
-                self.rack.session.extra_vst3_paths.remove(k);
-                self.rack.mark_dirty();
-            }
-            ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.new_path).hint_text(r"D:\Plugins\VST3").desired_width(260.0));
-                if ui.button("Ajouter").clicked() && !self.new_path.trim().is_empty() {
-                    self.rack.session.extra_vst3_paths.push(self.new_path.trim().into());
-                    self.new_path.clear();
-                    self.rack.mark_dirty();
-                    actions.push(Action::Rescan(false));
-                }
-            });
-            ui.separator();
-            ui.horizontal(|ui| {
-                if widgets::hw_button(ui, "Appliquer et démarrer", Some(theme::LED_GREEN)).clicked() {
-                    actions.push(Action::ApplySettings(self.draft.clone()));
-                }
-                if ui.button("Actualiser les périphériques").clicked() {
-                    self.refresh_devices();
-                }
-            });
-        });
-        if !open {
-            self.show_settings = false;
         }
     }
 }
@@ -892,22 +714,3 @@ impl App {
     }
 }
 
-/// Vu-mètres de tous les canaux d'entrée de la carte (pour trouver le micro).
-fn channel_meters(ui: &mut egui::Ui, diag: &crate::diag::Diag, nch: usize, chosen: (usize, usize)) {
-    ui.label(RichText::new("Signal reçu par canal").strong()).hint("Parle ou joue pour repérer le canal de ton micro");
-    egui::Grid::new("ch_meters").num_columns(2).spacing([8.0, 2.0]).show(ui, |ui| {
-        for c in 0..nch.min(crate::engine::MAX_IN_CH) {
-            let sel = c == chosen.0 || c == chosen.1;
-            ui.label(RichText::new(format!("{:>2}", c + 1)).monospace().color(if sel { ACCENT } else { MUTED }));
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(220.0, 8.0), egui::Sense::hover());
-            let p = ui.painter();
-            p.rect_filled(rect, 2.0, Color32::from_gray(35));
-            let v = diag.ch_hold[c];
-            let frac = if v <= 1e-6 { 0.0 } else { ((20.0 * v.log10() + 60.0) / 60.0).clamp(0.0, 1.0) };
-            let mut r = rect;
-            r.set_width(rect.width() * frac);
-            p.rect_filled(r, 2.0, if sel { ACCENT } else { OK_GREEN });
-            ui.end_row();
-        }
-    });
-}
