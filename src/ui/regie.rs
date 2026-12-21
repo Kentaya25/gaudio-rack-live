@@ -90,7 +90,7 @@ pub(super) fn short_trigger(t: Trigger) -> String {
 
 /// Titre de section en petites capitales.
 pub(super) fn cap(p: &Painter, pos: Pos2, align: Align2, text: &str) -> Rect {
-    p.text(pos, align, text.to_uppercase(), FontId::new(12.0, strong()), INK_DIM)
+    p.text(pos, align, text.to_uppercase(), FontId::new(12.0, strong()), INK_FAINT)
 }
 
 pub(super) fn level_color(db: f32) -> Color32 {
@@ -138,13 +138,12 @@ pub(super) fn small_button(ui: &mut egui::Ui, r: Rect, id: egui::Id, text: &str,
     let p = ui.painter();
     match lit {
         Some(c) => {
-            p.rect_filled(r, 5.0, if resp.hovered() { c.gamma_multiply(0.88) } else { c });
-            p.text(r.center(), Align2::CENTER_CENTER, text, FontId::new(12.0, strong()), CHASSIS_DEEP);
+            p.rect_filled(r, 7.0, if resp.hovered() { c.gamma_multiply(0.88) } else { c });
+            p.text(r.center(), Align2::CENTER_CENTER, text, FontId::new(13.0, strong()), CHASSIS_DEEP);
         }
         None => {
-            p.rect_filled(r, 5.0, if resp.hovered() { HIGHLIGHT } else { Color32::TRANSPARENT });
-            p.rect_stroke(r, 5.0, Stroke::new(1.0, if resp.hovered() { INK_FAINT } else { EDGE_STRONG }), egui::StrokeKind::Inside);
-            p.text(r.center(), Align2::CENTER_CENTER, text, FontId::new(12.0, strong()), INK);
+            p.rect_filled(r, 7.0, if resp.hovered() { HIGHLIGHT } else { PANEL_TOP });
+            p.text(r.center(), Align2::CENTER_CENTER, fit(p, text, &FontId::new(13.0, strong()), r.width() - 8.0), FontId::new(13.0, strong()), INK);
         }
     }
     resp
@@ -563,7 +562,7 @@ impl App {
         cap(p, hr.left_center(), Align2::LEFT_CENTER, "Racks");
         p.text(hr.right_center(), Align2::RIGHT_CENTER, format!("{n} rack{} · {used} plugin{}", if n > 1 { "s" } else { "" }, if used > 1 { "s" } else { "" }), FontId::monospace(12.0), INK_DIM);
         ui.add_space(6.0);
-        let max_h = (ui.available_height() * 0.5).max(140.0);
+        let max_h = (ui.available_height() * 0.45).max(140.0);
         egui::ScrollArea::vertical().id_salt("rack_cards").max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             for k in 0..n {
@@ -668,24 +667,37 @@ impl App {
 
     // ----- Bibliothèque ------------------------------------------------------
     fn library(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
-        cap(ui.painter(), hr.left_center(), Align2::LEFT_CENTER, "Bibliothèque");
-        // Choix du classement : par type ou par marque.
-        let seg_w = 70.0;
-        for (j, (label, by_vendor)) in [("Par marque", true), ("Par type", false)].into_iter().enumerate() {
-            let sr = Rect::from_min_size(pos2(hr.right() - seg_w * (j + 1) as f32, hr.top()), vec2(seg_w, 22.0));
+        let narrow = ui.available_width() < 280.0;
+        if narrow {
+            let (cr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+            cap(ui.painter(), cr.left_center(), Align2::LEFT_CENTER, "Bibliothèque");
+            ui.add_space(4.0);
+        }
+        let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+        if !narrow {
+            cap(ui.painter(), hr.left_center(), Align2::LEFT_CENTER, "Bibliothèque");
+        }
+        // Choix du classement : par type ou par marque (un seul contrôle, le choix en clair).
+        let seg_w = if narrow { hr.width() / 2.0 } else { 84.0 };
+        let track = Rect::from_min_max(pos2(hr.right() - seg_w * 2.0, hr.top()), hr.max);
+        ui.painter().rect_filled(track, 8.0, PANEL_TOP);
+        for (j, (label, by_vendor)) in [("Par type", false), ("Par marque", true)].into_iter().enumerate() {
+            let sr = Rect::from_min_size(pos2(track.left() + seg_w * j as f32, track.top()), vec2(seg_w, 30.0)).shrink(3.0);
             let resp = ui.interact(sr, egui::Id::unique(("lib_seg", j)), Sense::click());
             let on = self.lib_by_vendor == by_vendor;
             let p = ui.painter();
-            p.rect_filled(sr, 4.0, if on { PANEL_TOP } else if resp.hovered() { PANEL_BOTTOM } else { Color32::TRANSPARENT });
-            p.rect_stroke(sr, 4.0, Stroke::new(1.0, EDGE_STRONG), egui::StrokeKind::Inside);
-            p.text(sr.center(), Align2::CENTER_CENTER, label, FontId::new(12.0, if on { strong() } else { egui::FontFamily::Proportional }), if on { INK } else { INK_DIM });
+            if on {
+                p.rect_filled(sr, 6.0, EDGE_STRONG);
+            } else if resp.hovered() {
+                p.rect_filled(sr, 6.0, HIGHLIGHT);
+            }
+            p.text(sr.center(), Align2::CENTER_CENTER, label, FontId::new(13.0, strong()), if on { INK } else { INK_FAINT });
             if resp.clicked() {
                 self.lib_by_vendor = by_vendor;
             }
         }
-        ui.add_space(6.0);
-        ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Chercher : reverb, Pro-Q, Waves…").desired_width(f32::INFINITY).margin(Margin::symmetric(8, 6)));
+        ui.add_space(8.0);
+        ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Chercher : reverb, Pro-Q, Waves…").font(FontId::new(14.0, egui::FontFamily::Proportional)).desired_width(f32::INFINITY).margin(Margin::symmetric(12, 9)));
         if let Some((d, t, name)) = &self.scan_progress {
             ui.add_space(4.0);
             widgets::progress(ui, if *t > 0 { *d as f32 / *t as f32 } else { 0.0 }, &format!("Analyse des plugins : {d} sur {t} ({name})"));
@@ -717,7 +729,7 @@ impl App {
             list.sort_by(|a, b| family_rank(&a.0).cmp(&family_rank(&b.0)).then(a.2.name.to_lowercase().cmp(&b.2.name.to_lowercase())));
         }
         let target = self.rack.session.racks[self.rack.cur()].name.clone();
-        egui::ScrollArea::vertical().id_salt("library").auto_shrink([false, false]).max_height(ui.available_height() - 40.0).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("library").auto_shrink([false, false]).max_height(ui.available_height() - 48.0).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             if self.classes.is_empty() && self.scan_rx.is_none() {
                 ui.label(RichText::new("Aucun plugin VST3 trouvé. Dossiers parcourus :").color(INK));
@@ -738,39 +750,36 @@ impl App {
                     let store = format!("{}:{key}", if self.lib_by_vendor { "v" } else { "t" });
                     open = !f.is_empty() || self.open_vendors.contains(&store);
                     let count = list.iter().filter(|x| &x.0 == key).count();
-                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+                    ui.add_space(2.0);
+                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
                     let p = ui.painter();
-                    if resp.hovered() {
-                        p.rect_filled(r, 4.0, PANEL_BOTTOM);
-                    }
-                    p.line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(1.0, PANEL_EDGE));
-                    let mut x = r.left() + 2.0;
-                    if !self.lib_by_vendor {
-                        let tag = Rect::from_min_size(pos2(x, r.center().y - 9.0), vec2(38.0, 18.0));
-                        p.rect_stroke(tag, 3.0, Stroke::new(1.0, EDGE_STRONG), egui::StrokeKind::Inside);
-                        p.text(tag.center(), Align2::CENTER_CENTER, key, FontId::monospace(12.0), INK_DIM);
-                        x = tag.right() + 10.0;
-                    }
-                    p.text(pos2(x, r.center().y), Align2::LEFT_CENTER, label, FontId::new(13.5, if open { strong() } else { egui::FontFamily::Proportional }), INK);
-                    p.text(pos2(r.right() - 4.0, r.center().y), Align2::RIGHT_CENTER, count.to_string(), FontId::monospace(12.0), INK_DIM);
+                    p.rect_filled(r, 8.0, if open { PANEL_TOP } else if resp.hovered() { HIGHLIGHT } else { Color32::TRANSPARENT });
+                    // Flèche : ouverte vers le bas, fermée vers la droite.
+                    let c = pos2(r.left() + 14.0, r.center().y);
+                    let tri = if open { vec![c + vec2(-4.5, -2.5), c + vec2(4.5, -2.5), c + vec2(0.0, 3.0)] } else { vec![c + vec2(-2.5, -4.5), c + vec2(3.0, 0.0), c + vec2(-2.5, 4.5)] };
+                    p.add(egui::Shape::convex_polygon(tri, INK_FAINT, Stroke::NONE));
+                    let x = r.left() + 28.0;
+                    let _ = key;
+                    p.text(pos2(x, r.center().y), Align2::LEFT_CENTER, label, FontId::new(14.0, strong()), if open || resp.hovered() { INK } else { INK_DIM });
+                    p.text(pos2(r.right() - 10.0, r.center().y), Align2::RIGHT_CENTER, count.to_string(), FontId::new(13.0, egui::FontFamily::Proportional), INK_FAINT);
                     if resp.clicked() && f.is_empty() && !self.open_vendors.remove(&store) {
                         self.open_vendors.insert(store);
                     }
                 }
                 if open {
-                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click_and_drag());
+                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click_and_drag());
                     let p = ui.painter();
                     if resp.hovered() {
-                        p.rect_filled(r, 4.0, PANEL_TOP);
+                        p.rect_filled(r, 7.0, HIGHLIGHT);
                     }
-                    let nf = FontId::new(13.0, egui::FontFamily::Proportional);
-                    let indent = if self.lib_by_vendor { 12.0 } else { 48.0 };
+                    let nf = FontId::new(14.0, egui::FontFamily::Proportional);
+                    let indent = 28.0;
                     let nm = fit(p, &c.name, &nf, r.width() - indent - 8.0);
                     let used = p.text(pos2(r.left() + indent, r.center().y), Align2::LEFT_CENTER, nm, nf, if resp.hovered() { INK } else { INK_DIM }).width();
                     let extra = if self.lib_by_vendor { family(&c.sub_categories, &c.name).1.to_string() } else { c.vendor.clone() };
                     let room = r.width() - indent - used - 14.0;
                     if room > 40.0 && !extra.is_empty() {
-                        let sf = FontId::new(12.0, egui::FontFamily::Proportional);
+                        let sf = FontId::new(13.0, egui::FontFamily::Proportional);
                         p.text(pos2(r.left() + indent + used + 8.0, r.center().y), Align2::LEFT_CENTER, fit(p, &extra, &sf, room), sf, INK_FAINT);
                     }
                     if resp.drag_started() {
@@ -912,12 +921,19 @@ impl App {
         let k = self.rack.cur();
         let cfg = self.rack.session.racks[k].clone();
         let id = self.rack.chains[k].id;
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
+        // Côte à côte s'il y a la place, sinon l'un sous l'autre.
+        let stacked = ui.available_width() < 860.0;
+        let gap = if stacked { 8.0 } else { 12.0 };
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), if stacked { 120.0 + gap } else { 60.0 }), Sense::hover());
         let p = ui.painter().clone();
-        let gap = 12.0;
-        let wl = ((r.width() - gap) * 0.55).floor();
-        let a = Rect::from_min_size(r.min, vec2(wl, r.height()));
-        let b = Rect::from_min_max(pos2(a.right() + gap, r.top()), r.max);
+        let (a, b) = if stacked {
+            let a = Rect::from_min_size(r.min, vec2(r.width(), 60.0));
+            (a, Rect::from_min_max(pos2(r.left(), a.bottom() + gap), r.max))
+        } else {
+            let wl = ((r.width() - gap) * 0.55).floor();
+            let a = Rect::from_min_size(r.min, vec2(wl, r.height()));
+            (a, Rect::from_min_max(pos2(a.right() + gap, r.top()), r.max))
+        };
         let cap_f = FontId::new(12.0, strong());
         let mut changed = false;
 
@@ -1348,140 +1364,145 @@ impl App {
             self.confirm_remove = Some(i);
         }
 
-        // Dosage.
-        ui.add_space(18.0);
-        let (dr, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
-        p.rect_filled(Rect::from_min_size(dr.left_center() - vec2(0.0, 4.0), vec2(8.0, 8.0)), 2.0, PROC);
-        p.text(dr.left_center() + vec2(16.0, 0.0), Align2::LEFT_CENTER, "DOSAGE", FontId::new(12.0, strong()), PROC_INK);
-        p.text(dr.right_center(), Align2::RIGHT_CENTER, pct(mix), FontId::new(16.0, strong()), if mix < 0.999 { PROC_INK } else { INK });
-        ui.add_space(6.0);
-        let (mr, mresp) = ui.allocate_exact_size(vec2(w, 22.0), Sense::click_and_drag());
-        let track = Rect::from_center_size(mr.center(), vec2(w - 4.0, 8.0));
-        p.rect_filled(track, 4.0, EDGE_STRONG);
-        let mut f = track;
-        f.set_width(track.width() * mix);
-        p.rect_filled(f, 4.0, if faulted || bypass { INK_FAINT } else { PROC });
-        p.circle_filled(pos2(track.left() + track.width() * mix, track.center().y), if mresp.hovered() || mresp.dragged() { 10.0 } else { 9.0 }, Color32::WHITE);
-        if mresp.dragged() || mresp.clicked() {
-            if let Some(pp) = mresp.interact_pointer_pos() {
-                let nm = ((pp.x - track.left()) / track.width()).clamp(0.0, 1.0);
-                self.rack.set_plugin_mix(uid, (nm * 100.0).round() / 100.0);
+        // Le milieu défile si la fenêtre est basse ; le bas reste en place.
+        let body_h = (ui.available_height() - 84.0).max(80.0);
+        egui::ScrollArea::vertical().id_salt(("insp_body", uid)).max_height(body_h).auto_shrink([false, true]).show(ui, |ui| {
+            let p = ui.painter().clone();
+            let w = ui.available_width();
+            // Dosage.
+            ui.add_space(18.0);
+            let (dr, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
+            p.rect_filled(Rect::from_min_size(dr.left_center() - vec2(0.0, 4.0), vec2(8.0, 8.0)), 2.0, PROC);
+            p.text(dr.left_center() + vec2(16.0, 0.0), Align2::LEFT_CENTER, "DOSAGE", FontId::new(12.0, strong()), PROC_INK);
+            p.text(dr.right_center(), Align2::RIGHT_CENTER, pct(mix), FontId::new(16.0, strong()), if mix < 0.999 { PROC_INK } else { INK });
+            ui.add_space(6.0);
+            let (mr, mresp) = ui.allocate_exact_size(vec2(w, 22.0), Sense::click_and_drag());
+            let track = Rect::from_center_size(mr.center(), vec2(w - 4.0, 8.0));
+            p.rect_filled(track, 4.0, EDGE_STRONG);
+            let mut f = track;
+            f.set_width(track.width() * mix);
+            p.rect_filled(f, 4.0, if faulted || bypass { INK_FAINT } else { PROC });
+            p.circle_filled(pos2(track.left() + track.width() * mix, track.center().y), if mresp.hovered() || mresp.dragged() { 10.0 } else { 9.0 }, Color32::WHITE);
+            if mresp.dragged() || mresp.clicked() {
+                if let Some(pp) = mresp.interact_pointer_pos() {
+                    let nm = ((pp.x - track.left()) / track.width()).clamp(0.0, 1.0);
+                    self.rack.set_plugin_mix(uid, (nm * 100.0).round() / 100.0);
+                }
             }
-        }
-        if mresp.double_clicked() {
-            self.rack.set_plugin_mix(uid, 1.0);
-        }
-        mresp.hint("Part du son traitée par ce plugin, le reste passe sans traitement · double-clic : 100 %");
-        let (lr, _) = ui.allocate_exact_size(vec2(w, 16.0), Sense::hover());
-        let tf = FontId::new(12.0, egui::FontFamily::Proportional);
-        p.text(lr.left_center(), Align2::LEFT_CENTER, "son direct", tf.clone(), INK_FAINT);
-        p.text(lr.right_center(), Align2::RIGHT_CENTER, "tout traité", tf, INK_FAINT);
+            if mresp.double_clicked() {
+                self.rack.set_plugin_mix(uid, 1.0);
+            }
+            mresp.hint("Part du son traitée par ce plugin, le reste passe sans traitement · double-clic : 100 %");
+            let (lr, _) = ui.allocate_exact_size(vec2(w, 16.0), Sense::hover());
+            let tf = FontId::new(12.0, egui::FontFamily::Proportional);
+            p.text(lr.left_center(), Align2::LEFT_CENTER, "son direct", tf.clone(), INK_FAINT);
+            p.text(lr.right_center(), Align2::RIGHT_CENTER, "tout traité", tf, INK_FAINT);
 
-        // Dans les scènes.
-        ui.add_space(18.0);
-        let (cr, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
-        p.rect_filled(Rect::from_min_size(cr.left_center() - vec2(0.0, 4.0), vec2(8.0, 8.0)), 2.0, SCENE);
-        p.text(cr.left_center() + vec2(16.0, 0.0), Align2::LEFT_CENTER, "DANS LES SCÈNES", FontId::new(12.0, strong()), SCENE);
-        ui.add_space(8.0);
-        let snaps: Vec<(String, Option<(bool, Scope)>)> = self.rack.session.snapshots.iter().map(|s| (s.name.clone(), s.entries.iter().find(|e| e.uid == uid).map(|e| (e.bypass, e.scope)))).collect();
-        let all = |sc: Scope| !snaps.is_empty() && snaps.iter().all(|(_, e)| e.map(|x| x.1) == Some(sc));
-        let current = if safe { 2 } else if all(Scope::Full) { 0 } else if all(Scope::BypassOnly) { 1 } else { 9 };
-        let (gr, _) = ui.allocate_exact_size(vec2(w, 36.0), Sense::hover());
-        p.rect_filled(gr, 9.0, PANEL_TOP);
-        let weights = [0.40, 0.31, 0.29];
-        let mut sx = gr.left();
-        for (j, label) in ["Réglages + état", "État seul", "Protégé"].into_iter().enumerate() {
-            let segw = gr.width() * weights[j];
-            let br = Rect::from_min_size(pos2(sx, gr.top()), vec2(segw, 36.0)).shrink(3.0);
-            sx += segw;
-            let resp = ui.interact(br, egui::Id::unique(("scope", j, uid)), Sense::click());
-            let on = current == j;
-            if on {
-                p.rect_filled(br, 7.0, SCENE);
-            } else if resp.hovered() {
-                p.rect_filled(br, 7.0, HIGHLIGHT);
-            }
-            let lf = FontId::new(13.0, strong());
-            p.text(br.center(), Align2::CENTER_CENTER, fit(&p, label, &lf, br.width() - 6.0), lf, if on { Color32::from_rgb(0x1A, 0x18, 0x02) } else { INK_DIM });
-            let hint = match j {
-                0 => "Chaque scène rappelle ses réglages et son état (allumé ou contourné)",
-                1 => "Les scènes allument ou contournent ce plugin, sans toucher à ses réglages",
-                _ => "Aucune scène ne touche ce plugin, même les prochaines (pratique pour un limiteur de sortie)",
-            };
-            if resp.hint(hint).clicked() && !on {
-                match j {
-                    2 => actions.push(Action::SetSafe(uid, true)),
-                    _ => {
-                        if safe {
-                            actions.push(Action::SetSafe(uid, false));
-                        }
-                        let sc = if j == 0 { Scope::Full } else { Scope::BypassOnly };
-                        for s in 0..snaps.len() {
-                            actions.push(Action::SetScope(s, uid, sc));
+            // Dans les scènes.
+            ui.add_space(18.0);
+            let (cr, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
+            p.rect_filled(Rect::from_min_size(cr.left_center() - vec2(0.0, 4.0), vec2(8.0, 8.0)), 2.0, SCENE);
+            p.text(cr.left_center() + vec2(16.0, 0.0), Align2::LEFT_CENTER, "DANS LES SCÈNES", FontId::new(12.0, strong()), SCENE);
+            ui.add_space(8.0);
+            let snaps: Vec<(String, Option<(bool, Scope)>)> = self.rack.session.snapshots.iter().map(|s| (s.name.clone(), s.entries.iter().find(|e| e.uid == uid).map(|e| (e.bypass, e.scope)))).collect();
+            let all = |sc: Scope| !snaps.is_empty() && snaps.iter().all(|(_, e)| e.map(|x| x.1) == Some(sc));
+            let current = if safe { 2 } else if all(Scope::Full) { 0 } else if all(Scope::BypassOnly) { 1 } else { 9 };
+            let (gr, _) = ui.allocate_exact_size(vec2(w, 36.0), Sense::hover());
+            p.rect_filled(gr, 9.0, PANEL_TOP);
+            let weights = [0.42, 0.30, 0.28];
+            let mut sx = gr.left();
+            for (j, label) in ["Réglages + état", "État seul", "Protégé"].into_iter().enumerate() {
+                let segw = gr.width() * weights[j];
+                let br = Rect::from_min_size(pos2(sx, gr.top()), vec2(segw, 36.0)).shrink(3.0);
+                sx += segw;
+                let resp = ui.interact(br, egui::Id::unique(("scope", j, uid)), Sense::click());
+                let on = current == j;
+                if on {
+                    p.rect_filled(br, 7.0, SCENE);
+                } else if resp.hovered() {
+                    p.rect_filled(br, 7.0, HIGHLIGHT);
+                }
+                let lf = FontId::new(if w < 320.0 { 12.0 } else { 13.0 }, strong());
+                p.text(br.center(), Align2::CENTER_CENTER, fit(&p, label, &lf, br.width() - 4.0), lf, if on { Color32::from_rgb(0x1A, 0x18, 0x02) } else { INK_DIM });
+                let hint = match j {
+                    0 => "Chaque scène rappelle ses réglages et son état (allumé ou contourné)",
+                    1 => "Les scènes allument ou contournent ce plugin, sans toucher à ses réglages",
+                    _ => "Aucune scène ne touche ce plugin, même les prochaines (pratique pour un limiteur de sortie)",
+                };
+                if resp.hint(hint).clicked() && !on {
+                    match j {
+                        2 => actions.push(Action::SetSafe(uid, true)),
+                        _ => {
+                            if safe {
+                                actions.push(Action::SetSafe(uid, false));
+                            }
+                            let sc = if j == 0 { Scope::Full } else { Scope::BypassOnly };
+                            for s in 0..snaps.len() {
+                                actions.push(Action::SetScope(s, uid, sc));
+                            }
                         }
                     }
                 }
             }
-        }
-        ui.add_space(6.0);
-        if current == 9 && !snaps.is_empty() {
-            ui.label(RichText::new("Varie selon la scène : réglé scène par scène dans « Modifier ».").size(13.0).color(INK_DIM));
-        }
-        if snaps.is_empty() {
-            ui.label(RichText::new("Pas encore de scène : règle ton rack, puis capture une scène (page Scènes, F3).").size(13.0).color(INK_DIM));
-        }
-        let active_scene = self.rack.session.active_snapshot;
-        let list_h = (ui.available_height() - 150.0).max(70.0);
-        egui::ScrollArea::vertical().id_salt("insp_scenes").max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            for (s, (sname, e)) in snaps.iter().enumerate() {
-                let (rr, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
-                let pp = ui.painter();
-                let cur = active_scene == Some(s);
-                if cur {
-                    pp.rect_filled(rr, 7.0, SCENE_BG);
-                    pp.rect_stroke(rr, 7.0, Stroke::new(1.0, SCENE_EDGE), egui::StrokeKind::Inside);
-                } else if resp.hovered() {
-                    pp.rect_filled(rr, 7.0, PANEL_BOTTOM);
-                }
-                pp.text(pos2(rr.left() + 10.0, rr.center().y), Align2::LEFT_CENTER, (s + 1).to_string(), FontId::new(13.0, egui::FontFamily::Proportional), if cur { SCENE } else { INK_FAINT });
-                let (txt, lit) = match (safe, e) {
-                    (true, _) => ("protégé", false),
-                    (_, None) => ("absent", false),
-                    (_, Some((_, Scope::Ignore))) => ("pas touché", false),
-                    (_, Some((true, _))) => ("contourné", false),
-                    (_, Some((false, _))) => ("allumé", true),
-                };
-                let st_w = 92.0;
-                let nf = FontId::new(14.0, if cur { strong() } else { egui::FontFamily::Proportional });
-                pp.text(pos2(rr.left() + 32.0, rr.center().y), Align2::LEFT_CENTER, fit(pp, sname, &nf, rr.width() - 32.0 - st_w - 14.0), nf, INK);
-                pp.circle_filled(pos2(rr.right() - st_w, rr.center().y), 4.0, if lit { LED_GREEN } else { EDGE_STRONG });
-                pp.text(pos2(rr.right() - st_w + 10.0, rr.center().y), Align2::LEFT_CENTER, txt, FontId::new(13.0, egui::FontFamily::Proportional), if lit { INK } else { INK_FAINT });
-                if resp.hint(format!("Scène {} « {sname} » : {txt} · clic : modifier la scène", s + 1)).clicked() {
-                    actions.push(Action::EditScene(s));
-                }
+            ui.add_space(6.0);
+            if current == 9 && !snaps.is_empty() {
+                ui.label(RichText::new("Varie selon la scène : réglé scène par scène dans « Modifier ».").size(13.0).color(INK_DIM));
             }
-        });
+            if snaps.is_empty() {
+                ui.label(RichText::new("Pas encore de scène : règle ton rack, puis capture une scène (page Scènes, F3).").size(13.0).color(INK_DIM));
+            }
+            let active_scene = self.rack.session.active_snapshot;
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for (s, (sname, e)) in snaps.iter().enumerate() {
+                    let (rr, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+                    let pp = ui.painter();
+                    let cur = active_scene == Some(s);
+                    if cur {
+                        pp.rect_filled(rr, 7.0, SCENE_BG);
+                        pp.rect_stroke(rr, 7.0, Stroke::new(1.0, SCENE_EDGE), egui::StrokeKind::Inside);
+                    } else if resp.hovered() {
+                        pp.rect_filled(rr, 7.0, PANEL_BOTTOM);
+                    }
+                    pp.text(pos2(rr.left() + 10.0, rr.center().y), Align2::LEFT_CENTER, (s + 1).to_string(), FontId::new(13.0, egui::FontFamily::Proportional), if cur { SCENE } else { INK_FAINT });
+                    let (txt, lit) = match (safe, e) {
+                        (true, _) => ("protégé", false),
+                        (_, None) => ("absent", false),
+                        (_, Some((_, Scope::Ignore))) => ("pas touché", false),
+                        (_, Some((true, _))) => ("contourné", false),
+                        (_, Some((false, _))) => ("allumé", true),
+                    };
+                    let st_w = 92.0;
+                    let nf = FontId::new(14.0, if cur { strong() } else { egui::FontFamily::Proportional });
+                    pp.text(pos2(rr.left() + 32.0, rr.center().y), Align2::LEFT_CENTER, fit(pp, sname, &nf, rr.width() - 32.0 - st_w - 14.0), nf, INK);
+                    pp.circle_filled(pos2(rr.right() - st_w, rr.center().y), 4.0, if lit { LED_GREEN } else { EDGE_STRONG });
+                    pp.text(pos2(rr.right() - st_w + 10.0, rr.center().y), Align2::LEFT_CENTER, txt, FontId::new(13.0, egui::FontFamily::Proportional), if lit { INK } else { INK_FAINT });
+                    if resp.hint(format!("Scène {} « {sname} » : {txt} · clic : modifier la scène", s + 1)).clicked() {
+                        actions.push(Action::EditScene(s));
+                    }
+                }
+            });
 
-        // Pédalier ou MIDI.
-        ui.add_space(16.0);
-        let (pr, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
-        caps(&p, pr, "PÉDALIER / MIDI", INK_FAINT);
-        ui.add_space(6.0);
-        let learning = self.learning == Some(Target::Bypass(uid));
-        let trig = control::trigger_of(&self.rack.session.midi_bindings, Target::Bypass(uid));
-        let (lr, _) = ui.allocate_exact_size(vec2(w, 36.0), Sense::hover());
-        let bw = 112.0;
-        let lb = Rect::from_min_size(pos2(lr.right() - bw, lr.top()), vec2(bw, 36.0));
-        if action_button(ui, lb, egui::Id::unique(("insp_learn", uid)), if learning { "J'écoute…" } else { "Apprendre" }, learning.then_some(LAMP), if learning { CHASSIS_DEEP } else { INK }, 14.0)
-            .hint("Associe une pédale, une note ou un CC au contournement de ce plugin")
-            .clicked()
-        {
-            actions.push(Action::Learn(Target::Bypass(uid)));
-        }
-        let t = if learning { "Appuie sur la pédale ou la touche…".to_string() } else { trig.map(|t| format!("{} › contourner", t.label())).unwrap_or_else(|| "Aucune commande".into()) };
-        let f = FontId::new(14.0, if trig.is_some() { strong() } else { egui::FontFamily::Proportional });
-        p.text(pos2(lr.left(), lr.center().y), Align2::LEFT_CENTER, fit(&p, &t, &f, lb.left() - lr.left() - 10.0), f, if learning { LAMP } else if trig.is_some() { INK } else { INK_FAINT });
+            // Pédalier ou MIDI.
+            ui.add_space(16.0);
+            let (pr, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
+            caps(&p, pr, "PÉDALIER / MIDI", INK_FAINT);
+            ui.add_space(6.0);
+            let learning = self.learning == Some(Target::Bypass(uid));
+            let trig = control::trigger_of(&self.rack.session.midi_bindings, Target::Bypass(uid));
+            let (lr, _) = ui.allocate_exact_size(vec2(w, 36.0), Sense::hover());
+            let bw = 112.0;
+            let lb = Rect::from_min_size(pos2(lr.right() - bw, lr.top()), vec2(bw, 36.0));
+            if action_button(ui, lb, egui::Id::unique(("insp_learn", uid)), if learning { "J'écoute…" } else { "Apprendre" }, learning.then_some(LAMP), if learning { CHASSIS_DEEP } else { INK }, 14.0)
+                .hint("Associe une pédale, une note ou un CC au contournement de ce plugin")
+                .clicked()
+            {
+                actions.push(Action::Learn(Target::Bypass(uid)));
+            }
+            let t = if learning { "Appuie sur la pédale ou la touche…".to_string() } else { trig.map(|t| format!("{} › contourner", t.label())).unwrap_or_else(|| "Aucune commande".into()) };
+            let f = FontId::new(14.0, if trig.is_some() { strong() } else { egui::FontFamily::Proportional });
+            p.text(pos2(lr.left(), lr.center().y), Align2::LEFT_CENTER, fit(&p, &t, &f, lb.left() - lr.left() - 10.0), f, if learning { LAMP } else if trig.is_some() { INK } else { INK_FAINT });
+        });
 
         // En bas : place dans la chaîne et activité.
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {

@@ -125,12 +125,13 @@ pub fn install(ctx: &egui::Context) {
         ]
         .into();
         s.spacing.item_spacing = egui::vec2(8.0, 6.0);
-        s.spacing.button_padding = egui::vec2(12.0, 5.0);
+        s.spacing.button_padding = egui::vec2(14.0, 8.0);
+        s.spacing.interact_size.y = 30.0;
         let v = &mut s.visuals;
         v.panel_fill = CHASSIS;
         v.window_fill = PANEL_BOTTOM;
         v.window_stroke = egui::Stroke::new(1.0, PANEL_EDGE);
-        v.extreme_bg_color = GROOVE;
+        v.extreme_bg_color = PANEL_TOP;
         v.faint_bg_color = PANEL_BOTTOM;
         v.override_text_color = Some(INK);
         v.selection.bg_fill = ACCENT.gamma_multiply(0.55);
@@ -139,15 +140,17 @@ pub fn install(ctx: &egui::Context) {
         for w in [&mut v.widgets.inactive, &mut v.widgets.noninteractive] {
             w.bg_fill = PANEL_TOP;
             w.weak_bg_fill = PANEL_TOP;
-            w.bg_stroke = egui::Stroke::new(1.0, EDGE_STRONG);
+            w.bg_stroke = egui::Stroke::NONE;
             w.fg_stroke = egui::Stroke::new(1.0, INK);
         }
         v.widgets.noninteractive.bg_fill = CHASSIS;
         v.widgets.noninteractive.weak_bg_fill = CHASSIS;
         v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, PANEL_EDGE);
-        v.widgets.hovered.bg_fill = HIGHLIGHT;
+        // Cases à cocher et rails : un gris plus clair que les boutons, pour rester visibles sur un panneau.
+        v.widgets.inactive.bg_fill = EDGE_STRONG;
+        v.widgets.hovered.bg_fill = TICK;
         v.widgets.hovered.weak_bg_fill = HIGHLIGHT;
-        v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, INK_DIM);
+        v.widgets.hovered.bg_stroke = egui::Stroke::NONE;
         v.widgets.active.bg_fill = PANEL_BOTTOM;
         v.widgets.active.weak_bg_fill = PANEL_BOTTOM;
         v.widgets.active.bg_stroke = egui::Stroke::new(1.0, ACCENT);
@@ -158,9 +161,9 @@ pub fn install(ctx: &egui::Context) {
             &mut v.widgets.open,
             &mut v.widgets.noninteractive,
         ] {
-            w.corner_radius = egui::CornerRadius::same(5);
+            w.corner_radius = egui::CornerRadius::same(8);
         }
         v.window_corner_radius = egui::CornerRadius::same(8);
-        v.menu_corner_radius = egui::CornerRadius::same(6);
+        v.menu_corner_radius = egui::CornerRadius::same(10);
     });
 }
