@@ -421,7 +421,7 @@ impl Rack {
             .find(|m| m.info.etat == EtatMicro::Pret && neg.in_endpoint.as_deref() == Some(&m.info.id))
             .and_then(|m| m.lien.clone());
         if brut.is_some() {
-            self.info("Cette entrée porte aussi un Micro Windows : Rack Live y lit le micro brut");
+            self.info("Cette entrée porte aussi une sortie Windows : Rack Live y lit le micro brut");
         }
         let micros = self.ouvrir_micros(neg.sample_rate);
         if let Err(e) = self.engine.start(neg, settings, dsps, micros, brut) {
@@ -524,10 +524,16 @@ impl Rack {
     pub fn out_label(&self, o: &OutPair) -> String {
         match o.micro_place() {
             None => pair_label(o.l, o.r),
-            Some(k) => match self.micros.iter().find(|m| m.info.place == k) {
-                Some(m) => format!("micro « {} »", m.info.nom),
-                None => "micro Windows absent".into(),
-            },
+            // « Sortie Windows » tout court ; numérotée s'il y en a plusieurs.
+            Some(k) => {
+                let mut places: Vec<usize> = self.micros.iter().map(|m| m.info.place).collect();
+                places.sort_unstable();
+                match places.iter().position(|p| *p == k) {
+                    Some(_) if places.len() == 1 => "Sortie Windows".into(),
+                    Some(i) => format!("Sortie Windows {}", i + 1),
+                    None => "Sortie Windows absente".into(),
+                }
+            }
         }
     }
 

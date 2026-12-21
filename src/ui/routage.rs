@@ -393,7 +393,7 @@ impl App {
             p.rect_filled(rr, 10.0, if resp.hovered() { PANEL_TOP } else { GROOVE });
             p.rect_stroke(rr, 10.0, Stroke::new(1.0, if absent { LED_RED } else { PANEL_EDGE }), egui::StrokeKind::Inside);
             let (pair, name) = match o.micro_place() {
-                Some(_) => ("Win".to_string(), self.rack.out_label(o).replacen('m', "M", 1)),
+                Some(_) => (String::new(), self.rack.out_label(o)),
                 None => (self.rack.out_label(o), if o.l == o.r { "Sortie mono".to_string() } else { "Sortie de la carte".to_string() }),
             };
             let pf = FontId::monospace(13.0);
@@ -412,7 +412,8 @@ impl App {
             let nw = p.layout_no_wrap(note.clone(), nf2.clone(), INK).size().x;
             p.text(rr.right_top() + vec2(-14.0, 20.0), Align2::RIGHT_CENTER, note, nf2, if absent || empty { RED_INK } else { INK_DIM });
             let nf = FontId::new(15.0, strong());
-            p.text(rr.left_top() + vec2(24.0 + pw, 20.0), Align2::LEFT_CENTER, fit(&p, &name, &nf, out_w - pw - nw - 48.0), nf, INK);
+            let pw = if pw > 0.0 { pw + 10.0 } else { 0.0 };
+            p.text(rr.left_top() + vec2(14.0 + pw, 20.0), Align2::LEFT_CENTER, fit(&p, &name, &nf, out_w - pw - nw - 48.0), nf, INK);
             // Qui y arrive.
             let mut x = rr.left() + 14.0;
             for k in &feeders {
@@ -450,9 +451,9 @@ impl App {
                 }
             }
             ui.separator();
-            ui.label(egui::RichText::new("Micro Windows : carte « Micro pour Discord » plus bas").size(12.0).color(INK_DIM));
+            ui.label(egui::RichText::new("Sortie Windows : carte « Sortie Windows » plus bas").size(12.0).color(INK_DIM));
         });
-        ar.hint("Montrer une autre sortie de la carte, ou créer un Micro Windows");
+        ar.hint("Montrer une autre sortie de la carte");
 
         // Début et fin d'un câble tiré.
         if let Some(port) = drag_start {

@@ -250,7 +250,7 @@ impl App {
                     let tabs: [(&str, &str, &str, u8); 5] = [
                         ("F1", "Racks", "Le rack choisi, unité par unité", 0),
                         ("F2", if narrow { "Ensemble" } else { "Vue d'ensemble" }, "Tous les racks côte à côte", 1),
-                        ("F3", "Routage", "Entrées et sorties de chaque rack, Micro Windows, alignement", 2),
+                        ("F3", "Routage", "Entrées et sorties de chaque rack, sortie Windows, alignement", 2),
                         ("F4", "Show", "Conducteur des scènes, GO et coupures · F11 : plein écran pour le concert", 3),
                         ("F5", "MIDI", "Commandes MIDI apprises : pédalier, GO, scènes, bypass, racks", 4),
                     ];

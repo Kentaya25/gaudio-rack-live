@@ -65,7 +65,7 @@ impl App {
         self.rack.relire_micros();
         match (&d, r) {
             (_, Err(e)) => {
-                self.rack.info(format!("Micro Windows : {e}"));
+                self.rack.info(format!("Sortie Windows : {e}"));
                 return;
             }
             (Demande::Installer { id, .. }, Ok(())) => {
@@ -76,9 +76,9 @@ impl App {
                     let k = self.rack.cur();
                     self.rack.send_rack_to_micro(k, place);
                 }
-                self.rack.info(format!("Micro Windows prêt : choisis « {nom} » comme micro dans Discord, OBS ou ton jeu"));
+                self.rack.info(format!("Sortie Windows prête : choisis « {nom} » comme micro dans Discord, OBS ou ton jeu"));
             }
-            (_, Ok(())) => self.rack.info("Micro Windows retiré : l'entrée est revenue à son état d'origine"),
+            (_, Ok(())) => self.rack.info("Sortie Windows retirée : l'entrée est revenue à son état d'origine"),
         }
         // Le son de Windows vient de redémarrer : hors ASIO, nos flux sont à rouvrir.
         let asio = self.rack.session.audio.host.eq_ignore_ascii_case("asio");
@@ -91,7 +91,7 @@ impl App {
     }
 
     pub(super) fn micros_section(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        ui.label(RichText::new("Micro pour Discord, OBS, jeux").font(FontId::new(15.0, strong())).color(INK));
+        ui.label(RichText::new("Sortie Windows pour Discord, OBS, jeux").font(FontId::new(15.0, strong())).color(INK));
         ui.add_space(2.0);
         ui.label(
             RichText::new("Facultatif. Envoie un rack dans une entrée Windows : les applis la choisissent comme un micro et reçoivent le son traité. Les sorties de la carte ne changent pas.")
@@ -182,8 +182,8 @@ impl App {
         }
         let plein = self.rack.micros.len() >= MAX_MICROS;
         if plein {
-            ui.label(RichText::new(format!("{MAX_MICROS} Micros Windows au maximum.")).color(INK_FAINT));
-        } else if widgets::hw_button(ui, "+ Micro Windows", None).hint("Choisir l'entrée Windows qui portera le son traité").clicked() {
+            ui.label(RichText::new(format!("{MAX_MICROS} sorties Windows au maximum.")).color(INK_FAINT));
+        } else if widgets::hw_button(ui, "+ Sortie Windows", None).hint("Choisir l'entrée Windows qui portera le son traité").clicked() {
             let pris: Vec<&str> = self.rack.micros.iter().map(|m| m.info.id.as_str()).collect();
             let entrees: Vec<Entree> = installation::entrees().into_iter().filter(|e| !pris.contains(&e.id.as_str())).collect();
             let nom = (1..)
