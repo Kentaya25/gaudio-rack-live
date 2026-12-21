@@ -1,11 +1,11 @@
-//! Plusieurs racks : onglets des racks, en-tête du rack affiché, vue d'ensemble en
-//! colonnes et page Routage (entrées, sorties, alignement des sorties).
+//! Plusieurs racks : menu d'un rack, vue d'ensemble en colonnes et page Routage
+//! (entrées, sorties, alignement des sorties).
 
 use std::sync::atomic::Ordering;
 
-use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Frame, Margin, Rect, RichText, Sense, Stroke, UiBuilder};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, UiBuilder};
 
-use super::{Action, App, View};
+use super::{Action, App};
 use crate::control::Target;
 use crate::engine;
 use crate::rack::{pair_label, RACK_COLORS};
@@ -13,12 +13,12 @@ use crate::session::OutPair;
 use crate::ui::theme::*;
 use crate::ui::widgets::{self, Hint};
 
-fn ms(samples: u32, sr: f32) -> String {
+pub(super) fn ms(samples: u32, sr: f32) -> String {
     format!("{:.1} ms", samples as f32 * 1000.0 / sr).replace('.', ",")
 }
 
 /// Raccourcit un texte pour qu'il tienne dans `max_w`.
-fn fit(p: &egui::Painter, text: &str, font: &FontId, max_w: f32) -> String {
+pub(super) fn fit(p: &egui::Painter, text: &str, font: &FontId, max_w: f32) -> String {
     let mut shown = text.to_string();
     while shown.chars().count() > 1 && p.layout_no_wrap(shown.clone(), font.clone(), INK).size().x > max_w {
         if shown.ends_with('…') {
@@ -45,7 +45,7 @@ fn toggle(ui: &mut egui::Ui, label: &str, on: bool, color: Color32, w: f32) -> e
 }
 
 impl App {
-    fn sample_rate(&self) -> f32 {
+    pub(super) fn sample_rate(&self) -> f32 {
         self.rack.engine.running.as_ref().map(|n| n.sample_rate as f32).unwrap_or(48_000.0)
     }
 
@@ -63,7 +63,7 @@ impl App {
     }
 
     /// Texte des branchements d'un rack : « Entrée 1 → 3-4 ».
-    fn route_text(&self, k: usize) -> String {
+    pub(super) fn route_text(&self, k: usize) -> String {
         let cfg = &self.rack.session.racks[k];
         let outs: Vec<String> = cfg.outs.iter().map(|o| self.rack.out_label(o)).collect();
         format!(
@@ -76,161 +76,58 @@ impl App {
     // -----------------------------------------------------------------------
     // Onglets
     // -----------------------------------------------------------------------
-    pub(super) fn rack_tabs(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        egui::Panel::top("rack_tabs")
-            .exact_size(44.0)
-            .frame(Frame::NONE.fill(CHASSIS).inner_margin(Margin::symmetric(14, 0)))
-            .show_separator_line(false)
-            .show(ui, |ui| {
-                let full = ui.max_rect().expand2(vec2(14.0, 0.0));
-                ui.painter().line_segment([full.left_bottom(), full.right_bottom()], Stroke::new(1.0, PANEL_EDGE));
-                ui.horizontal_centered(|ui| {
-                    for (view, label, hint) in [
-                        (View::Overview, "Vue d'ensemble", "Tous les racks côte à côte"),
-                        (View::Routing, "Routage", "Entrées et sorties de chaque rack, alignement des sorties"),
-                    ] {
-                        let lit = self.view == view;
-                        if widgets::hw_button(ui, label, lit.then_some(LAMP)).hint(hint).clicked() {
-                            self.view = view;
-                        }
-                    }
-                    ui.add_space(10.0);
-                    let r = ui.available_rect_before_wrap();
-                    ui.painter().line_segment([pos2(r.left(), r.top() + 10.0), pos2(r.left(), r.bottom() - 10.0)], Stroke::new(1.0, PANEL_EDGE));
-                    ui.add_space(10.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        // Toujours visible, même avec beaucoup de racks.
-                        if widgets::hw_button(ui, "+ Rack", None).hint("Ajouter un rack vide (première entrée libre)").clicked() {
-                            actions.push(Action::AddRack);
-                        }
-                        ui.add_space(8.0);
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            egui::ScrollArea::horizontal()
-                                .id_salt("rack_tabs_scroll")
-                                .auto_shrink([false, true])
-                                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-                                .show(ui, |ui| {
-                                    ui.horizontal_centered(|ui| {
-                                        for k in 0..self.rack.chains.len() {
-                                            self.rack_tab(ui, k, actions);
-                                        }
-                                    });
-                                });
-                        });
-                    });
-                });
-            });
-        self.confirm_rack_removal(ui.ctx(), actions);
-    }
-
-    fn rack_tab(&mut self, ui: &mut egui::Ui, k: usize, actions: &mut Vec<Action>) {
+    /// Menu d'un rack (clic droit sur son onglet ou sa carte).
+    pub(super) fn rack_menu(&mut self, ui: &mut egui::Ui, k: usize, actions: &mut Vec<Action>) {
         let cfg = self.rack.session.racks[k].clone();
-        let n_plugins = self.rack.chains[k].plugins.len();
-        let color = rack_color(cfg.color);
-        if let Some((rk, text)) = &mut self.renaming_rack {
-            if *rk == k {
-                let resp = ui.add(egui::TextEdit::singleline(text).desired_width(130.0).font(FontId::new(14.5, strong())));
-                if resp.lost_focus() || ui.input(|x| x.key_pressed(egui::Key::Enter)) {
-                    let t = text.clone();
-                    self.rack.rename_rack(k, &t);
-                    self.renaming_rack = None;
-                } else {
-                    resp.request_focus();
-                }
-                return;
-            }
-        }
-        let font = FontId::new(14.5, strong());
-        // Un nom très long ne mange pas toute la barre : raccourci, le nom entier s'affiche au survol.
-        let shown_name = fit(ui.painter(), &cfg.name, &font, 190.0);
-        let text_w = ui.painter().layout_no_wrap(shown_name.clone(), font.clone(), INK).size().x;
-        let marks = usize::from(cfg.mute) + usize::from(cfg.solo);
-        let w = text_w + 30.0 + marks as f32 * 16.0;
-        let (r, resp) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click());
-        let selected = self.view == View::Rack && k == self.rack.cur();
-        let p = ui.painter();
-        p.rect_filled(r, 2.0, if selected { PANEL_TOP } else if resp.hovered() { PANEL_BOTTOM } else { CHASSIS });
-        if selected {
-            p.rect_stroke(r, 2.0, Stroke::new(1.0, color.gamma_multiply(0.8)), egui::StrokeKind::Inside);
-        }
-        let lit = cfg.on && !cfg.mute;
-        p.rect_filled(Rect::from_min_size(r.min + vec2(0.0, 0.0), vec2(5.0, r.height())), 1.0, if lit { color } else { TICK });
-        p.text(pos2(r.left() + 14.0, r.center().y), Align2::LEFT_CENTER, &shown_name, font, if cfg.on { INK } else { INK_FAINT });
-        if selected && self.scroll_to_tab {
-            resp.scroll_to_me(None);
-            self.scroll_to_tab = false;
-        }
-        let mut x = r.left() + 18.0 + text_w;
-        for (on, label, c) in [(cfg.mute, "M", LED_RED), (cfg.solo, "S", LAMP)] {
-            if on {
-                p.text(pos2(x + 6.0, r.center().y), Align2::CENTER_CENTER, label, FontId::new(12.0, strong()), c);
-                x += 16.0;
-            }
-        }
-        let state = if !cfg.on { " · éteint" } else if cfg.mute { " · coupé" } else { "" };
-        let resp = resp.hint(format!(
-            "{}{state} · {} · {n_plugins} plugin{} · clic : ouvrir · double-clic : renommer · clic droit : couleur, copie, retrait",
-            cfg.name,
-            self.route_text(k),
-            if n_plugins > 1 { "s" } else { "" }
-        ));
-        if resp.clicked() {
-            actions.push(Action::SelectRack(k));
-        }
-        if resp.double_clicked() {
-            self.renaming_rack = Some((k, cfg.name.clone()));
-        }
         let n = self.rack.chains.len();
         let id = self.rack.chains[k].id;
-        resp.context_menu(|ui| {
-            if ui.button("Renommer").clicked() {
-                self.renaming_rack = Some((k, cfg.name.clone()));
-                ui.close();
-            }
-            ui.menu_button("Couleur", |ui| {
-                for c in 0..RACK_COLORS {
-                    let label = RichText::new(format!("■  {}", RACK_COLOR_NAMES[c])).color(rack_color(c));
-                    if ui.selectable_label(cfg.color == c, label).clicked() {
-                        self.rack.set_rack_color(k, c);
-                        ui.close();
-                    }
+        if ui.button("Renommer").clicked() {
+            self.renaming_rack = Some((k, cfg.name.clone()));
+            ui.close();
+        }
+        ui.menu_button("Couleur", |ui| {
+            for c in 0..RACK_COLORS {
+                let label = RichText::new(format!("■  {}", RACK_COLOR_NAMES[c])).color(rack_color(c));
+                if ui.selectable_label(cfg.color == c, label).clicked() {
+                    self.rack.set_rack_color(k, c);
+                    ui.close();
                 }
-            });
-            if ui.button("Dupliquer (mêmes plugins et réglages)").clicked() {
-                actions.push(Action::DuplicateRack(k));
-                ui.close();
-            }
-            ui.separator();
-            if ui.button(if cfg.on { "Éteindre (contourner la chaîne)" } else { "Allumer" }).clicked() {
-                actions.push(Action::RackOn(k, !cfg.on));
-                ui.close();
-            }
-            if ui.button("Apprendre une commande MIDI : allumer / éteindre").clicked() {
-                actions.push(Action::Learn(Target::RackOn(id)));
-                ui.close();
-            }
-            if ui.button("Apprendre une commande MIDI : couper").clicked() {
-                actions.push(Action::Learn(Target::RackMute(id)));
-                ui.close();
-            }
-            ui.separator();
-            if ui.add_enabled(k > 0, egui::Button::new("Déplacer à gauche")).clicked() {
-                actions.push(Action::MoveRack(k, k - 1));
-                ui.close();
-            }
-            if ui.add_enabled(k + 1 < n, egui::Button::new("Déplacer à droite")).clicked() {
-                actions.push(Action::MoveRack(k, k + 1));
-                ui.close();
-            }
-            ui.separator();
-            if ui.add_enabled(n > 1, egui::Button::new(RichText::new("Retirer le rack").color(LED_RED))).clicked() {
-                self.confirm_remove_rack = Some(k);
-                ui.close();
             }
         });
+        if ui.button("Dupliquer (mêmes plugins et réglages)").clicked() {
+            actions.push(Action::DuplicateRack(k));
+            ui.close();
+        }
+        ui.separator();
+        if ui.button(if cfg.on { "Éteindre (contourner la chaîne)" } else { "Allumer" }).clicked() {
+            actions.push(Action::RackOn(k, !cfg.on));
+            ui.close();
+        }
+        if ui.button("Apprendre une commande MIDI : allumer / éteindre").clicked() {
+            actions.push(Action::Learn(Target::RackOn(id)));
+            ui.close();
+        }
+        if ui.button("Apprendre une commande MIDI : couper").clicked() {
+            actions.push(Action::Learn(Target::RackMute(id)));
+            ui.close();
+        }
+        ui.separator();
+        if ui.add_enabled(k > 0, egui::Button::new("Déplacer à gauche")).clicked() {
+            actions.push(Action::MoveRack(k, k - 1));
+            ui.close();
+        }
+        if ui.add_enabled(k + 1 < n, egui::Button::new("Déplacer à droite")).clicked() {
+            actions.push(Action::MoveRack(k, k + 1));
+            ui.close();
+        }
+        ui.separator();
+        if ui.add_enabled(n > 1, egui::Button::new(RichText::new("Retirer le rack").color(LED_RED))).clicked() {
+            self.confirm_remove_rack = Some(k);
+            ui.close();
+        }
     }
 
-    fn confirm_rack_removal(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+    pub(super) fn confirm_rack_removal(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
         let Some(k) = self.confirm_remove_rack else { return };
         if k >= self.rack.chains.len() {
             self.confirm_remove_rack = None;
@@ -265,66 +162,6 @@ impl App {
     // -----------------------------------------------------------------------
     // En-tête du rack affiché
     // -----------------------------------------------------------------------
-    pub(super) fn rack_header(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        let k = self.rack.cur();
-        let cfg = self.rack.session.racks[k].clone();
-        let color = rack_color(cfg.color);
-        let sr = self.sample_rate();
-        let ch = &self.rack.chains[k];
-        let latency = ch.latency;
-        let added = ch.delays[..cfg.outs.len().min(ch.delays.len())].iter().copied().max().unwrap_or(0);
-        let cpu = engine::rack_cpu(&ch.controls);
-        let several = self.rack.chains.len() > 1;
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
-        let p = ui.painter().clone();
-        p.rect_filled(r, 3.0, PANEL_BOTTOM);
-        p.rect_filled(Rect::from_min_size(r.min, vec2(6.0, r.height())), 1.0, if cfg.on { color } else { TICK });
-        ui.scope_builder(UiBuilder::new().max_rect(r.shrink2(vec2(18.0, 0.0)).translate(vec2(4.0, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
-            // Commandes d'abord : elles gardent toujours leur place, les textes prennent le reste.
-            if toggle(ui, "SOLO", cfg.solo, LAMP, 48.0).hint("Solo : seuls les racks en solo sonnent").clicked() {
-                actions.push(Action::RackSolo(k, !cfg.solo));
-            }
-            if toggle(ui, "COUPER", cfg.mute, LED_RED, 62.0).hint("Coupe la sortie de ce rack").clicked() {
-                actions.push(Action::RackMute(k, !cfg.mute));
-            }
-            if toggle(ui, "ON", cfg.on, LED_GREEN, 40.0)
-                .hint("Allumé : la chaîne traite le son · éteint : le signal passe sans traitement")
-                .clicked()
-            {
-                actions.push(Action::RackOn(k, !cfg.on));
-            }
-            ui.add_space(14.0);
-            let mut detail = if cfg.on { self.route_text(k) } else { format!("Éteint · {}", self.route_text(k)) };
-            if latency > 0 {
-                detail += &format!(" · latence {}", ms(latency, sr));
-            }
-            if added > 0 {
-                detail += &format!(" · +{} pour aligner", ms(added, sr));
-            }
-            if self.rack.engine.is_running() && several {
-                detail += &format!(" · CPU {} %", (cpu * 100.0).round() as i32);
-            }
-            // Deux lignes : le nom, puis les branchements ; chacune raccourcie à la place qui reste.
-            let lr = ui.available_rect_before_wrap();
-            let name_r = Rect::from_min_size(pos2(lr.left(), r.top() + 6.0), vec2(lr.width(), 24.0));
-            let detail_r = Rect::from_min_size(pos2(lr.left(), r.top() + 30.0), vec2(lr.width(), 17.0));
-            let name_font = FontId::new(18.0, strong());
-            let small = FontId::new(13.0, egui::FontFamily::Proportional);
-            let name_resp = ui.interact(name_r, ui.scope_id().with(("rack_name", cfg.id)), Sense::click());
-            let route = ui.interact(detail_r, ui.scope_id().with(("rack_route", cfg.id)), Sense::click());
-            let p = ui.painter();
-            p.text(name_r.left_center(), Align2::LEFT_CENTER, fit(p, &cfg.name, &name_font, lr.width()), name_font, if cfg.on { INK } else { INK_DIM });
-            let detail_col = if !cfg.on { LED_AMBER } else if route.hovered() { INK } else { INK_DIM };
-            p.text(detail_r.left_center(), Align2::LEFT_CENTER, fit(p, &detail, &small, lr.width()), small, detail_col);
-            if name_resp.hint(format!("{} · double-clic : renommer", cfg.name)).double_clicked() {
-                self.renaming_rack = Some((k, cfg.name.clone()));
-            }
-            let why = if cfg.on { "" } else { "Rack éteint : le son passe sans traitement · " };
-            if route.hint(format!("{why}{detail} · clic : changer l'entrée et les sorties (page Routage)")).clicked() {
-                self.view = View::Routing;
-            }
-        });
-    }
     // -----------------------------------------------------------------------
     // Vue d'ensemble
     // -----------------------------------------------------------------------

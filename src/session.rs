@@ -104,6 +104,13 @@ pub struct RackConfig {
     pub solo: bool,
     #[serde(default)]
     pub slots: Vec<SlotConfig>,
+    /// Taille du rack à l'écran : 12 ou 24 unités (U).
+    #[serde(default = "twelve")]
+    pub units: usize,
+}
+
+fn twelve() -> usize {
+    12
 }
 
 impl RackConfig {
@@ -121,6 +128,7 @@ impl RackConfig {
             mute: false,
             solo: false,
             slots: Vec::new(),
+            units: 12,
         }
     }
 }
@@ -255,6 +263,7 @@ mod compat_tests {
         assert_eq!((r.in_gain_db, r.out_gain_db), (3.0, -6.0));
         assert_eq!(r.slots.len(), 1);
         assert_eq!(r.slots[0].uid, 7);
+        assert_eq!(r.units, 12, "rack de 12 U par défaut");
         assert!(s.slots.is_empty());
         // Une deuxième fois ne change rien.
         s.adopt_single_chain();

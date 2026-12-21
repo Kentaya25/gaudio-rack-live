@@ -6,28 +6,45 @@ use std::sync::Arc;
 
 use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, FontId, TextStyle};
 
+// Direction « Régie » : noirs neutres, filets fins, une seule couleur de sélection (bleu).
 // Châssis et façades
-pub const CHASSIS: Color32 = Color32::from_rgb(0x12, 0x12, 0x12);
-pub const CHASSIS_DEEP: Color32 = Color32::from_rgb(0x0B, 0x0B, 0x0B);
-pub const PANEL_TOP: Color32 = Color32::from_rgb(0x25, 0x25, 0x23);
-pub const PANEL_BOTTOM: Color32 = Color32::from_rgb(0x1B, 0x1B, 0x1A);
-pub const PANEL_EDGE: Color32 = Color32::from_rgb(0x33, 0x32, 0x2F);
-pub const HIGHLIGHT: Color32 = Color32::from_rgb(0x34, 0x33, 0x30);
-pub const GROOVE: Color32 = Color32::from_rgb(0x0B, 0x0B, 0x0B);
+pub const TOPBAR: Color32 = Color32::from_rgb(0x09, 0x09, 0x0A);
+pub const CHASSIS: Color32 = Color32::from_rgb(0x12, 0x12, 0x14);
+pub const CHASSIS_DEEP: Color32 = Color32::from_rgb(0x0E, 0x0E, 0x10);
+pub const PANEL_TOP: Color32 = Color32::from_rgb(0x1F, 0x1F, 0x23);
+pub const PANEL_BOTTOM: Color32 = Color32::from_rgb(0x15, 0x15, 0x17);
+pub const PANEL_EDGE: Color32 = Color32::from_rgb(0x2B, 0x2B, 0x30);
+/// Filet appuyé (boutons, cases) : plus visible que `PANEL_EDGE`.
+pub const EDGE_STRONG: Color32 = Color32::from_rgb(0x3A, 0x3A, 0x40);
+pub const HIGHLIGHT: Color32 = Color32::from_rgb(0x2A, 0x2A, 0x30);
+pub const GROOVE: Color32 = Color32::from_rgb(0x1B, 0x1B, 0x1E);
+/// Fond d'une jauge vide.
+pub const WELL: Color32 = Color32::from_rgb(0x26, 0x26, 0x2B);
 
 // Sérigraphie
-pub const INK: Color32 = Color32::from_rgb(0xF3, 0xF1, 0xEA);
-/// Texte secondaire : ≥ 5:1 sur toutes les surfaces (façades comprises).
-pub const INK_DIM: Color32 = Color32::from_rgb(0xB9, 0xB7, 0xB0);
-/// Texte discret : ≥ 4,5:1 sur le châssis et la baie (pas sur les façades).
-pub const INK_FAINT: Color32 = Color32::from_rgb(0xA5, 0xA3, 0x9C);
+pub const INK: Color32 = Color32::from_rgb(0xF2, 0xF2, 0xF2);
+/// Texte secondaire : ≥ 7:1 sur toutes les surfaces.
+pub const INK_DIM: Color32 = Color32::from_rgb(0xA6, 0xAA, 0xB2);
+/// Texte discret : ≥ 4,5:1 sur le châssis et les cartes.
+pub const INK_FAINT: Color32 = Color32::from_rgb(0x82, 0x87, 0x90);
 /// Traits et repères non textuels.
-pub const TICK: Color32 = Color32::from_rgb(0x5E, 0x5C, 0x57);
+pub const TICK: Color32 = Color32::from_rgb(0x4A, 0x4A, 0x52);
+
+// Sélection : bleu de la trichromie nuit.
+pub const ACCENT: Color32 = Color32::from_rgb(0x2F, 0x6B, 0xFF);
+/// Texte bleu lisible sur fond sombre.
+pub const ACCENT_INK: Color32 = Color32::from_rgb(0x8C, 0xAB, 0xFF);
+/// Fond d'un élément choisi.
+pub const SELECT_BG: Color32 = Color32::from_rgb(0x17, 0x20, 0x38);
 
 // LED
 pub const LED_GREEN: Color32 = Color32::from_rgb(0x27, 0xD8, 0x5E);
 pub const LED_AMBER: Color32 = Color32::from_rgb(0xF2, 0xB3, 0x3D);
 pub const LED_RED: Color32 = Color32::from_rgb(0xFF, 0x3B, 0x30);
+/// Texte rouge lisible (bouton « Couper tout » au repos).
+pub const RED_INK: Color32 = Color32::from_rgb(0xFF, 0x6A, 0x61);
+/// Encre foncée posée sur un aplat vert.
+pub const ON_GREEN: Color32 = Color32::from_rgb(0x06, 0x14, 0x0A);
 pub const LAMP: Color32 = LED_AMBER;
 
 /// Couleurs des racks : d'abord les trois encres de la trichromie Gaudio, puis des teintes
@@ -38,8 +55,8 @@ pub const RACK_PALETTE: [Color32; crate::rack::RACK_COLORS] = [
     Color32::from_rgb(0xFF, 0xE5, 0x00), // jaune
     Color32::from_rgb(0x27, 0xD8, 0x5E), // vert
     Color32::from_rgb(0x5B, 0x8C, 0xFF), // bleu
-    Color32::from_rgb(0xFF, 0x8A, 0x3D), // orange
-    Color32::from_rgb(0xA8, 0x7B, 0xFF), // violet
+    Color32::from_rgb(0xFF, 0x8A, 0x1F), // orange
+    Color32::from_rgb(0x9B, 0x6B, 0xFF), // violet
     Color32::from_rgb(0xF4, 0xF1, 0xEA), // blanc crème
 ];
 
@@ -98,13 +115,13 @@ pub fn install(ctx: &egui::Context) {
         v.extreme_bg_color = GROOVE;
         v.faint_bg_color = PANEL_BOTTOM;
         v.override_text_color = Some(INK);
-        v.selection.bg_fill = LAMP.gamma_multiply(0.45);
-        v.selection.stroke = egui::Stroke::new(1.0, LAMP);
-        v.hyperlink_color = LAMP;
+        v.selection.bg_fill = ACCENT.gamma_multiply(0.55);
+        v.selection.stroke = egui::Stroke::new(1.0, ACCENT);
+        v.hyperlink_color = ACCENT_INK;
         for w in [&mut v.widgets.inactive, &mut v.widgets.noninteractive] {
             w.bg_fill = PANEL_TOP;
             w.weak_bg_fill = PANEL_TOP;
-            w.bg_stroke = egui::Stroke::new(1.0, PANEL_EDGE);
+            w.bg_stroke = egui::Stroke::new(1.0, EDGE_STRONG);
             w.fg_stroke = egui::Stroke::new(1.0, INK);
         }
         v.widgets.noninteractive.bg_fill = CHASSIS;
@@ -115,7 +132,7 @@ pub fn install(ctx: &egui::Context) {
         v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, INK_DIM);
         v.widgets.active.bg_fill = PANEL_BOTTOM;
         v.widgets.active.weak_bg_fill = PANEL_BOTTOM;
-        v.widgets.active.bg_stroke = egui::Stroke::new(1.0, LAMP);
+        v.widgets.active.bg_stroke = egui::Stroke::new(1.0, ACCENT);
         for w in [
             &mut v.widgets.inactive,
             &mut v.widgets.hovered,
@@ -123,9 +140,9 @@ pub fn install(ctx: &egui::Context) {
             &mut v.widgets.open,
             &mut v.widgets.noninteractive,
         ] {
-            w.corner_radius = egui::CornerRadius::same(2);
+            w.corner_radius = egui::CornerRadius::same(5);
         }
-        v.window_corner_radius = egui::CornerRadius::same(2);
-        v.menu_corner_radius = egui::CornerRadius::same(2);
+        v.window_corner_radius = egui::CornerRadius::same(8);
+        v.menu_corner_radius = egui::CornerRadius::same(6);
     });
 }

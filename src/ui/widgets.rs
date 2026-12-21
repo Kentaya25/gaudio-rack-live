@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use eframe::egui::{self, pos2, vec2, Color32, FontId, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, Ui};
+use eframe::egui::{self, pos2, vec2, Color32, FontId, Painter, Pos2, Rect, Response, Sense, Stroke, Ui};
 
 use super::theme::*;
 
@@ -22,14 +22,6 @@ pub fn led(p: &Painter, c: Pos2, r: f32, color: Color32, on: bool) {
         p.circle_filled(c, r, color.gamma_multiply(0.18));
         p.circle_stroke(c, r, Stroke::new(1.0, PANEL_EDGE));
     }
-}
-
-/// Module de la chaîne : une surface plate, un filet en haut (charte Gaudio : des traits, pas des boîtes).
-/// Les marges latérales (`ear`) restent pour l'alignement, sans vis ni relief.
-pub fn rack_panel(p: &Painter, r: Rect, ear: f32) {
-    p.rect_filled(r, 0.0, PANEL_BOTTOM);
-    p.line_segment([r.left_top(), r.right_top()], Stroke::new(1.0, PANEL_EDGE.gamma_multiply(1.6)));
-    let _ = ear;
 }
 
 // ---------------------------------------------------------------------------
@@ -126,81 +118,9 @@ pub fn ladder(p: &Painter, r: Rect, m: &MeterState) {
     }
 }
 
-/// Graduations dB entre deux échelles.
-pub fn scale(p: &Painter, r: Rect) {
-    for db in [0.0, -3.0, -6.0, -12.0, -18.0, -24.0, -36.0, -48.0, -60.0] {
-        let y = r.bottom() - meter_pos(db) * r.height();
-        let label = if db == 0.0 { "0".to_string() } else { format!("{}", db as i32).replace('-', "−") };
-        p.text(pos2(r.right() - 6.0, y), egui::Align2::RIGHT_CENTER, label, FontId::monospace(10.0), INK_FAINT);
-        p.line_segment([pos2(r.right() - 3.0, y), pos2(r.right(), y)], Stroke::new(1.0, TICK));
-    }
-}
-
-/// Mini-vu-mètre horizontal (entrée/sortie d'un module).
-pub fn mini_meter(p: &Painter, r: Rect, level_linear: f32) {
-    p.rect_filled(r.expand(1.0), 1.5, GROOVE);
-    let n = 18;
-    let gap = 1.0;
-    let w = (r.width() - gap * (n as f32 - 1.0)) / n as f32;
-    let pos = meter_pos(to_db(level_linear));
-    for i in 0..n {
-        let x = r.left() + i as f32 * (w + gap);
-        let sr = Rect::from_min_size(pos2(x, r.top()), vec2(w, r.height()));
-        let frac = (i + 1) as f32 / n as f32;
-        let db = if frac > 0.40 { -24.0 + (frac - 0.40) / 0.60 * 24.0 } else { METER_FLOOR + frac / 0.40 * 36.0 };
-        let c = seg_color(db);
-        let lit = pos >= (i as f32 + 0.5) / n as f32;
-        p.rect_filled(sr, 0.5, if lit { c } else { c.gamma_multiply(0.13) });
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Commandes
 // ---------------------------------------------------------------------------
-
-/// Fader vertical : glisser, molette, double-clic pour revenir à 0 dB.
-pub fn fader(ui: &mut Ui, id: egui::Id, value: &mut f32, min: f32, max: f32, size: egui::Vec2) -> Response {
-    let (rect, mut resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
-    let _ = id;
-    let p = ui.painter_at(rect.expand(4.0));
-    let track = Rect::from_center_size(rect.center(), vec2(5.0, rect.height() - 24.0));
-    let to_y = |v: f32| track.bottom() - (v - min) / (max - min) * track.height();
-    // Repère du 0 dB (position neutre du fader).
-    let y0 = to_y(0.0f32.clamp(min, max));
-    p.line_segment([pos2(track.left() - 8.0, y0), pos2(track.right() + 8.0, y0)], Stroke::new(1.0, INK_DIM));
-
-    p.rect_filled(track, 2.5, GROOVE);
-    p.rect_stroke(track, 2.5, Stroke::new(1.0, PANEL_EDGE), egui::StrokeKind::Outside);
-
-    if resp.dragged() {
-        let dy = resp.drag_delta().y;
-        let fine = ui.input(|i| i.modifiers.shift);
-        let scale = (max - min) / track.height() * if fine { 0.2 } else { 1.0 };
-        *value = (*value - dy * scale).clamp(min, max);
-        resp.mark_changed();
-    }
-    if resp.hovered() {
-        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-        if scroll != 0.0 {
-            *value = (*value + scroll.signum() * 0.5).clamp(min, max);
-            resp.mark_changed();
-        }
-    }
-    if resp.double_clicked() {
-        *value = 0.0f32.clamp(min, max);
-        resp.mark_changed();
-    }
-
-    // Capuchon
-    let cy = to_y(*value);
-    let cap = Rect::from_center_size(pos2(track.center().x, cy), vec2(size.x.min(34.0), 22.0));
-    p.rect_filled(cap, 2.0, if resp.dragged() || resp.hovered() { INK } else { INK_DIM });
-    p.line_segment(
-        [pos2(cap.left() + 3.0, cy), pos2(cap.right() - 3.0, cy)],
-        Stroke::new(2.0, if resp.dragged() || resp.hovered() { LAMP } else { CHASSIS_DEEP }),
-    );
-    resp.hint("Glisser · Maj pour régler finement · double-clic : 0 dB")
-}
 
 /// Aide au survol : plutôt qu'une bulle par-dessus l'interface, le texte s'affiche
 /// sur la petite ligne en bas de la fenêtre, tant que la souris est sur l'élément.
@@ -228,59 +148,41 @@ pub fn take_hint(ctx: &egui::Context) -> Option<String> {
     ctx.data_mut(|d| d.remove_temp::<String>(hint_id()))
 }
 
-/// Interrupteur LED (bypass d'un module) : allumé vert = le module traite le son.
-pub fn led_switch(ui: &mut Ui, on: bool, color: Color32) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
-    let p = ui.painter();
-    let c = rect.center();
-    if resp.hovered() {
-        p.circle_filled(c, 11.0, HIGHLIGHT);
-    }
-    p.circle_stroke(c, 11.0, Stroke::new(1.0, PANEL_EDGE));
-    led(p, c, 5.0, color, on);
-    resp
-}
-
-/// Bouton : surface plate et filet ; au survol, l'encre s'inverse comme les liens du site.
+/// Bouton (direction Régie) : filet appuyé, coins arrondis, fond éclairci au survol ;
+/// allumé : aplat de sa couleur et encre foncée.
 pub fn hw_button(ui: &mut Ui, text: &str, lit: Option<Color32>) -> Response {
-    let font = FontId::new(13.0, strong());
-    let galley = ui.painter().layout_no_wrap(text.to_string(), font, INK);
-    let size = vec2(galley.size().x + 22.0, 28.0);
+    let font = FontId::new(13.5, strong());
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font.clone(), INK);
+    let size = vec2(galley.size().x + 24.0, 30.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let p = ui.painter();
     let pressed = resp.is_pointer_button_down_on();
-    let inverted = lit.is_none() && (resp.hovered() || pressed);
     let fill = match lit {
+        Some(c) if resp.hovered() => c.gamma_multiply(0.88),
         Some(c) => c,
-        None if pressed => INK_DIM,
-        None if resp.hovered() => INK,
+        None if pressed => PANEL_TOP,
+        None if resp.hovered() => HIGHLIGHT,
         None => PANEL_BOTTOM,
     };
-    p.rect_filled(rect, 2.0, fill);
-    if lit.is_none() && !inverted {
-        p.rect_stroke(rect, 2.0, Stroke::new(1.0, PANEL_EDGE.gamma_multiply(1.6)), egui::StrokeKind::Inside);
+    p.rect_filled(rect, 6.0, fill);
+    if lit.is_none() {
+        p.rect_stroke(rect, 6.0, Stroke::new(1.0, if resp.hovered() { INK_FAINT } else { EDGE_STRONG }), egui::StrokeKind::Inside);
     }
-    let text_color = if lit.is_some() || inverted { CHASSIS_DEEP } else { INK };
-    p.text(
-        rect.center() + vec2(0.0, if pressed { 1.0 } else { 0.0 }),
-        egui::Align2::CENTER_CENTER,
-        text,
-        FontId::new(13.0, strong()),
-        text_color,
-    );
+    let text_color = if lit.is_some() { CHASSIS_DEEP } else { INK };
+    p.text(rect.center() + vec2(0.0, if pressed { 1.0 } else { 0.0 }), egui::Align2::CENTER_CENTER, text, font, text_color);
     resp
 }
 
-/// Bouton de scène : numéro et nom, allumé (ambre) quand la scène est active.
+/// Bouton de scène : numéro et nom, allumé (bleu de sélection) quand la scène est active.
 pub fn scene_button(ui: &mut Ui, number: usize, name: &str, lit: bool, width: f32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 54.0), Sense::click());
     let p = ui.painter();
     // Scène active : à plat, couleur « en cours » de la charte ; sinon surface et filet.
-    p.rect_filled(rect, 2.0, if lit { LAMP } else if resp.hovered() { HIGHLIGHT } else { PANEL_BOTTOM });
+    p.rect_filled(rect, 8.0, if lit { ACCENT } else if resp.hovered() { HIGHLIGHT } else { PANEL_BOTTOM });
     if !lit {
-        p.rect_stroke(rect, 2.0, Stroke::new(1.0, PANEL_EDGE.gamma_multiply(1.6)), egui::StrokeKind::Inside);
+        p.rect_stroke(rect, 8.0, Stroke::new(1.0, if resp.hovered() { INK_FAINT } else { EDGE_STRONG }), egui::StrokeKind::Inside);
     }
-    let (num_c, name_c) = if lit { (Color32::from_rgb(0x6B, 0x45, 0x05), CHASSIS_DEEP) } else { (LAMP.gamma_multiply(0.85), INK) };
+    let (num_c, name_c) = if lit { (Color32::from_rgb(0xD6, 0xE2, 0xFF), Color32::WHITE) } else { (ACCENT_INK, INK) };
     p.text(rect.left_top() + vec2(10.0, 7.0), egui::Align2::LEFT_TOP, number.to_string(), FontId::monospace(12.0), num_c);
     // Nom tronqué proprement s'il est trop long.
     let max_w = rect.width() - 20.0;
@@ -296,11 +198,9 @@ pub fn scene_button(ui: &mut Ui, number: usize, name: &str, lit: bool, width: f3
     resp
 }
 
-/// Petite icône dessinée (triangles, croix).
+/// Petite icône dessinée (croix de fermeture).
 #[derive(Clone, Copy)]
 pub enum Icon {
-    Up,
-    Down,
     Close,
 }
 
@@ -321,12 +221,6 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, enabled: bool) -> Response {
     let c = rect.center();
     let s = 4.5;
     match icon {
-        Icon::Up => {
-            p.add(Shape::convex_polygon(vec![pos2(c.x, c.y - s), pos2(c.x + s, c.y + s * 0.6), pos2(c.x - s, c.y + s * 0.6)], col, Stroke::NONE));
-        }
-        Icon::Down => {
-            p.add(Shape::convex_polygon(vec![pos2(c.x - s, c.y - s * 0.6), pos2(c.x + s, c.y - s * 0.6), pos2(c.x, c.y + s)], col, Stroke::NONE));
-        }
         Icon::Close => {
             let st = Stroke::new(1.6, col);
             p.line_segment([pos2(c.x - s, c.y - s), pos2(c.x + s, c.y + s)], st);
@@ -338,7 +232,7 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, enabled: bool) -> Response {
 
 /// Largeur qu'occupera un `hw_button` pour ce texte (mise en page anticipée).
 pub fn hw_button_width(ui: &Ui, text: &str) -> f32 {
-    ui.painter().layout_no_wrap(text.to_string(), FontId::new(13.0, strong()), INK).size().x + 22.0
+    ui.painter().layout_no_wrap(text.to_string(), FontId::new(13.5, strong()), INK).size().x + 24.0
 }
 
 /// Barre de progression fine (jamais déformée, même à 0 %).

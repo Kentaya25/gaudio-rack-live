@@ -26,6 +26,8 @@ mod live;
 mod racks;
 #[path = "ui/micros.rs"]
 mod micros;
+#[path = "ui/regie.rs"]
+mod regie;
 
 use crate::ui::theme;
 use crate::ui::widgets::{self, Hint, Icon, MeterState};
@@ -142,6 +144,10 @@ struct App {
     /// Faire défiler la barre des onglets jusqu'au rack choisi.
     scroll_to_tab: bool,
     micro: micros::EtatPage,
+    /// Unité choisie dans la page Racks (identifiant du plugin).
+    unit_sel: Option<u64>,
+    /// Bibliothèque classée par marque (sinon par type).
+    lib_by_vendor: bool,
 }
 
 /// Pages du mode réglages.
@@ -224,6 +230,8 @@ impl App {
             confirm_remove_rack: None,
             scroll_to_tab: false,
             micro: Default::default(),
+            unit_sel: None,
+            lib_by_vendor: false,
         };
         app.start_scan(false);
         if let Some(port) = app.rack.session.midi_input.clone() {
@@ -549,16 +557,12 @@ impl eframe::App for App {
             self.apply(actions);
             return;
         }
-        self.top_bar(ui, &mut actions);
-        self.rack_tabs(ui, &mut actions);
+        self.regie_bar(ui, &mut actions);
+        self.confirm_rack_removal(ui.ctx(), &mut actions);
         self.status_bar(ui);
         self.scene_bar(ui, &mut actions);
         match self.view {
-            View::Rack => {
-                self.browser(ui, &mut actions);
-                self.master(ui, &mut actions);
-                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.rack_bay(ui, &mut actions));
-            }
+            View::Rack => self.racks_page(ui, &mut actions),
             View::Overview => {
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.overview(ui, &mut actions));
             }
