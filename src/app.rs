@@ -175,7 +175,7 @@ struct App {
 enum View {
     /// Le rack choisi : sa chaîne, ses niveaux.
     Rack,
-    /// Tous les racks en colonnes.
+    /// Page Console : tous les racks en tranches (entrée, chaîne, départs, volume).
     Overview,
     /// Entrées et sorties de chaque rack.
     Routing,
@@ -256,7 +256,7 @@ impl App {
             show_diag: false,
             banner_details: false,
             stage: false,
-            view: View::Rack,
+            view: View::Overview,
             rack_meters: Default::default(),
             renaming_rack: None,
             confirm_remove_rack: None,
@@ -599,6 +599,7 @@ impl eframe::App for App {
             self.apply(actions);
             return;
         }
+        self.nav_rail(ui);
         self.regie_bar(ui, &mut actions);
         self.confirm_rack_removal(ui.ctx(), &mut actions);
         self.status_bar(ui);

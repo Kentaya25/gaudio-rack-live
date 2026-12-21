@@ -1,4 +1,5 @@
-//! Direction « Régie » : barre du haut à onglets (F1 à F5) et page Racks rangée comme
+//! Direction « Régie » : barre des pages à gauche (F1 à F5), barre du haut avec le rack
+//! choisi, la scène et le GO, et page Rack rangée comme
 //! une vraie baie : la liste des racks et la bibliothèque à gauche, le rack en unités
 //! (12 ou 24 U) au centre, l'unité choisie à droite.
 
@@ -205,16 +206,16 @@ impl App {
             [egui::Key::F1, egui::Key::F2, egui::Key::F3, egui::Key::F4, egui::Key::F5].map(|k| i.consume_key(egui::Modifiers::NONE, k))
         });
         if keys[0] {
-            self.view = View::Rack;
-        }
-        if keys[1] {
             self.view = View::Overview;
         }
+        if keys[1] {
+            self.view = View::Rack;
+        }
         if keys[2] {
-            self.view = View::Routing;
+            self.view = View::Show;
         }
         if keys[3] {
-            self.view = View::Show;
+            self.view = View::Routing;
         }
         if keys[4] {
             self.view = View::Midi;
@@ -228,58 +229,13 @@ impl App {
                 let full = ui.max_rect().expand2(vec2(16.0, 0.0));
                 ui.painter().line_segment([full.left_bottom(), full.right_bottom()], Stroke::new(1.0, PANEL_EDGE));
                 let w = ui.available_width();
-                let narrow = w < 1500.0;
-                let tiny = w < 1200.0;
+                let narrow = w < 1420.0;
+                let tiny = w < 1110.0;
                 let bar_h = ui.max_rect().height();
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    // Marque : trois anneaux de la trichromie nuit, légèrement décalés.
-                    let (mark, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
-                    let c = mark.center();
-                    for (d, col) in [(vec2(-1.8, -1.0), Color32::from_rgb(0xFF, 0x3B, 0x30)), (vec2(1.7, -0.5), LED_GREEN), (vec2(0.2, 1.8), ACCENT)] {
-                        ui.painter().circle_stroke(c + d, 9.5, Stroke::new(2.4, col.gamma_multiply(0.92)));
-                    }
-                    ui.add_space(10.0);
-                    let (tr, _) = ui.allocate_exact_size(vec2(if tiny { 86.0 } else { 104.0 }, 40.0), Sense::hover());
-                    let p = ui.painter();
-                    p.text(pos2(tr.left(), tr.center().y - 8.0), Align2::LEFT_CENTER, "Rack Live", FontId::new(19.0, strong()), INK);
-                    p.text(pos2(tr.left(), tr.center().y + 11.0), Align2::LEFT_CENTER, "Gaudio", FontId::new(12.0, egui::FontFamily::Proportional), INK_DIM);
-                    ui.add_space(if tiny { 6.0 } else { 18.0 });
-
-                    // Onglets des pages.
-                    let tabs: [(&str, &str, &str, u8); 5] = [
-                        ("F1", "Racks", "Le rack choisi, unité par unité", 0),
-                        ("F2", if narrow { "Ensemble" } else { "Vue d'ensemble" }, "Tous les racks côte à côte", 1),
-                        ("F3", "Routage", "Entrées et sorties de chaque rack, sortie Windows, alignement", 2),
-                        ("F4", "Show", "Conducteur des scènes, GO et coupures · F11 : plein écran pour le concert", 3),
-                        ("F5", "MIDI", "Assignations MIDI : qui déclenche quoi (pédalier, GO, scènes, racks, plugins)", 4),
-                    ];
-                    for (key, label, hint, which) in tabs {
-                        let active = matches!((which, self.view), (0, View::Rack) | (1, View::Overview) | (2, View::Routing) | (3, View::Show) | (4, View::Midi));
-                        let font = FontId::new(15.0, if active { strong() } else { egui::FontFamily::Proportional });
-                        let lw = ui.painter().layout_no_wrap(label.to_string(), font.clone(), INK).size().x;
-                        let kw = if tiny { 0.0 } else { 24.0 };
-                        let (r, resp) = ui.allocate_exact_size(vec2(lw + kw + (if tiny { 20.0 } else { 28.0 }), bar_h), Sense::click());
-                        let p = ui.painter();
-                        let ink = if active || resp.hovered() { INK } else { INK_DIM };
-                        let x0 = r.left() + if tiny { 10.0 } else { 14.0 };
-                        if !tiny {
-                            p.text(pos2(x0, r.center().y), Align2::LEFT_CENTER, key, FontId::monospace(11.0), INK_FAINT);
-                        }
-                        p.text(pos2(x0 + kw, r.center().y), Align2::LEFT_CENTER, label, font, ink);
-                        if active {
-                            p.rect_filled(Rect::from_min_max(pos2(r.left() + 4.0, r.bottom() - 3.0), pos2(r.right() - 4.0, r.bottom())), 1.0, ACCENT);
-                        }
-                        if resp.hint(format!("{hint} ({key})")).clicked() {
-                            match which {
-                                0 => self.view = View::Rack,
-                                1 => self.view = View::Overview,
-                                2 => self.view = View::Routing,
-                                3 => self.view = View::Show,
-                                _ => self.view = View::Midi,
-                            }
-                        }
-                    }
+                    self.rack_chip(ui, tiny);
+                    let _ = bar_h;
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 10.0;
@@ -325,14 +281,18 @@ impl App {
                             actions.push(Action::Run(Target::Next));
                         }
                         if !tiny {
-                            let (sr, sresp) = ui.allocate_exact_size(vec2(if narrow { 130.0 } else { 170.0 }, 42.0), Sense::click());
+                            let (box_r, sresp) = ui.allocate_exact_size(vec2(if narrow { 150.0 } else { 196.0 }, 42.0), Sense::click());
                             let p = ui.painter();
+                            // Jaune = les scènes, partout dans l'appli.
+                            p.rect_filled(box_r, 8.0, if sresp.hovered() { Color32::from_rgb(0x2C, 0x28, 0x0D) } else { Color32::from_rgb(0x22, 0x1F, 0x0A) });
+                            p.rect_stroke(box_r, 8.0, Stroke::new(1.0, Color32::from_rgb(0x5A, 0x52, 0x10)), egui::StrokeKind::Inside);
+                            let sr = box_r.shrink2(vec2(12.0, 0.0));
                             let top = match active {
                                 Some(a) => format!("SCÈNE {} / {n}", a + 1),
                                 None if n == 0 => "SCÈNES".to_string(),
                                 None => format!("{n} SCÈNE{}", if n > 1 { "S" } else { "" }),
                             };
-                            p.text(pos2(sr.left(), sr.center().y - 9.0), Align2::LEFT_CENTER, top, FontId::new(11.0, strong()), ACCENT_INK);
+                            p.text(pos2(sr.left(), sr.center().y - 9.0), Align2::LEFT_CENTER, top, FontId::new(11.0, strong()), Color32::from_rgb(0xFF, 0xE5, 0x00));
                             let cur = active.map(|a| self.rack.session.snapshots[a].name.clone()).unwrap_or_else(|| if n == 0 { "aucune".into() } else { "aucune rappelée".into() });
                             let nf = FontId::new(14.0, strong());
                             let shown = fit(p, &cur, &nf, sr.width());
@@ -345,7 +305,7 @@ impl App {
                                     p.text(pos2(sr.left() + used + 6.0, sr.center().y + 9.0), Align2::LEFT_CENTER, t, small, INK_DIM);
                                 }
                             }
-                            if sresp.hint("Scène en cours et suivante · clic : page Show (F4)").clicked() {
+                            if sresp.hint("Scène en cours et suivante · clic : page Scènes (F3)").clicked() {
                                 self.view = View::Show;
                             }
                         }
@@ -356,6 +316,113 @@ impl App {
                         self.audio_box(ui, actions, narrow);
                     });
                 });
+            });
+    }
+
+    /// Le rack choisi, visible sur toutes les pages : clic pour en choisir un autre.
+    fn rack_chip(&mut self, ui: &mut egui::Ui, tiny: bool) {
+        let n = self.rack.chains.len();
+        if n == 0 {
+            return;
+        }
+        let k = self.rack.cur();
+        let cfg = &self.rack.session.racks[k];
+        let (name, color) = (cfg.name.clone(), rack_color(cfg.color));
+        let nf = FontId::new(17.0, strong());
+        let cap_w = if tiny { 0.0 } else { 92.0 };
+        let nw = ui.painter().layout_no_wrap(name.clone(), nf.clone(), INK).size().x.min(260.0);
+        let (r, resp) = ui.allocate_exact_size(vec2(cap_w + nw + 58.0, 42.0), Sense::click());
+        let p = ui.painter();
+        p.rect_filled(r, 10.0, if resp.hovered() { PANEL_TOP } else { PANEL_BOTTOM });
+        p.rect_stroke(r, 10.0, Stroke::new(1.0, PANEL_EDGE), egui::StrokeKind::Inside);
+        let mut x = r.left() + 14.0;
+        if !tiny {
+            p.text(pos2(x, r.center().y), Align2::LEFT_CENTER, "RACK CHOISI", FontId::new(10.0, strong()), INK_FAINT);
+            x += cap_w;
+        }
+        p.circle_filled(pos2(x + 4.0, r.center().y), 5.0, color);
+        p.text(pos2(x + 16.0, r.center().y), Align2::LEFT_CENTER, fit(p, &name, &nf, nw), nf, INK);
+        super::ensemble::caret(p, pos2(r.right() - 16.0, r.center().y), INK_DIM);
+        let resp = resp.hint("Le rack choisi : c'est lui que montrent les pages Rack et Patch · clic : en choisir un autre (Ctrl+Tab)");
+        let names: Vec<(String, Color32)> = self.rack.session.racks.iter().map(|c| (c.name.clone(), rack_color(c.color))).collect();
+        egui::Popup::menu(&resp).show(|ui| {
+            for (j, (nm, col)) in names.into_iter().enumerate() {
+                if ui.selectable_label(j == k, egui::RichText::new(format!("●  {nm}")).color(if j == k { INK } else { col })).clicked() {
+                    self.rack.set_current(j);
+                }
+            }
+        });
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::Tab)) {
+            self.rack.set_current((k + 1) % n);
+        }
+    }
+
+    /// Barre des pages, à gauche sur toute la hauteur : la marque, les pages, puis Réglages et Jouer.
+    pub(super) fn nav_rail(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::left("nav_rail")
+            .exact_size(84.0)
+            .resizable(false)
+            .frame(Frame::NONE.fill(TOPBAR))
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                let full = ui.max_rect();
+                ui.painter().line_segment([full.right_top(), full.right_bottom()], Stroke::new(1.0, PANEL_EDGE));
+                let cx = full.center().x;
+                // Marque : trois disques de la trichromie, décalés.
+                let c = pos2(cx, full.top() + 34.0);
+                for (d, col) in [(vec2(-4.0, -2.5), Color32::from_rgb(0x00, 0xAE, 0xEF)), (vec2(4.0, -2.5), Color32::from_rgb(0xEC, 0x00, 0x8C)), (vec2(0.0, 4.0), Color32::from_rgb(0xFF, 0xE5, 0x00))] {
+                    ui.painter().circle_filled(c + d, 9.0, col.gamma_multiply(0.85));
+                }
+                ui.painter().text(pos2(cx, full.top() + 62.0), Align2::CENTER_CENTER, "Rack Live", FontId::new(11.0, strong()), INK_DIM);
+                let pages: [(View, &str, &str, &str); 5] = [
+                    (View::Overview, "Console", "F1", "Tous les racks en tranches : entrée, chaîne, départs, volume"),
+                    (View::Rack, "Rack", "F2", "Le rack choisi en détail, et la bibliothèque de plugins"),
+                    (View::Show, "Scènes", "F3", "Conducteur des scènes, GO, ce qui change"),
+                    (View::Routing, "Patch", "F4", "Qui entre où, qui sort où, sortie Windows, alignement"),
+                    (View::Midi, "MIDI", "F5", "Assignations : pédalier, GO, scènes, racks, plugins"),
+                ];
+                let mut y = full.top() + 92.0;
+                for (v, label, key, hint) in pages {
+                    let r = Rect::from_center_size(pos2(cx, y + 30.0), vec2(72.0, 58.0));
+                    let resp = ui.interact(r, egui::Id::unique(("rail", label)), Sense::click());
+                    let active = self.view == v;
+                    let p = ui.painter();
+                    if active {
+                        p.rect_filled(r, 10.0, SELECT_BG);
+                        p.rect_filled(Rect::from_min_size(pos2(full.left(), r.top() + 10.0), vec2(3.0, r.height() - 20.0)), 1.5, ACCENT);
+                    } else if resp.hovered() {
+                        p.rect_filled(r, 10.0, PANEL_BOTTOM);
+                    }
+                    p.text(pos2(cx, r.center().y - 8.0), Align2::CENTER_CENTER, label, FontId::new(14.0, strong()), if active || resp.hovered() { INK } else { INK_DIM });
+                    p.text(pos2(cx, r.center().y + 12.0), Align2::CENTER_CENTER, key, FontId::monospace(10.0), if active { ACCENT_INK } else { INK_FAINT });
+                    if resp.hint(format!("{hint} ({key})")).clicked() {
+                        self.view = v;
+                    }
+                    y += 66.0;
+                }
+                let bottom: [(&str, &str); 2] = [("Réglages", "Carte son, pilote, tampon, plugins"), ("Jouer", "Plein écran pour le concert, verrouillable (F11)")];
+                let mut y = full.bottom() - 2.0 * 66.0 - 8.0;
+                for (label, hint) in bottom {
+                    let r = Rect::from_center_size(pos2(cx, y + 30.0), vec2(72.0, 58.0));
+                    let resp = ui.interact(r, egui::Id::unique(("rail", label)), Sense::click());
+                    let p = ui.painter();
+                    let play = label == "Jouer";
+                    if resp.hovered() {
+                        p.rect_filled(r, 10.0, PANEL_BOTTOM);
+                    }
+                    p.text(pos2(cx, r.center().y - 8.0), Align2::CENTER_CENTER, label, FontId::new(14.0, strong()), if play { LED_GREEN } else if resp.hovered() { INK } else { INK_DIM });
+                    p.text(pos2(cx, r.center().y + 12.0), Align2::CENTER_CENTER, if play { "F11" } else { "" }, FontId::monospace(10.0), INK_FAINT);
+                    if resp.hint(hint).clicked() {
+                        if play {
+                            let ctx = ui.ctx().clone();
+                            self.set_stage(&ctx, true);
+                        } else {
+                            self.draft = self.rack.session.audio.clone();
+                            self.show_settings = true;
+                        }
+                    }
+                    y += 66.0;
+                }
             });
     }
 
