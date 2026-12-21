@@ -27,8 +27,6 @@ pub const INK: Color32 = Color32::from_rgb(0xF2, 0xF2, 0xF2);
 pub const INK_DIM: Color32 = Color32::from_rgb(0xA6, 0xAA, 0xB2);
 /// Texte discret : ≥ 4,5:1 sur le châssis et les cartes.
 pub const INK_FAINT: Color32 = Color32::from_rgb(0x82, 0x87, 0x90);
-/// Traits et repères non textuels.
-pub const TICK: Color32 = Color32::from_rgb(0x4A, 0x4A, 0x52);
 
 // Sélection : bleu de la trichromie nuit.
 pub const ACCENT: Color32 = Color32::from_rgb(0x2F, 0x6B, 0xFF);

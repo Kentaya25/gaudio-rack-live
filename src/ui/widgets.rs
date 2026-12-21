@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use eframe::egui::{self, pos2, vec2, Color32, FontId, Painter, Pos2, Rect, Response, Sense, Stroke, Ui};
+use eframe::egui::{self, vec2, Color32, FontId, Painter, Pos2, Rect, Response, Sense, Stroke, Ui};
 
 use super::theme::*;
 
@@ -71,16 +71,6 @@ impl MeterState {
     }
 }
 
-/// Échelle non linéaire : plus de précision en haut, comme une console.
-pub fn meter_pos(db: f32) -> f32 {
-    let db = db.clamp(METER_FLOOR, 0.0);
-    if db > -24.0 {
-        0.40 + 0.60 * (db + 24.0) / 24.0
-    } else {
-        0.40 * (db - METER_FLOOR) / (-24.0 - METER_FLOOR)
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Commandes
 // ---------------------------------------------------------------------------
@@ -133,38 +123,6 @@ pub fn hw_button(ui: &mut Ui, text: &str, lit: Option<Color32>) -> Response {
     }
     let text_color = if lit.is_some() { CHASSIS_DEEP } else { INK };
     p.text(rect.center() + vec2(0.0, if pressed { 1.0 } else { 0.0 }), egui::Align2::CENTER_CENTER, text, font, text_color);
-    resp
-}
-
-/// Petite icône dessinée (croix de fermeture).
-#[derive(Clone, Copy)]
-pub enum Icon {
-    Close,
-}
-
-pub fn icon_button(ui: &mut Ui, icon: Icon, enabled: bool) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(24.0, 24.0), if enabled { Sense::click() } else { Sense::hover() });
-    let p = ui.painter();
-    let hovered = enabled && resp.hovered();
-    if hovered {
-        p.rect_filled(rect, 3.0, HIGHLIGHT);
-    }
-    let col = if !enabled {
-        TICK.gamma_multiply(0.7)
-    } else if hovered {
-        INK
-    } else {
-        INK_DIM
-    };
-    let c = rect.center();
-    let s = 4.5;
-    match icon {
-        Icon::Close => {
-            let st = Stroke::new(1.6, col);
-            p.line_segment([pos2(c.x - s, c.y - s), pos2(c.x + s, c.y + s)], st);
-            p.line_segment([pos2(c.x + s, c.y - s), pos2(c.x - s, c.y + s)], st);
-        }
-    }
     resp
 }
 
