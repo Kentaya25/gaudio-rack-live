@@ -284,7 +284,7 @@ impl App {
             p.rect_stroke(rr, 10.0, Stroke::new(1.0, if absent { LED_RED } else { PANEL_EDGE }), egui::StrokeKind::Inside);
             let (num, kind) = input_label(*l, *r);
             p.text(rr.left_top() + vec2(14.0, 20.0), Align2::LEFT_CENTER, format!("Entrée {num}"), FontId::new(16.0, strong()), INK);
-            p.text(rr.right_top() + vec2(-14.0, 20.0), Align2::RIGHT_CENTER, if absent { "absente" } else { kind }, FontId::new(11.0, egui::FontFamily::Proportional), if absent { RED_INK } else { INK_DIM });
+            p.text(rr.right_top() + vec2(-14.0, 20.0), Align2::RIGHT_CENTER, if absent { "absente" } else { kind }, FontId::new(12.0, egui::FontFamily::Proportional), if absent { RED_INK } else { INK_DIM });
             let mut st = MeterState::default();
             for k in &users {
                 if let Some((lv, hd)) = meters.get(&racks[*k].id) {
@@ -346,7 +346,7 @@ impl App {
             } else {
                 ("ON", LED_GREEN, ON_GREEN)
             };
-            let cf = FontId::new(10.0, strong());
+            let cf = FontId::new(12.0, strong());
             let cw = p.layout_no_wrap(state.to_string(), cf.clone(), INK).size().x + 12.0;
             let chip = Rect::from_min_size(pos2(rr.right() - 14.0 - cw, rr.top() + 15.0), vec2(cw, 17.0));
             p.rect_filled(chip, 3.0, chip_bg);
@@ -360,7 +360,7 @@ impl App {
             if added > 0 && self.rack.session.align_outputs {
                 info += &format!(" · +{}", ms(added, sr));
             }
-            let inf = FontId::monospace(11.0);
+            let inf = FontId::monospace(12.0);
             p.text(pos2(rr.left() + 20.0, rr.top() + 52.0), Align2::LEFT_CENTER, fit(&p, &info, &inf, rack_w - 34.0), inf, INK_DIM);
             if resp.drag_started() {
                 let side = resp.interact_pointer_pos().map_or(true, |pp| pp.x < rr.center().x);
@@ -408,7 +408,7 @@ impl App {
             } else {
                 String::new()
             };
-            let nf2 = FontId::new(11.0, egui::FontFamily::Proportional);
+            let nf2 = FontId::new(12.0, egui::FontFamily::Proportional);
             let nw = p.layout_no_wrap(note.clone(), nf2.clone(), INK).size().x;
             p.text(rr.right_top() + vec2(-14.0, 20.0), Align2::RIGHT_CENTER, note, nf2, if absent || empty { RED_INK } else { INK_DIM });
             let nf = FontId::new(15.0, strong());
@@ -417,7 +417,7 @@ impl App {
             // Qui y arrive.
             let mut x = rr.left() + 14.0;
             for k in &feeders {
-                let cf = FontId::new(11.0, egui::FontFamily::Proportional);
+                let cf = FontId::new(12.0, egui::FontFamily::Proportional);
                 let label = fit(&p, &racks[*k].name, &cf, 110.0);
                 let tw = p.layout_no_wrap(label.clone(), cf.clone(), INK).size().x;
                 let chip = Rect::from_min_size(pos2(x, rr.top() + 42.0), vec2(tw + 24.0, 20.0));

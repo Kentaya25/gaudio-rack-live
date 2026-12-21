@@ -189,7 +189,7 @@ impl App {
             });
             ui.add_space(10.0);
         };
-        ui.label(RichText::new("CE QUI PEUT DÉCLENCHER").size(11.0).strong().color(INK_DIM));
+        ui.label(RichText::new("CE QUI PEUT DÉCLENCHER").size(12.0).strong().color(INK_DIM));
         ui.add_space(6.0);
         card(ui, &mut |ui| {
             let cur = self.midi.as_ref().map(|m| m.port_name.clone());
@@ -226,7 +226,7 @@ impl App {
             }
         });
         card(ui, &mut |ui| {
-            ui.label(RichText::new("DERNIER MESSAGE REÇU").size(11.0).strong().color(INK_DIM));
+            ui.label(RichText::new("DERNIER MESSAGE REÇU").size(12.0).strong().color(INK_DIM));
             ui.add_space(4.0);
             match &self.midi_last {
                 Some((msg, t)) => {
@@ -256,7 +256,7 @@ impl App {
             ui.label(RichText::new("Sur tous les canaux : pratique avec un pédalier qui envoie des numéros de programme.").size(12.0).color(INK_DIM));
         });
         card(ui, &mut |ui| {
-            ui.label(RichText::new("AU CLAVIER DE L'ORDI").size(11.0).strong().color(INK_DIM));
+            ui.label(RichText::new("AU CLAVIER DE L'ORDI").size(12.0).strong().color(INK_DIM));
             ui.add_space(4.0);
             for (k, v) in [
                 ("Espace · Page suiv. · →", "GO"),
@@ -299,7 +299,7 @@ impl App {
                     last = g;
                     ui.add_space(if g == group_rank(kind_of(list[0].target)) { 0.0 } else { 6.0 });
                     let n = list.iter().filter(|x| group_rank(kind_of(x.target)) == g).count();
-                    ui.label(RichText::new(format!("{} · {n}", titles[g].to_uppercase())).size(11.0).strong().color(INK_DIM));
+                    ui.label(RichText::new(format!("{} · {n}", titles[g].to_uppercase())).size(12.0).strong().color(INK_DIM));
                 }
                 let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 54.0), Sense::click());
                 let pp = ui.painter();
@@ -315,7 +315,7 @@ impl App {
                 pp.text(pos2(tr.right() + 16.0, row.center().y), Align2::CENTER_CENTER, "›", FontId::new(18.0, strong()), INK_FAINT);
                 // Famille.
                 let (label, c) = chip(kind);
-                let cf = FontId::new(10.0, strong());
+                let cf = FontId::new(12.0, strong());
                 let cw = pp.layout_no_wrap(label.to_string(), cf.clone(), INK).size().x + 14.0;
                 let cr = Rect::from_min_size(pos2(tr.right() + 32.0, row.center().y - 10.0), vec2(cw, 20.0));
                 pp.rect_filled(cr, 4.0, c.gamma_multiply(0.18));
@@ -325,7 +325,7 @@ impl App {
                     Kind::Go | Kind::Previous | Kind::Scene => "à chaque appui",
                     Kind::MuteAll | Kind::RackOn | Kind::RackMute | Kind::Bypass => "bascule à chaque appui",
                 };
-                let hf = FontId::new(11.5, egui::FontFamily::Proportional);
+                let hf = FontId::new(12.0, egui::FontFamily::Proportional);
                 let hw = if row.width() > 560.0 { pp.layout_no_wrap(how.to_string(), hf.clone(), INK).size().x + 16.0 } else { 0.0 };
                 let af = FontId::new(15.0, strong());
                 let action = if gone { format!("{} (retiré)", self.target_label(b.target)) } else { self.target_label(b.target) };
@@ -386,7 +386,7 @@ impl App {
         };
         let step = |ui: &mut egui::Ui, n: &str, title: &str| {
             ui.add_space(12.0);
-            ui.label(RichText::new(format!("{n} · {title}")).size(11.5).strong().color(INK_DIM));
+            ui.label(RichText::new(format!("{n} · {title}")).size(12.0).strong().color(INK_DIM));
             ui.add_space(4.0);
         };
         let mut save = false;
@@ -442,7 +442,7 @@ impl App {
                         pp.rect_filled(r, 8.0, if on { SELECT_BG } else if resp.hovered() { PANEL_TOP } else { GROOVE });
                         pp.rect_stroke(r, 8.0, Stroke::new(if on { 1.5 } else { 1.0 }, if on { ACCENT } else { PANEL_EDGE }), egui::StrokeKind::Inside);
                         pp.text(pos2(r.left() + 12.0, r.top() + 15.0), Align2::LEFT_CENTER, *label, FontId::new(13.5, strong()), INK);
-                        pp.text(pos2(r.left() + 12.0, r.top() + 31.0), Align2::LEFT_CENTER, *ex, FontId::new(11.0, egui::FontFamily::Proportional), INK_DIM);
+                        pp.text(pos2(r.left() + 12.0, r.top() + 31.0), Align2::LEFT_CENTER, *ex, FontId::new(12.0, egui::FontFamily::Proportional), INK_DIM);
                         if resp.clicked() {
                             d.kind = *k;
                         }

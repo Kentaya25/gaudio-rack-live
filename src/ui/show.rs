@@ -117,7 +117,7 @@ impl App {
         let next = control::next_scene(active, n);
         cap(&p, r.left_top() + vec2(2.0, 8.0), Align2::LEFT_CENTER, &format!("Conducteur · {n} scène{}", if n > 1 { "s" } else { "" }));
         if self.stage {
-            p.text(r.right_top() + vec2(-2.0, 8.0), Align2::RIGHT_CENTER, "1 à 9 : rappel direct", FontId::new(11.0, egui::FontFamily::Proportional), INK_FAINT);
+            p.text(r.right_top() + vec2(-2.0, 8.0), Align2::RIGHT_CENTER, "1 à 9 : rappel direct", FontId::new(12.0, egui::FontFamily::Proportional), INK_FAINT);
         } else {
             let br = Rect::from_min_max(pos2(r.right() - 118.0, r.top() - 3.0), pos2(r.right(), r.top() + 19.0));
             if small_button(ui, br, egui::Id::unique("show_full"), "Plein écran · F11", None)
@@ -156,7 +156,7 @@ impl App {
                 let num_c = if lit { ACCENT_INK } else if past { INK_FAINT } else { INK_DIM };
                 pp.text(pos2(row.left() + 16.0, row.center().y), Align2::LEFT_CENTER, (i + 1).to_string(), FontId::monospace(20.0), num_c);
                 let trig = control::trigger_of(&self.rack.session.midi_bindings, Target::Scene(i)).map(short_trigger);
-                let tw = trig.as_ref().map_or(0.0, |t| pp.layout_no_wrap(t.clone(), FontId::monospace(11.0), INK).size().x + 12.0);
+                let tw = trig.as_ref().map_or(0.0, |t| pp.layout_no_wrap(t.clone(), FontId::monospace(12.0), INK).size().x + 12.0);
                 let tx = row.left() + 52.0;
                 let maxw = row.right() - tx - 12.0 - tw;
                 let note = s.note.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string();
@@ -187,7 +187,7 @@ impl App {
                     pp.text(pos2(tx, row.center().y + 13.0), Align2::LEFT_CENTER, fit(pp, &note, &sf, maxw), sf, INK_DIM);
                 }
                 if let Some(t) = trig {
-                    pp.text(pos2(row.right() - 12.0, row.center().y), Align2::RIGHT_CENTER, t, FontId::monospace(11.0), INK_DIM);
+                    pp.text(pos2(row.right() - 12.0, row.center().y), Align2::RIGHT_CENTER, t, FontId::monospace(12.0), INK_DIM);
                 }
                 let resp = resp.hint("Clic : rappeler · double-clic : renommer · clic droit : modifier, MIDI, déplacer, supprimer");
                 if resp.clicked() {

@@ -5,7 +5,7 @@ use eframe::egui::{self, vec2, FontId, RichText};
 
 use super::{Action, App};
 use crate::control::Target;
-use crate::rack::{pair_label, RACK_COLORS};
+use crate::rack::RACK_COLORS;
 use crate::ui::theme::*;
 use crate::ui::widgets;
 
@@ -43,17 +43,6 @@ impl App {
             }
             None => (need_in.max(8), need_out.max(8)),
         }
-    }
-
-    /// Texte des branchements d'un rack : « Entrée 1 → 3-4 ».
-    pub(super) fn route_text(&self, k: usize) -> String {
-        let cfg = &self.rack.session.racks[k];
-        let outs: Vec<String> = cfg.outs.iter().map(|o| self.rack.out_label(o)).collect();
-        format!(
-            "Entrée {} · {}",
-            pair_label(cfg.in_l, cfg.in_r),
-            if outs.is_empty() { "aucune sortie".to_string() } else { format!("sortie {}", outs.join(", ")) }
-        )
     }
 
     // -----------------------------------------------------------------------

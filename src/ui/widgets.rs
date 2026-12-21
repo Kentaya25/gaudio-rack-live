@@ -48,6 +48,13 @@ pub struct MeterState {
     pub clip: bool,
 }
 
+impl MeterState {
+    /// Un état figé, pour dessiner un niveau déjà connu.
+    pub fn at(level: f32, hold: f32) -> Self {
+        MeterState { level, hold, ..Default::default() }
+    }
+}
+
 impl Default for MeterState {
     fn default() -> Self {
         MeterState { level: -120.0, hold: -120.0, hold_at: Instant::now(), last: Instant::now(), clip: false }
