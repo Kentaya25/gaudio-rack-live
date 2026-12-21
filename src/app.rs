@@ -28,6 +28,8 @@ mod racks;
 mod micros;
 #[path = "ui/regie.rs"]
 mod regie;
+#[path = "ui/ensemble.rs"]
+mod ensemble;
 
 use crate::ui::theme;
 use crate::ui::widgets::{self, Hint, Icon, MeterState};

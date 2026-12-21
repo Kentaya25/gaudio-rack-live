@@ -1,13 +1,11 @@
 //! Plusieurs racks : menu d'un rack, vue d'ensemble en colonnes et page Routage
 //! (entrées, sorties, alignement des sorties).
 
-use std::sync::atomic::Ordering;
 
-use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, UiBuilder};
+use eframe::egui::{self, vec2, FontId, RichText, Sense, UiBuilder};
 
 use super::{Action, App};
 use crate::control::Target;
-use crate::engine;
 use crate::rack::{pair_label, RACK_COLORS};
 use crate::session::OutPair;
 use crate::ui::theme::*;
@@ -29,19 +27,6 @@ pub(super) fn fit(p: &egui::Painter, text: &str, font: &FontId, max_w: f32) -> S
         shown.push('…');
     }
     shown
-}
-
-/// Petit interrupteur carré (ON, M, S) : allumé dans sa couleur.
-fn toggle(ui: &mut egui::Ui, label: &str, on: bool, color: Color32, w: f32) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
-    let p = ui.painter();
-    let fill = if on { color } else if resp.hovered() { HIGHLIGHT } else { PANEL_TOP };
-    p.rect_filled(r, 2.0, fill);
-    if !on {
-        p.rect_stroke(r, 2.0, Stroke::new(1.0, PANEL_EDGE), egui::StrokeKind::Inside);
-    }
-    p.text(r.center(), Align2::CENTER_CENTER, label, FontId::new(12.5, strong()), if on { CHASSIS_DEEP } else { INK_DIM });
-    resp
 }
 
 impl App {
@@ -162,177 +147,6 @@ impl App {
     // -----------------------------------------------------------------------
     // En-tête du rack affiché
     // -----------------------------------------------------------------------
-    // -----------------------------------------------------------------------
-    // Vue d'ensemble
-    // -----------------------------------------------------------------------
-    pub(super) fn overview(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        let area = ui.max_rect();
-        ui.painter().rect_filled(area, 0.0, CHASSIS_DEEP);
-        let inner = area.shrink(14.0);
-        let col_w = 184.0;
-        let n = self.rack.chains.len();
-        ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
-            egui::ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| {
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    for k in 0..n {
-                        let (r, _) = ui.allocate_exact_size(vec2(col_w, inner.height() - 14.0), Sense::hover());
-                        ui.scope_builder(UiBuilder::new().max_rect(r).layout(egui::Layout::top_down(egui::Align::Min)), |ui| self.overview_column(ui, k, r, actions));
-                    }
-                    let (r, resp) = ui.allocate_exact_size(vec2(col_w * 0.7, inner.height() - 14.0), Sense::click());
-                    let p = ui.painter();
-                    let dash = Stroke::new(1.0, if resp.hovered() { INK_DIM } else { TICK });
-                    p.add(egui::Shape::dashed_line(&[r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()], dash, 6.0, 5.0));
-                    p.text(r.center(), Align2::CENTER_CENTER, "+ Rack", FontId::new(16.0, strong()), if resp.hovered() { INK } else { INK_DIM });
-                    if resp.hint("Ajouter un rack vide (première entrée libre)").clicked() {
-                        actions.push(Action::AddRack);
-                    }
-                });
-            });
-        });
-    }
-
-    fn overview_column(&mut self, ui: &mut egui::Ui, k: usize, r: Rect, actions: &mut Vec<Action>) {
-        let cfg = self.rack.session.racks[k].clone();
-        let color = rack_color(cfg.color);
-        let sr = self.sample_rate();
-        let p = ui.painter().clone();
-        let current = k == self.rack.cur();
-        p.rect_filled(r, 3.0, PANEL_BOTTOM);
-        p.rect_stroke(r, 3.0, Stroke::new(1.0, if current { color.gamma_multiply(0.7) } else { PANEL_EDGE }), egui::StrokeKind::Inside);
-        p.rect_filled(Rect::from_min_size(r.min, vec2(r.width(), 6.0)), 2.0, if cfg.on { color } else { TICK });
-
-        // Nom (clic : ouvrir le rack) et branchements.
-        let name_r = Rect::from_min_size(r.min + vec2(10.0, 12.0), vec2(r.width() - 20.0, 26.0));
-        let resp = ui.interact(name_r, ui.scope_id().with(("ov_name", k)), Sense::click());
-        let font = FontId::new(16.5, strong());
-        p.text(name_r.left_center(), Align2::LEFT_CENTER, fit(&p, &cfg.name, &font, name_r.width()), font, if resp.hovered() { color } else if cfg.on { INK } else { INK_FAINT });
-        if resp.hint("Clic : ouvrir ce rack").clicked() {
-            actions.push(Action::SelectRack(k));
-        }
-        let small = FontId::new(12.0, egui::FontFamily::Proportional);
-        let outs: Vec<String> = cfg.outs.iter().map(|o| self.rack.out_label(o)).collect();
-        if cfg.on {
-            p.text(r.left_top() + vec2(10.0, 44.0), Align2::LEFT_TOP, format!("Entrée {}", pair_label(cfg.in_l, cfg.in_r)), small.clone(), INK_DIM);
-        } else {
-            p.text(r.left_top() + vec2(10.0, 44.0), Align2::LEFT_TOP, "Éteint : sans traitement", small.clone(), LED_AMBER);
-        }
-        p.text(
-            r.left_top() + vec2(10.0, 60.0),
-            Align2::LEFT_TOP,
-            fit(&p, &format!("Sortie {}", if outs.is_empty() { "aucune".into() } else { outs.join(", ") }), &small, r.width() - 20.0),
-            small.clone(),
-            INK_DIM,
-        );
-
-        // ON, coupure, solo.
-        let bar = Rect::from_min_size(r.left_top() + vec2(10.0, 82.0), vec2(r.width() - 20.0, 24.0));
-        ui.scope_builder(UiBuilder::new().max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let w = (bar.width() - 12.0) / 3.0;
-            if toggle(ui, "ON", cfg.on, LED_GREEN, w).hint("Allumé : la chaîne traite le son · éteint : le signal passe sans traitement").clicked() {
-                actions.push(Action::RackOn(k, !cfg.on));
-            }
-            if toggle(ui, "M", cfg.mute, LED_RED, w).hint("Couper ce rack").clicked() {
-                actions.push(Action::RackMute(k, !cfg.mute));
-            }
-            if toggle(ui, "S", cfg.solo, LAMP, w).hint("Solo : seuls les racks en solo sonnent").clicked() {
-                actions.push(Action::RackSolo(k, !cfg.solo));
-            }
-        });
-
-        // Vu-mètres entrée et sortie.
-        let meters_top = r.top() + 118.0;
-        let meters_h = 120.0;
-        let id = self.rack.chains[k].id;
-        if let Some(ms_) = self.rack_meters.get(&id) {
-            let mw = 9.0;
-            for (j, (label, a, b)) in [("E", 0usize, 1usize), ("S", 2, 3)].into_iter().enumerate() {
-                let x = r.left() + 30.0 + j as f32 * 70.0;
-                for (n, idx) in [a, b].into_iter().enumerate() {
-                    let mr = Rect::from_min_size(pos2(x + n as f32 * (mw + 3.0), meters_top), vec2(mw, meters_h));
-                    widgets::ladder(&p, mr, &ms_[idx]);
-                }
-                p.text(pos2(x + mw + 1.5, meters_top + meters_h + 10.0), Align2::CENTER_CENTER, label, FontId::new(11.0, egui::FontFamily::Proportional), INK_FAINT);
-            }
-            let db = cfg.out_gain_db;
-            p.text(
-                pos2(r.right() - 12.0, meters_top + 4.0),
-                Align2::RIGHT_TOP,
-                if db <= -60.0 { "−∞".to_string() } else { format!("{:+.1}", db).replace('-', "−").replace('.', ",") },
-                FontId::monospace(11.0),
-                if db == 0.0 { INK_FAINT } else { LAMP },
-            );
-            p.text(pos2(r.right() - 12.0, meters_top + 18.0), Align2::RIGHT_TOP, "dB vol.", FontId::new(10.5, egui::FontFamily::Proportional), INK_FAINT);
-        }
-
-        // Plugins : LED = bypass, nom = interface.
-        let list_top = meters_top + meters_h + 26.0;
-        let foot_h = 40.0;
-        let list = Rect::from_min_max(pos2(r.left() + 8.0, list_top), pos2(r.right() - 8.0, r.bottom() - foot_h));
-        p.line_segment([pos2(list.left(), list_top - 6.0), pos2(list.right(), list_top - 6.0)], Stroke::new(1.0, PANEL_EDGE));
-        let plugs: Vec<(String, bool, bool, bool)> = self.rack.chains[k]
-            .plugins
-            .iter()
-            .map(|p| (p.entry.name.clone(), p.flags.bypass.load(Ordering::Relaxed), p.flags.faulted.load(Ordering::Relaxed), p.has_editor()))
-            .collect();
-        ui.scope_builder(UiBuilder::new().max_rect(list).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
-            egui::ScrollArea::vertical().id_salt(("ov_list", k)).auto_shrink([false, false]).show(ui, |ui| {
-                if plugs.is_empty() {
-                    ui.label(RichText::new("Aucun plugin").size(12.5).color(INK_FAINT));
-                }
-                for (i, (name, bypass, faulted, has_editor)) in plugs.iter().enumerate() {
-                    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
-                    let led_r = Rect::from_center_size(pos2(row.left() + 9.0, row.center().y), vec2(18.0, 18.0));
-                    let led = ui.interact(led_r, ui.scope_id().with(("ov_led", k, i)), Sense::click());
-                    let pp = ui.painter();
-                    widgets::led(pp, led_r.center(), 4.0, if *faulted { LED_RED } else { LED_GREEN }, (!bypass && cfg.on) || *faulted);
-                    let led_hint = if !cfg.on {
-                        "Rack éteint : la chaîne est contournée · clic : contourner ou réactiver ce plugin"
-                    } else if *bypass {
-                        "Contourné : clic pour réactiver"
-                    } else {
-                        "Actif : clic pour contourner"
-                    };
-                    if led.hint(led_hint).clicked() {
-                        actions.push(Action::Bypass(k, i, !bypass));
-                    }
-                    let name_r = Rect::from_min_max(pos2(row.left() + 22.0, row.top()), row.max);
-                    let nr = ui.interact(name_r, ui.scope_id().with(("ov_plug", k, i)), Sense::click());
-                    let pp = ui.painter();
-                    if nr.hovered() {
-                        pp.rect_filled(name_r, 2.0, HIGHLIGHT);
-                    }
-                    let f = FontId::new(13.0, egui::FontFamily::Proportional);
-                    pp.text(name_r.left_center() + vec2(4.0, 0.0), Align2::LEFT_CENTER, fit(pp, name, &f, name_r.width() - 8.0), f, if *bypass || !cfg.on { INK_FAINT } else { INK });
-                    if nr.hint(if *has_editor { format!("{name} · clic : ouvrir l'interface") } else { name.clone() }).clicked() && *has_editor {
-                        actions.push(Action::Editor(k, i));
-                    }
-                }
-            });
-        });
-
-        // Pied : latence, alignement, charge.
-        let ch = &self.rack.chains[k];
-        let added = ch.delays[..cfg.outs.len().min(ch.delays.len())].iter().copied().max().unwrap_or(0);
-        let mut foot = format!("latence {}", ms(ch.latency, sr));
-        if added > 0 {
-            foot += &format!(" · +{}", ms(added, sr));
-        }
-        p.line_segment([pos2(r.left() + 8.0, r.bottom() - foot_h + 4.0), pos2(r.right() - 8.0, r.bottom() - foot_h + 4.0)], Stroke::new(1.0, PANEL_EDGE));
-        p.text(pos2(r.left() + 10.0, r.bottom() - 26.0), Align2::LEFT_CENTER, foot, small.clone(), INK_FAINT);
-        if self.rack.engine.is_running() {
-            let cpu = engine::rack_cpu(&ch.controls);
-            p.text(
-                pos2(r.left() + 10.0, r.bottom() - 11.0),
-                Align2::LEFT_CENTER,
-                format!("CPU {} %", (cpu * 100.0).round() as i32),
-                small,
-                if cpu > 0.5 { LED_AMBER } else { INK_FAINT },
-            );
-        }
-    }
-
     // -----------------------------------------------------------------------
     // Routage
     // -----------------------------------------------------------------------

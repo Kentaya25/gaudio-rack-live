@@ -87,11 +87,11 @@ fn short_trigger(t: Trigger) -> String {
 // ---------------------------------------------------------------------------
 
 /// Titre de section en petites capitales.
-fn cap(p: &Painter, pos: Pos2, align: Align2, text: &str) -> Rect {
+pub(super) fn cap(p: &Painter, pos: Pos2, align: Align2, text: &str) -> Rect {
     p.text(pos, align, text.to_uppercase(), FontId::new(11.0, strong()), INK_DIM)
 }
 
-fn level_color(db: f32) -> Color32 {
+pub(super) fn level_color(db: f32) -> Color32 {
     if db > -3.0 {
         LED_RED
     } else if db > -12.0 {
@@ -102,7 +102,7 @@ fn level_color(db: f32) -> Color32 {
 }
 
 /// Jauge horizontale : remplissage à la couleur du niveau, trait de crête maintenue.
-fn hbar(p: &Painter, r: Rect, m: &MeterState) {
+pub(super) fn hbar(p: &Painter, r: Rect, m: &MeterState) {
     let rad = r.height() / 2.0;
     p.rect_filled(r, rad, WELL);
     let pos = widgets::meter_pos(m.level);
@@ -131,7 +131,7 @@ fn hbar_linear(p: &Painter, r: Rect, level: f32) {
 }
 
 /// Bouton dessiné dans un rectangle donné (lignes du rack, cartes).
-fn small_button(ui: &mut egui::Ui, r: Rect, id: egui::Id, text: &str, lit: Option<Color32>) -> egui::Response {
+pub(super) fn small_button(ui: &mut egui::Ui, r: Rect, id: egui::Id, text: &str, lit: Option<Color32>) -> egui::Response {
     let resp = ui.interact(r, id, Sense::click());
     let p = ui.painter();
     match lit {
@@ -149,7 +149,7 @@ fn small_button(ui: &mut egui::Ui, r: Rect, id: egui::Id, text: &str, lit: Optio
 }
 
 /// Gros interrupteur carré de l'en-tête du rack (ON, M, S).
-fn big_toggle(ui: &mut egui::Ui, r: Rect, id: egui::Id, text: &str, on: bool, color: Color32, ink_on: Color32) -> egui::Response {
+pub(super) fn big_toggle(ui: &mut egui::Ui, r: Rect, id: egui::Id, text: &str, on: bool, color: Color32, ink_on: Color32) -> egui::Response {
     let resp = ui.interact(r, id, Sense::click());
     let p = ui.painter();
     if on {
@@ -163,7 +163,7 @@ fn big_toggle(ui: &mut egui::Ui, r: Rect, id: egui::Id, text: &str, on: bool, co
 }
 
 /// Valeur en dB réglable : glisser, molette, double-clic pour revenir à 0 dB.
-fn db_value(ui: &mut egui::Ui, r: Rect, id: egui::Id, label: &str, v: &mut f32, min: f32, max: f32) -> bool {
+pub(super) fn db_value(ui: &mut egui::Ui, r: Rect, id: egui::Id, label: &str, v: &mut f32, min: f32, max: f32) -> bool {
     let resp = ui.interact(r, id, Sense::click_and_drag());
     let mut nv = *v;
     if resp.dragged() {
