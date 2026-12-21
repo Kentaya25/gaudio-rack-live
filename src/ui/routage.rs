@@ -204,7 +204,8 @@ impl App {
 
         let (board, _) = ui.allocate_exact_size(vec2(w, bottom), Sense::hover());
         let p = ui.painter().clone();
-        p.rect_filled(board, 16.0, PANEL_BOTTOM);
+        p.rect_filled(board, 12.0, CHASSIS);
+        p.rect_stroke(board, 12.0, Stroke::new(1.0, PANEL_EDGE), egui::StrokeKind::Inside);
         let x_in = board.left() + pad;
         let x_out = board.right() - pad - out_w;
         let x_rack = board.left() + pad + in_w + ((x_out - (board.left() + pad + in_w)) - rack_w) / 2.0;
@@ -279,13 +280,11 @@ impl App {
             let users: Vec<usize> = (0..n).filter(|k| (racks[*k].in_l, racks[*k].in_r) == (*l, *r)).collect();
             let absent = running && l.max(r) >= &n_in;
             let resp = ui.interact(rr, egui::Id::unique(("route_in", *l, *r)), Sense::click_and_drag());
-            p.rect_filled(rr, 12.0, if resp.hovered() { HIGHLIGHT } else { PANEL_TOP });
-            if absent {
-                p.rect_stroke(rr, 12.0, Stroke::new(1.5, LED_RED), egui::StrokeKind::Inside);
-            }
+            p.rect_filled(rr, 10.0, if resp.hovered() { PANEL_TOP } else { GROOVE });
+            p.rect_stroke(rr, 10.0, Stroke::new(1.0, if absent { LED_RED } else { PANEL_EDGE }), egui::StrokeKind::Inside);
             let (num, kind) = input_label(*l, *r);
             p.text(rr.left_top() + vec2(14.0, 20.0), Align2::LEFT_CENTER, format!("Entrée {num}"), FontId::new(16.0, strong()), INK);
-            p.text(rr.right_top() + vec2(-14.0, 20.0), Align2::RIGHT_CENTER, if absent { "absente" } else { kind }, FontId::new(13.0, egui::FontFamily::Proportional), if absent { RED_INK } else { INK_FAINT });
+            p.text(rr.right_top() + vec2(-14.0, 20.0), Align2::RIGHT_CENTER, if absent { "absente" } else { kind }, FontId::new(11.0, egui::FontFamily::Proportional), if absent { RED_INK } else { INK_DIM });
             let mut st = MeterState::default();
             for k in &users {
                 if let Some((lv, hd)) = meters.get(&racks[*k].id) {
@@ -335,26 +334,23 @@ impl App {
             let c = rack_color(cfg.color);
             let resp = ui.interact(rr, egui::Id::unique(("route_rack", cfg.id)), Sense::click_and_drag());
             let dim = !cfg.on;
-            p.rect_filled(rr, 12.0, if resp.hovered() { HIGHLIGHT } else { PANEL_TOP });
-            p.rect_filled(Rect::from_min_max(pos2(rr.left(), rr.top() + 12.0), pos2(rr.left() + 4.0, rr.bottom() - 12.0)), egui::CornerRadius { nw: 0, sw: 0, ne: 3, se: 3 }, if dim { c.gamma_multiply(0.45) } else { c });
-            // Une étiquette seulement quand l'état sort de l'ordinaire.
-            let tag = if !cfg.on {
-                Some(("Éteint", EDGE_STRONG, INK))
+            p.rect_filled(rr, 10.0, if resp.hovered() { PANEL_TOP } else { GROOVE });
+            p.rect_stroke(rr, 10.0, Stroke::new(1.0, PANEL_EDGE), egui::StrokeKind::Inside);
+            p.rect_filled(Rect::from_min_size(rr.min, vec2(7.0, rack_h)), egui::CornerRadius { nw: 10, sw: 10, ne: 0, se: 0 }, if dim { c.gamma_multiply(0.4) } else { c });
+            let (state, chip_bg, chip_ink) = if !cfg.on {
+                ("ÉTEINT", PANEL_EDGE, INK_DIM)
             } else if cfg.mute {
-                Some(("Muet", LED_RED, Color32::WHITE))
+                ("MUET", LED_RED, Color32::WHITE)
             } else if cfg.solo {
-                Some(("Solo", LED_AMBER, CHASSIS_DEEP))
+                ("SOLO", LED_AMBER, CHASSIS_DEEP)
             } else {
-                None
+                ("ON", LED_GREEN, ON_GREEN)
             };
-            let mut chip = Rect::from_min_size(pos2(rr.right() - 14.0, rr.top() + 13.0), vec2(0.0, 22.0));
-            if let Some((state, chip_bg, chip_ink)) = tag {
-                let cf = FontId::new(12.0, strong());
-                let cw = p.layout_no_wrap(state.to_string(), cf.clone(), INK).size().x + 14.0;
-                chip = Rect::from_min_size(pos2(rr.right() - 14.0 - cw, rr.top() + 13.0), vec2(cw, 22.0));
-                p.rect_filled(chip, 6.0, chip_bg);
-                p.text(chip.center(), Align2::CENTER_CENTER, state, cf, chip_ink);
-            }
+            let cf = FontId::new(10.0, strong());
+            let cw = p.layout_no_wrap(state.to_string(), cf.clone(), INK).size().x + 12.0;
+            let chip = Rect::from_min_size(pos2(rr.right() - 14.0 - cw, rr.top() + 15.0), vec2(cw, 17.0));
+            p.rect_filled(chip, 3.0, chip_bg);
+            p.text(chip.center(), Align2::CENTER_CENTER, state, cf, chip_ink);
             let nf = FontId::new(17.0, strong());
             p.text(pos2(rr.left() + 20.0, rr.top() + 24.0), Align2::LEFT_CENTER, fit(&p, &cfg.name, &nf, chip.left() - rr.left() - 28.0), nf, if dim { INK_DIM } else { INK });
             let ch = &self.rack.chains[k];
@@ -364,8 +360,8 @@ impl App {
             if added > 0 && self.rack.session.align_outputs {
                 info += &format!(" · +{}", ms(added, sr));
             }
-            let inf = FontId::new(13.0, egui::FontFamily::Proportional);
-            p.text(pos2(rr.left() + 20.0, rr.top() + 52.0), Align2::LEFT_CENTER, fit(&p, &info, &inf, rack_w - 34.0), inf, INK_FAINT);
+            let inf = FontId::monospace(11.0);
+            p.text(pos2(rr.left() + 20.0, rr.top() + 52.0), Align2::LEFT_CENTER, fit(&p, &info, &inf, rack_w - 34.0), inf, INK_DIM);
             if resp.drag_started() {
                 let side = resp.interact_pointer_pos().map_or(true, |pp| pp.x < rr.center().x);
                 drag_start = Some(if side { Port::RackIn(k) } else { Port::RackOut(k) });
@@ -394,15 +390,13 @@ impl App {
             let absent = running && o.micro_place().is_none() && o.l.max(o.r) >= n_out;
             let resp = ui.interact(rr, egui::Id::unique(("route_out", o.l, o.r)), Sense::click_and_drag());
             let empty = feeders.is_empty();
-            p.rect_filled(rr, 12.0, if resp.hovered() { HIGHLIGHT } else { PANEL_TOP });
-            if absent {
-                p.rect_stroke(rr, 12.0, Stroke::new(1.5, LED_RED), egui::StrokeKind::Inside);
-            }
+            p.rect_filled(rr, 10.0, if resp.hovered() { PANEL_TOP } else { GROOVE });
+            p.rect_stroke(rr, 10.0, Stroke::new(1.0, if absent { LED_RED } else { PANEL_EDGE }), egui::StrokeKind::Inside);
             let (pair, name) = match o.micro_place() {
                 Some(_) => (String::new(), self.rack.out_label(o)),
                 None => (self.rack.out_label(o), if o.l == o.r { "Sortie mono".to_string() } else { "Sortie de la carte".to_string() }),
             };
-            let pf = FontId::new(15.0, strong());
+            let pf = FontId::monospace(13.0);
             let pw = p.layout_no_wrap(pair.clone(), pf.clone(), INK).size().x;
             p.text(rr.left_top() + vec2(14.0, 20.0), Align2::LEFT_CENTER, pair, pf, INK);
             let note = if absent {
@@ -414,24 +408,24 @@ impl App {
             } else {
                 String::new()
             };
-            let nf2 = FontId::new(13.0, egui::FontFamily::Proportional);
+            let nf2 = FontId::new(11.0, egui::FontFamily::Proportional);
             let nw = p.layout_no_wrap(note.clone(), nf2.clone(), INK).size().x;
-            p.text(rr.right_top() + vec2(-14.0, 20.0), Align2::RIGHT_CENTER, note, nf2, if absent || empty { RED_INK } else { INK_FAINT });
+            p.text(rr.right_top() + vec2(-14.0, 20.0), Align2::RIGHT_CENTER, note, nf2, if absent || empty { RED_INK } else { INK_DIM });
             let nf = FontId::new(15.0, strong());
             let pw = if pw > 0.0 { pw + 10.0 } else { 0.0 };
             p.text(rr.left_top() + vec2(14.0 + pw, 20.0), Align2::LEFT_CENTER, fit(&p, &name, &nf, out_w - pw - nw - 48.0), nf, INK);
             // Qui y arrive.
             let mut x = rr.left() + 14.0;
             for k in &feeders {
-                let cf = FontId::new(13.0, egui::FontFamily::Proportional);
+                let cf = FontId::new(11.0, egui::FontFamily::Proportional);
                 let label = fit(&p, &racks[*k].name, &cf, 110.0);
                 let tw = p.layout_no_wrap(label.clone(), cf.clone(), INK).size().x;
-                let chip = Rect::from_min_size(pos2(x, rr.top() + 40.0), vec2(tw + 26.0, 24.0));
+                let chip = Rect::from_min_size(pos2(x, rr.top() + 42.0), vec2(tw + 24.0, 20.0));
                 if chip.right() > rr.right() - 10.0 {
                     p.text(pos2(x, chip.center().y), Align2::LEFT_CENTER, "…", cf, INK_DIM);
                     break;
                 }
-                p.rect_filled(chip, 12.0, PANEL_BOTTOM);
+                p.rect_filled(chip, 10.0, WELL);
                 p.rect_filled(Rect::from_center_size(pos2(chip.left() + 10.0, chip.center().y), vec2(7.0, 7.0)), 2.0, rack_color(racks[*k].color));
                 p.text(pos2(chip.left() + 18.0, chip.center().y), Align2::LEFT_CENTER, label, cf, INK);
                 x = chip.right() + 6.0;
@@ -502,14 +496,15 @@ impl App {
         let r2 = if cols == 3 { r1.translate(vec2(cw + gap, 0.0)) } else { r1.translate(vec2(0.0, h + gap)) };
         let p = ui.painter().clone();
         for r in [r1, r2] {
-            p.rect_filled(r, 16.0, PANEL_BOTTOM);
+            p.rect_filled(r, 12.0, PANEL_BOTTOM);
+            p.rect_stroke(r, 12.0, Stroke::new(1.0, PANEL_EDGE), egui::StrokeKind::Inside);
         }
 
         // Alignement.
         let align = self.rack.session.align_outputs;
         let sw = Rect::from_min_size(r1.min + vec2(16.0, 16.0), vec2(44.0, 26.0));
         let sresp = ui.interact(sw, egui::Id::unique("route_align"), Sense::click());
-        p.rect_filled(sw, 13.0, if align { LED_GREEN } else { EDGE_STRONG });
+        p.rect_filled(sw, 13.0, if align { LED_GREEN } else { WELL });
         p.circle_filled(pos2(if align { sw.right() - 13.0 } else { sw.left() + 13.0 }, sw.center().y), 10.0, if align { Color32::WHITE } else { INK_DIM });
         p.text(pos2(sw.right() + 12.0, sw.center().y), Align2::LEFT_CENTER, "Aligner les sorties", FontId::new(16.0, strong()), INK);
         if sresp.hint("Coché : les racks rapides attendent le plus lent de la même sortie · décoché : chaque rack sort au plus tôt (retours de scène)").clicked() {
@@ -520,7 +515,7 @@ impl App {
         } else {
             "Chaque rack sort au plus tôt, sans attendre les autres : utile pour les retours de scène, au risque d'un effet de peigne si deux racks se mélangent."
         };
-        let g = p.layout(text.to_string(), FontId::new(14.0, egui::FontFamily::Proportional), INK_DIM, cw - 32.0);
+        let g = p.layout(text.to_string(), FontId::new(13.0, egui::FontFamily::Proportional), INK_DIM, cw - 32.0);
         p.galley(r1.min + vec2(16.0, 56.0), g, INK_DIM);
         let empty: Vec<String> = outs
             .iter()
@@ -547,7 +542,7 @@ impl App {
             Cable::Out(k, o) => self.rack.session.racks.get(*k).is_some_and(|r| r.outs.contains(o)),
         });
         let big = FontId::new(17.0, strong());
-        let small = FontId::new(14.0, egui::FontFamily::Proportional);
+        let small = FontId::new(13.0, egui::FontFamily::Proportional);
         match sel {
             None => {
                 let g = p.layout(
@@ -574,9 +569,9 @@ impl App {
                 for (i, (a, b)) in [("Latence du rack", ms(ch.latency, sr)), ("Retard ajouté", if added > 0 { format!("+{}", ms(added, sr)) } else { "aucun".into() })].into_iter().enumerate() {
                     let y = r2.top() + 86.0 + i as f32 * 24.0;
                     p.text(pos2(r2.left() + 16.0, y), Align2::LEFT_CENTER, a, small.clone(), INK_DIM);
-                    p.text(pos2(r2.right() - 16.0, y), Align2::RIGHT_CENTER, b, FontId::new(15.0, strong()), INK);
+                    p.text(pos2(r2.right() - 16.0, y), Align2::RIGHT_CENTER, b, FontId::monospace(13.0), INK);
                 }
-                let br = Rect::from_min_size(pos2(r2.left() + 16.0, r2.bottom() - 52.0), vec2(160.0, 36.0));
+                let br = Rect::from_min_size(pos2(r2.left() + 16.0, r2.bottom() - 48.0), vec2(150.0, 32.0));
                 if small_button(ui, br, egui::Id::unique("route_unplug"), "Retirer le câble", None).hint("Ce rack ne sortira plus ici").clicked() {
                     let outs: Vec<OutPair> = cfg.outs.iter().copied().filter(|x| *x != o).collect();
                     actions.push(Action::SetRoute(k, (cfg.in_l, cfg.in_r), outs));
@@ -586,7 +581,7 @@ impl App {
         }
         // Tout voir.
         let label = if self.route_all { "Ne montrer que l'utile" } else { "Voir toutes les entrées et sorties" };
-        let tr = Rect::from_min_size(pos2(r2.left() + 16.0, r2.bottom() - 52.0), vec2(250.0, 36.0));
+        let tr = Rect::from_min_size(pos2(r2.right() - 236.0, r2.top() + 10.0), vec2(220.0, 24.0));
         if sel.is_none() && small_button(ui, tr, egui::Id::unique("route_all"), label, None).hint("Montrer tous les canaux de la carte, même ceux qui ne servent pas").clicked() {
             self.route_all = !self.route_all;
         }
@@ -596,7 +591,7 @@ impl App {
         let mw = if cols == 3 { cw } else { w };
         let r3 = if cols == 3 { Rect::from_min_size(pos2(row.left() + 2.0 * (cw + gap), row.top()), vec2(cw, h)) } else { Rect::NOTHING };
         let draw_micros = |ui: &mut egui::Ui, this: &mut App, actions: &mut Vec<Action>| {
-            Frame::NONE.fill(PANEL_BOTTOM).corner_radius(16.0).inner_margin(16).show(ui, |ui| {
+            Frame::NONE.fill(PANEL_BOTTOM).stroke(Stroke::new(1.0, PANEL_EDGE)).corner_radius(12.0).inner_margin(16).show(ui, |ui| {
                 ui.set_width(mw - 32.0);
                 this.micros_section(ui, actions);
             });

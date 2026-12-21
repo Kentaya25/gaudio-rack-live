@@ -48,13 +48,6 @@ pub struct MeterState {
     pub clip: bool,
 }
 
-impl MeterState {
-    /// Un état figé, pour dessiner un niveau déjà connu.
-    pub fn at(level: f32, hold: f32) -> Self {
-        MeterState { level, hold, ..Default::default() }
-    }
-}
-
 impl Default for MeterState {
     fn default() -> Self {
         MeterState { level: -120.0, hold: -120.0, hold_at: Instant::now(), last: Instant::now(), clip: false }
@@ -121,20 +114,23 @@ pub fn take_hint(ctx: &egui::Context) -> Option<String> {
 /// Bouton (direction Régie) : filet appuyé, coins arrondis, fond éclairci au survol ;
 /// allumé : aplat de sa couleur et encre foncée.
 pub fn hw_button(ui: &mut Ui, text: &str, lit: Option<Color32>) -> Response {
-    let font = FontId::new(14.0, strong());
+    let font = FontId::new(13.5, strong());
     let galley = ui.painter().layout_no_wrap(text.to_string(), font.clone(), INK);
-    let size = vec2(galley.size().x + 28.0, 36.0);
+    let size = vec2(galley.size().x + 24.0, 30.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let p = ui.painter();
     let pressed = resp.is_pointer_button_down_on();
     let fill = match lit {
         Some(c) if resp.hovered() => c.gamma_multiply(0.88),
         Some(c) => c,
-        None if pressed => WELL,
+        None if pressed => PANEL_TOP,
         None if resp.hovered() => HIGHLIGHT,
-        None => PANEL_TOP,
+        None => PANEL_BOTTOM,
     };
-    p.rect_filled(rect, 8.0, fill);
+    p.rect_filled(rect, 6.0, fill);
+    if lit.is_none() {
+        p.rect_stroke(rect, 6.0, Stroke::new(1.0, if resp.hovered() { INK_FAINT } else { EDGE_STRONG }), egui::StrokeKind::Inside);
+    }
     let text_color = if lit.is_some() { CHASSIS_DEEP } else { INK };
     p.text(rect.center() + vec2(0.0, if pressed { 1.0 } else { 0.0 }), egui::Align2::CENTER_CENTER, text, font, text_color);
     resp
@@ -174,7 +170,7 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, enabled: bool) -> Response {
 
 /// Largeur qu'occupera un `hw_button` pour ce texte (mise en page anticipée).
 pub fn hw_button_width(ui: &Ui, text: &str) -> f32 {
-    ui.painter().layout_no_wrap(text.to_string(), FontId::new(14.0, strong()), INK).size().x + 28.0
+    ui.painter().layout_no_wrap(text.to_string(), FontId::new(13.5, strong()), INK).size().x + 24.0
 }
 
 /// Barre de progression fine (jamais déformée, même à 0 %).

@@ -117,9 +117,9 @@ impl App {
         let next = control::next_scene(active, n);
         cap(&p, r.left_top() + vec2(2.0, 8.0), Align2::LEFT_CENTER, &format!("Conducteur · {n} scène{}", if n > 1 { "s" } else { "" }));
         if self.stage {
-            p.text(r.right_top() + vec2(-2.0, 8.0), Align2::RIGHT_CENTER, "1 à 9 : rappel direct", FontId::new(12.0, egui::FontFamily::Proportional), INK_FAINT);
+            p.text(r.right_top() + vec2(-2.0, 8.0), Align2::RIGHT_CENTER, "1 à 9 : rappel direct", FontId::new(11.0, egui::FontFamily::Proportional), INK_FAINT);
         } else {
-            let br = Rect::from_min_max(pos2(r.right() - 140.0, r.top() - 7.0), pos2(r.right(), r.top() + 23.0));
+            let br = Rect::from_min_max(pos2(r.right() - 118.0, r.top() - 3.0), pos2(r.right(), r.top() + 19.0));
             if small_button(ui, br, egui::Id::unique("show_full"), "Plein écran · F11", None)
                 .hint("Mode scène : cette page en plein écran, verrouillable pendant le concert")
                 .clicked()
@@ -129,7 +129,7 @@ impl App {
             }
         }
         let add_h = 44.0;
-        let list = Rect::from_min_max(r.left_top() + vec2(0.0, 30.0), pos2(r.right(), r.bottom() - add_h - 10.0));
+        let list = Rect::from_min_max(r.left_top() + vec2(0.0, 24.0), pos2(r.right(), r.bottom() - add_h - 10.0));
         let row_h = 66.0;
         let mut child = ui.new_child(UiBuilder::new().max_rect(list).layout(egui::Layout::top_down(egui::Align::Min)));
         egui::ScrollArea::vertical().id_salt("show_rundown").auto_shrink([false, false]).show(&mut child, |ui| {
@@ -141,24 +141,27 @@ impl App {
                 let is_next = next == Some(i);
                 let past = active.is_some_and(|a| i < a);
                 let pp = ui.painter();
-                // Charte : la scène en cours en jaune, la suivante marquée en vert (c'est elle que GO rappelle).
-                let bg = if lit { SCENE_BG } else if resp.hovered() { PANEL_TOP } else { PANEL_BOTTOM };
-                pp.rect_filled(row, 12.0, bg);
-                if lit {
-                    pp.rect_stroke(row, 12.0, Stroke::new(1.5, SCENE_EDGE), egui::StrokeKind::Inside);
-                }
+                let (bg, border) = if lit {
+                    (SELECT_BG, ACCENT)
+                } else if resp.hovered() {
+                    (PANEL_TOP, EDGE_STRONG)
+                } else {
+                    (PANEL_BOTTOM, if is_next { EDGE_STRONG } else { PANEL_EDGE })
+                };
+                pp.rect_filled(row, 10.0, bg);
+                pp.rect_stroke(row, 10.0, Stroke::new(if lit { 1.5 } else { 1.0 }, border), egui::StrokeKind::Inside);
                 if is_next {
-                    pp.rect_filled(Rect::from_min_size(row.min + vec2(0.0, 14.0), vec2(4.0, row_h - 28.0)), egui::CornerRadius { nw: 0, sw: 0, ne: 3, se: 3 }, LED_GREEN);
+                    pp.rect_filled(Rect::from_min_size(row.min + vec2(0.0, 14.0), vec2(3.0, row_h - 28.0)), 2.0, LED_GREEN);
                 }
-                let num_c = if lit { SCENE } else if past { INK_FAINT } else { INK_DIM };
-                pp.text(pos2(row.left() + 18.0, row.center().y), Align2::LEFT_CENTER, (i + 1).to_string(), FontId::new(20.0, strong()), num_c);
+                let num_c = if lit { ACCENT_INK } else if past { INK_FAINT } else { INK_DIM };
+                pp.text(pos2(row.left() + 16.0, row.center().y), Align2::LEFT_CENTER, (i + 1).to_string(), FontId::monospace(20.0), num_c);
                 let trig = control::trigger_of(&self.rack.session.midi_bindings, Target::Scene(i)).map(short_trigger);
-                let tw = trig.as_ref().map_or(0.0, |t| pp.layout_no_wrap(t.clone(), FontId::new(13.0, egui::FontFamily::Proportional), INK).size().x + 12.0);
+                let tw = trig.as_ref().map_or(0.0, |t| pp.layout_no_wrap(t.clone(), FontId::monospace(11.0), INK).size().x + 12.0);
                 let tx = row.left() + 52.0;
                 let maxw = row.right() - tx - 12.0 - tw;
                 let note = s.note.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string();
                 let nf = FontId::new(18.0, strong());
-                let name_ink = if past && !lit { INK_DIM } else { INK };
+                let name_ink = if lit { INK } else if past { INK_DIM } else { INK };
                 if let Some((ri, text)) = &mut self.renaming {
                     if *ri == i {
                         let er = Rect::from_min_max(pos2(tx - 4.0, row.center().y - 15.0), pos2(row.right() - 12.0, row.center().y + 15.0));
@@ -180,11 +183,11 @@ impl App {
                     pp.text(pos2(tx, row.center().y), Align2::LEFT_CENTER, fit(pp, &s.name, &nf, maxw), nf, name_ink);
                 } else {
                     pp.text(pos2(tx, row.center().y - 9.0), Align2::LEFT_CENTER, fit(pp, &s.name, &nf, maxw), nf, name_ink);
-                    let sf = FontId::new(13.0, egui::FontFamily::Proportional);
-                    pp.text(pos2(tx, row.center().y + 13.0), Align2::LEFT_CENTER, fit(pp, &note, &sf, maxw), sf, INK_FAINT);
+                    let sf = FontId::new(12.0, egui::FontFamily::Proportional);
+                    pp.text(pos2(tx, row.center().y + 13.0), Align2::LEFT_CENTER, fit(pp, &note, &sf, maxw), sf, INK_DIM);
                 }
                 if let Some(t) = trig {
-                    pp.text(pos2(row.right() - 14.0, row.center().y), Align2::RIGHT_CENTER, t, FontId::new(13.0, egui::FontFamily::Proportional), INK_FAINT);
+                    pp.text(pos2(row.right() - 12.0, row.center().y), Align2::RIGHT_CENTER, t, FontId::monospace(11.0), INK_DIM);
                 }
                 let resp = resp.hint("Clic : rappeler · double-clic : renommer · clic droit : modifier, MIDI, déplacer, supprimer");
                 if resp.clicked() {
@@ -235,7 +238,7 @@ impl App {
                 ui.label(RichText::new("Aucune scène pour l'instant.").size(14.0).color(INK_DIM));
                 ui.label(
                     RichText::new("Règle tes racks, puis « Capturer une scène » : elle se rappellera d'un geste (clic, touche, GO ou MIDI).")
-                        .size(13.0)
+                        .size(12.5)
                         .color(INK_FAINT),
                 );
             }
@@ -245,11 +248,11 @@ impl App {
         let ar = Rect::from_min_max(pos2(r.left(), r.bottom() - add_h), r.max);
         let resp = ui.interact(ar, egui::Id::unique("show_capture"), Sense::click());
         if resp.hovered() {
-            p.rect_filled(ar, 12.0, PANEL_BOTTOM);
+            p.rect_filled(ar, 10.0, PANEL_BOTTOM);
         }
         p.add(egui::Shape::dashed_line(
             &[ar.left_top(), ar.right_top(), ar.right_bottom(), ar.left_bottom(), ar.left_top()],
-            Stroke::new(1.0, if resp.hovered() { INK_DIM } else { EDGE_STRONG }),
+            Stroke::new(1.0, if resp.hovered() { INK_DIM } else { TICK }),
             6.0,
             5.0,
         ));
@@ -271,21 +274,21 @@ impl App {
         // En cours.
         let cur_h = if big { 190.0 } else { 150.0 };
         let cur = Rect::from_min_size(r.min, vec2(r.width(), cur_h));
-        p.rect_filled(cur, 16.0, SCENE_BG);
-        p.rect_stroke(cur, 16.0, Stroke::new(2.0, SCENE_EDGE), egui::StrokeKind::Inside);
+        p.rect_filled(cur, 14.0, Color32::from_rgb(0x0D, 0x15, 0x30));
+        p.rect_stroke(cur, 14.0, Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
         let x = cur.left() + 26.0;
         let head = match active {
             Some(k) => format!("EN COURS · {} / {n}", k + 1),
             None => "EN COURS".into(),
         };
-        p.text(pos2(x, cur.top() + 28.0), Align2::LEFT_CENTER, head, FontId::new(14.0, strong()), SCENE);
+        p.text(pos2(x, cur.top() + 28.0), Align2::LEFT_CENTER, head, FontId::new(14.0, strong()), ACCENT_INK);
         if let Some((_, t0)) = self.scene_since {
             if active.is_some() {
                 p.text(
                     pos2(cur.right() - 26.0, cur.top() + 28.0),
                     Align2::RIGHT_CENTER,
                     format!("depuis {}", clock(t0.elapsed().as_secs())),
-                    FontId::new(15.0, strong()),
+                    FontId::monospace(15.0),
                     INK_DIM,
                 );
             }
@@ -322,13 +325,14 @@ impl App {
         let bottom = Rect::from_min_max(pos2(r.left(), r.bottom() - btn_h), r.max);
         // Suivante et ce qui change.
         let nx = Rect::from_min_max(pos2(r.left(), cur.bottom() + 14.0), pos2(r.right(), bottom.top() - 14.0));
-        p.rect_filled(nx, 16.0, PANEL_BOTTOM);
+        p.rect_filled(nx, 14.0, Color32::from_rgb(0x11, 0x11, 0x13));
+        p.rect_stroke(nx, 14.0, Stroke::new(1.0, PANEL_EDGE), egui::StrokeKind::Inside);
         let x = nx.left() + 22.0;
         match next {
             Some(k) => {
                 let s = &self.rack.session.snapshots[k];
-                p.text(pos2(x, nx.top() + 32.0), Align2::LEFT_CENTER, format!("SUIVANTE · {}", k + 1), FontId::new(13.0, strong()), LED_GREEN);
-                let lw = p.layout_no_wrap(format!("SUIVANTE · {}", k + 1), FontId::new(13.0, strong()), INK).size().x;
+                p.text(pos2(x, nx.top() + 32.0), Align2::LEFT_CENTER, format!("SUIVANTE · {}", k + 1), FontId::new(14.0, strong()), INK_DIM);
+                let lw = p.layout_no_wrap(format!("SUIVANTE · {}", k + 1), FontId::new(14.0, strong()), INK).size().x;
                 let tf = FontId::new(if big { 32.0 } else { 26.0 }, strong());
                 p.text(pos2(x + lw + 14.0, nx.top() + 32.0), Align2::LEFT_CENTER, fit(&p, &s.name, &tf, nx.width() - lw - 60.0), tf, INK);
                 let (changes, safe) = self.go_changes(k);
@@ -345,7 +349,7 @@ impl App {
                     let shown = if changes.len() > room { room - 1 } else { changes.len() };
                     for (j, c) in changes.iter().take(shown).enumerate() {
                         let cr = Rect::from_min_size(pos2(x + (j % cols) as f32 * (cw + 8.0), top + 22.0 + (j / cols) as f32 * (ch + 8.0)), vec2(cw, ch));
-                        p.rect_filled(cr, 10.0, PANEL_TOP);
+                        p.rect_filled(cr, 8.0, Color32::from_rgb(0x18, 0x18, 0x1B));
                         p.rect_filled(Rect::from_center_size(pos2(cr.left() + 14.0, cr.center().y), vec2(5.0, 24.0)), 3.0, c.color);
                         let wf = FontId::new(13.0, egui::FontFamily::Proportional);
                         let ww = p.layout_no_wrap(c.what.to_string(), wf.clone(), INK).size().x;
@@ -379,8 +383,9 @@ impl App {
         let pw = (bottom.width() * 0.3).clamp(170.0, 260.0);
         let pr = Rect::from_min_size(bottom.min, vec2(pw, bottom.height()));
         let resp = ui.interact(pr, egui::Id::unique("show_prev"), if prev.is_some() { Sense::click() } else { Sense::hover() });
-        p.rect_filled(pr, 16.0, if prev.is_some() && resp.hovered() { HIGHLIGHT } else { PANEL_TOP });
-        p.text(pr.left_top() + vec2(20.0, 20.0), Align2::LEFT_TOP, "‹ Précédente", FontId::new(14.0, strong()), if prev.is_some() { INK_DIM } else { INK_FAINT });
+        p.rect_filled(pr, 14.0, if prev.is_some() && resp.hovered() { HIGHLIGHT } else { Color32::from_rgb(0x11, 0x11, 0x13) });
+        p.rect_stroke(pr, 14.0, Stroke::new(1.0, EDGE_STRONG), egui::StrokeKind::Inside);
+        p.text(pr.left_top() + vec2(20.0, 20.0), Align2::LEFT_TOP, "‹ Précédente", FontId::new(14.0, egui::FontFamily::Proportional), if prev.is_some() { INK_DIM } else { TICK });
         if let Some(k) = prev {
             let f = FontId::new(22.0, strong());
             p.text(pr.left_bottom() + vec2(20.0, -20.0), Align2::LEFT_BOTTOM, fit(&p, &self.rack.session.snapshots[k].name, &f, pw - 40.0), f, INK);
@@ -410,7 +415,7 @@ impl App {
             let nf = FontId::new(if big { 26.0 } else { 22.0 }, strong());
             p.text(pos2(tx, gr.center().y + 14.0), Align2::LEFT_CENTER, fit(&p, &format!("› {}", self.rack.session.snapshots[k].name), &nf, tw), nf, dark);
         } else {
-            p.rect_filled(gr, 16.0, PANEL_BOTTOM);
+            p.rect_stroke(gr, 14.0, Stroke::new(1.0, EDGE_STRONG), egui::StrokeKind::Inside);
             p.text(gr.center(), Align2::CENTER_CENTER, if n == 0 { "Aucune scène" } else { "Fin du conducteur" }, FontId::new(22.0, strong()), INK_FAINT);
         }
         if resp.hint("GO : scène suivante · Espace ou Page suivante").clicked() {
@@ -423,7 +428,7 @@ impl App {
         let p = ui.painter().clone();
         cap(&p, r.left_top() + vec2(2.0, 8.0), Align2::LEFT_CENTER, "Racks · accès direct");
         let cut_h = 72.0;
-        let list = Rect::from_min_max(r.left_top() + vec2(0.0, 30.0), pos2(r.right(), r.bottom() - cut_h - 12.0));
+        let list = Rect::from_min_max(r.left_top() + vec2(0.0, 24.0), pos2(r.right(), r.bottom() - cut_h - 12.0));
         let n = self.rack.chains.len();
         let row_h = ((list.height() - 8.0 * (n as f32 - 1.0).max(0.0)) / n.max(1) as f32).clamp(64.0, 92.0);
         let mut child = ui.new_child(UiBuilder::new().max_rect(list).layout(egui::Layout::top_down(egui::Align::Min)));
@@ -438,11 +443,12 @@ impl App {
                 let color = rack_color(cfg.color);
                 let pp = ui.painter().clone();
                 let dim = !on;
-                pp.rect_filled(row, 12.0, PANEL_BOTTOM);
+                pp.rect_filled(row, 12.0, Color32::from_rgb(0x11, 0x11, 0x13));
+                pp.rect_stroke(row, 12.0, Stroke::new(1.0, PANEL_EDGE), egui::StrokeKind::Inside);
                 pp.rect_filled(
-                    Rect::from_min_max(pos2(row.left(), row.top() + 12.0), pos2(row.left() + 4.0, row.bottom() - 12.0)),
-                    egui::CornerRadius { nw: 0, sw: 0, ne: 3, se: 3 },
-                    if dim { color.gamma_multiply(0.45) } else { color },
+                    Rect::from_min_size(row.min, vec2(7.0, row.height())),
+                    egui::CornerRadius { nw: 12, sw: 12, ne: 0, se: 0 },
+                    if dim { color.gamma_multiply(0.35) } else { color },
                 );
                 let mb = Rect::from_min_size(pos2(row.right() - 64.0, row.center().y - 26.0), vec2(54.0, 52.0));
                 let x0 = row.left() + 20.0;
@@ -464,14 +470,14 @@ impl App {
                 } else {
                     format!("actif · {plugs} plugin{}", if plugs > 1 { "s" } else { "" })
                 };
-                pp.text(pos2(x0, row.center().y + 18.0), Align2::LEFT_CENTER, fit(&pp, &state, &FontId::new(13.0, egui::FontFamily::Proportional), tw), FontId::new(13.0, egui::FontFamily::Proportional), if mute { RED_INK } else { INK_FAINT });
+                pp.text(pos2(x0, row.center().y + 18.0), Align2::LEFT_CENTER, state, FontId::new(12.0, egui::FontFamily::Proportional), if mute { RED_INK } else { INK_DIM });
                 let resp = flat_button(
                     ui,
                     mb,
                     egui::Id::unique(("show_m", id)),
                     "M",
                     FontId::new(18.0, strong()),
-                    if mute { LED_RED } else { PANEL_TOP },
+                    if mute { LED_RED } else { WELL },
                     if mute { Color32::WHITE } else { INK },
                     false,
                 );
@@ -489,7 +495,7 @@ impl App {
             p.rect_filled(br, 12.0, if resp.hovered() { LED_RED.gamma_multiply(0.88) } else { LED_RED });
             p.text(br.center(), Align2::CENTER_CENTER, "SORTIE COUPÉE · RÉTABLIR", FontId::new(17.0, strong()), Color32::WHITE);
         } else {
-            p.rect_filled(br, 12.0, if resp.hovered() { LED_RED.gamma_multiply(0.15) } else { Color32::from_rgb(0x1E, 0x10, 0x10) });
+            p.rect_filled(br, 12.0, if resp.hovered() { LED_RED.gamma_multiply(0.15) } else { Color32::TRANSPARENT });
             p.rect_stroke(br, 12.0, Stroke::new(1.5, LED_RED), egui::StrokeKind::Inside);
             p.text(br.center(), Align2::CENTER_CENTER, "COUPER TOUT", FontId::new(18.0, strong()), RED_INK);
         }
