@@ -2,14 +2,13 @@
 //! (entrées, sorties, alignement des sorties).
 
 
-use eframe::egui::{self, vec2, FontId, RichText, Sense, UiBuilder};
+use eframe::egui::{self, vec2, FontId, RichText};
 
 use super::{Action, App};
 use crate::control::Target;
 use crate::rack::{pair_label, RACK_COLORS};
-use crate::session::OutPair;
 use crate::ui::theme::*;
-use crate::ui::widgets::{self, Hint};
+use crate::ui::widgets;
 
 pub(super) fn ms(samples: u32, sr: f32) -> String {
     format!("{:.1} ms", samples as f32 * 1000.0 / sr).replace('.', ",")
@@ -35,7 +34,7 @@ impl App {
     }
 
     /// Nombre de canaux d'entrée et de sortie proposés dans les listes.
-    fn channel_counts(&self) -> (usize, usize) {
+    pub(super) fn channel_counts(&self) -> (usize, usize) {
         let need_in = self.rack.session.racks.iter().map(|r| r.in_l.max(r.in_r) + 1).max().unwrap_or(1);
         let need_out = self.rack.session.racks.iter().flat_map(|r| r.outs.iter().filter(|o| o.micro_place().is_none()).map(|o| o.l.max(o.r) + 1)).max().unwrap_or(2);
         match &self.rack.engine.running {
@@ -147,171 +146,4 @@ impl App {
     // -----------------------------------------------------------------------
     // En-tête du rack affiché
     // -----------------------------------------------------------------------
-    // -----------------------------------------------------------------------
-    // Routage
-    // -----------------------------------------------------------------------
-    /// Titre d'une sortie : « Sortie 3-4 » ou « Micro « Gaudio Rack Live » ».
-    fn out_title(&self, o: &OutPair) -> String {
-        let l = self.rack.out_label(o);
-        if o.micro_place().is_some() { l.replacen('m', "M", 1) } else { format!("Sortie {l}") }
-    }
-
-    pub(super) fn routing(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        let area = ui.max_rect();
-        ui.painter().rect_filled(area, 0.0, CHASSIS_DEEP);
-        let (n_in, n_out) = self.channel_counts();
-        let sr = self.sample_rate();
-        // Paires de sortie proposées : 1-2, 3-4…, celles déjà utilisées hors de ce découpage, puis les Micros Windows.
-        let mut pairs: Vec<OutPair> = (0..n_out.div_ceil(2).min(16)).map(|j| OutPair { l: 2 * j, r: (2 * j + 1).min(n_out - 1) }).collect();
-        for cfg in &self.rack.session.racks {
-            for o in &cfg.outs {
-                if !pairs.contains(o) && o.micro_place().is_none() {
-                    pairs.push(*o);
-                }
-            }
-        }
-        let used = self.rack.session.racks.iter().flat_map(|r| r.outs.iter().filter_map(|o| o.micro_place()));
-        let mut places: Vec<usize> = self.rack.micros.iter().map(|m| m.info.place).chain(used).collect();
-        places.sort_unstable();
-        places.dedup();
-        pairs.extend(places.into_iter().map(OutPair::micro));
-        ui.scope_builder(UiBuilder::new().max_rect(area.shrink(18.0)), |ui| {
-            egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
-                ui.label(RichText::new("Routage").font(FontId::new(20.0, strong())).color(INK));
-                ui.add_space(4.0);
-                let mut align = self.rack.session.align_outputs;
-                if ui
-                    .checkbox(&mut align, RichText::new("Aligner les sorties").strong())
-                    .hint("Coché : les racks rapides attendent le plus lent de la même sortie (pas d'effet de filtre en peigne) · décoché : chaque rack sort au plus tôt (retours de scène)")
-                    .changed()
-                {
-                    actions.push(Action::SetAlign(align));
-                }
-                ui.add_space(10.0);
-                let running = self.rack.engine.running.clone();
-                let card = match &running {
-                    Some(n) => format!(
-                        "Carte : {} entrée{}, {} sortie{}",
-                        if n.in_device.is_some() { n.in_channels } else { 0 },
-                        if n.in_channels > 1 { "s" } else { "" },
-                        n.out_channels,
-                        if n.out_channels > 1 { "s" } else { "" }
-                    ),
-                    None => "Audio arrêté : les canaux réels de la carte s'afficheront au démarrage".into(),
-                };
-                ui.label(RichText::new(card).color(INK_FAINT));
-                ui.add_space(8.0);
-
-                egui::Grid::new("routing_grid").num_columns(4 + pairs.len()).spacing([14.0, 8.0]).striped(true).show(ui, |ui| {
-                    ui.label(RichText::new("Rack").color(INK_DIM));
-                    ui.label(RichText::new("Entrée").color(INK_DIM));
-                    for o in &pairs {
-                        ui.label(RichText::new(self.out_title(o)).color(if o.micro_place().is_some() { INK } else { INK_DIM }));
-                    }
-                    ui.label(RichText::new("Latence").color(INK_DIM));
-                    ui.label(RichText::new("Alignement").color(INK_DIM));
-                    ui.end_row();
-
-                    for k in 0..self.rack.chains.len() {
-                        let cfg = self.rack.session.racks[k].clone();
-                        ui.horizontal(|ui| {
-                            let (sw, _) = ui.allocate_exact_size(vec2(6.0, 20.0), Sense::hover());
-                            ui.painter().rect_filled(sw, 1.0, rack_color(cfg.color));
-                            if ui.add(egui::Label::new(RichText::new(&cfg.name).strong()).sense(Sense::click())).hint("Clic : ouvrir ce rack").clicked() {
-                                actions.push(Action::SelectRack(k));
-                            }
-                        });
-                        // Entrée : un canal (mono) ou une paire (stéréo).
-                        let mut input = (cfg.in_l, cfg.in_r);
-                        let label = |l: usize, r: usize| if l == r { format!("{} (mono)", l + 1) } else { format!("{}-{} (stéréo)", l + 1, r + 1) };
-                        egui::ComboBox::from_id_salt(("route_in", cfg.id)).selected_text(label(input.0, input.1)).width(130.0).show_ui(ui, |ui| {
-                            for c in 0..n_in.max(input.0.max(input.1) + 1) {
-                                ui.selectable_value(&mut input, (c, c), label(c, c));
-                            }
-                            ui.separator();
-                            for j in 0..n_in.div_ceil(2) {
-                                if 2 * j + 1 < n_in {
-                                    ui.selectable_value(&mut input, (2 * j, 2 * j + 1), label(2 * j, 2 * j + 1));
-                                }
-                            }
-                        });
-                        let mut outs = cfg.outs.clone();
-                        for o in &pairs {
-                            let mut on = outs.contains(o);
-                            let beyond = running.is_some() && o.micro_place().is_none() && o.l.max(o.r) >= n_out;
-                            let resp = ui.add_enabled(!beyond, egui::Checkbox::without_text(&mut on));
-                            if resp.changed() {
-                                if on {
-                                    outs.push(*o);
-                                } else {
-                                    outs.retain(|x| x != o);
-                                }
-                            }
-                        }
-                        if input != (cfg.in_l, cfg.in_r) || outs != cfg.outs {
-                            actions.push(Action::SetRoute(k, input, outs));
-                        }
-                        let ch = &self.rack.chains[k];
-                        ui.label(RichText::new(ms(ch.latency, sr)).monospace().color(INK_DIM));
-                        let added = ch.delays[..cfg.outs.len().min(ch.delays.len())].iter().copied().max().unwrap_or(0);
-                        ui.label(
-                            RichText::new(if !self.rack.session.align_outputs {
-                                "—".to_string()
-                            } else if added > 0 {
-                                format!("+{}", ms(added, sr))
-                            } else {
-                                "aucun retard".into()
-                            })
-                            .monospace()
-                            .color(if added > 0 { LAMP } else { INK_FAINT }),
-                        );
-                        ui.end_row();
-                    }
-                });
-
-                // Résumé par sortie : qui y arrive, avec quelle latence.
-                ui.add_space(14.0);
-                ui.label(RichText::new("Par sortie").font(FontId::new(15.0, strong())).color(INK));
-                ui.add_space(2.0);
-                let mut any = false;
-                for o in &pairs {
-                    let users: Vec<usize> = (0..self.rack.chains.len()).filter(|k| self.rack.session.racks[*k].outs.contains(o)).collect();
-                    if users.is_empty() {
-                        continue;
-                    }
-                    any = true;
-                    let total = users
-                        .iter()
-                        .map(|k| {
-                            let ch = &self.rack.chains[*k];
-                            let j = self.rack.session.racks[*k].outs.iter().position(|x| x == o).unwrap_or(0);
-                            ch.latency + ch.delays.get(j).copied().unwrap_or(0)
-                        })
-                        .max()
-                        .unwrap_or(0);
-                    let names: Vec<String> = users.iter().map(|k| self.rack.session.racks[*k].name.clone()).collect();
-                    let buffer = running.as_ref().and_then(|n| match n.buffer {
-                        cpal::BufferSize::Fixed(b) => Some(b),
-                        cpal::BufferSize::Default => None,
-                    });
-                    let mut line = format!("{} : {} · plugins {}", self.out_title(o), names.join(", "), ms(total, sr));
-                    if let Some(b) = buffer.filter(|_| o.micro_place().is_none()) {
-                        line += &format!(" · avec le tampon (entrée + sortie) {}", ms(total + 2 * b, sr));
-                    }
-                    ui.label(RichText::new(line).color(INK_DIM));
-                }
-                if !any {
-                    ui.label(RichText::new("Aucun rack n'est branché sur une sortie : coche au moins une case.").color(LED_AMBER));
-                }
-                ui.add_space(12.0);
-                if widgets::hw_button(ui, "+ Rack", None).hint("Ajouter un rack vide (première entrée libre)").clicked() {
-                    actions.push(Action::AddRack);
-                }
-                ui.add_space(22.0);
-                // Largeur visible, même si le tableau, lui, déborde.
-                let w = area.width() - 36.0;
-                ui.allocate_ui_with_layout(vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| self.micros_section(ui, actions));
-            });
-        });
-    }
 }

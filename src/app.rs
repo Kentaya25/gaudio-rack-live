@@ -32,6 +32,8 @@ mod regie;
 mod ensemble;
 #[path = "ui/show.rs"]
 mod show;
+#[path = "ui/routage.rs"]
+mod routage;
 
 use crate::ui::theme;
 use crate::ui::widgets::{self, Hint, Icon, MeterState};
@@ -125,6 +127,12 @@ struct App {
     stage_locked: bool,
     /// Scène en cours et depuis quand (page Show).
     scene_since: Option<(Option<usize>, std::time::Instant)>,
+    /// Routage : câble en cours de tirage, câble choisi, entrées et sorties montrées en plus.
+    route_drag: Option<routage::Port>,
+    route_sel: Option<routage::Cable>,
+    route_extra_in: Vec<(usize, usize)>,
+    route_extra_out: Vec<session::OutPair>,
+    route_all: bool,
     unlock_since: Option<std::time::Instant>,
     diag_tab: usize,
     /// Aide de l'élément survolé, affichée sur la ligne du bas.
@@ -219,6 +227,11 @@ impl App {
             editing_scene: None,
             stage_locked: false,
             scene_since: None,
+            route_drag: None,
+            route_sel: None,
+            route_extra_in: Vec::new(),
+            route_extra_out: Vec::new(),
+            route_all: false,
             unlock_since: None,
             diag_tab: 0,
             hint: None,
