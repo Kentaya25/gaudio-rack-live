@@ -1087,6 +1087,14 @@ fn denormals_off() {
         // FTZ (bit 15) + DAZ (bit 6) : évite les pics CPU sur les sons très faibles.
         _mm_setcsr(_mm_getcsr() | 0x8040);
     }
+    // Puce M : le même réglage s'appelle FZ (bit 24 du registre FPCR).
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        let mut fpcr: u64;
+        std::arch::asm!("mrs {}, fpcr", out(reg) fpcr, options(nomem, nostack, preserves_flags));
+        fpcr |= 1 << 24;
+        std::arch::asm!("msr fpcr, {}", in(reg) fpcr, options(nostack, preserves_flags));
+    }
 }
 
 impl Processor {
@@ -1529,6 +1537,19 @@ mod tests {
         assert_eq!(got, [0.1, 0.3, 0.1, -0.2, 0.1]);
         assert_eq!(load_f32(&m.in_ch[0]), 0.3);
         assert_eq!(load_f32(&m.in_ch[1]), 0.2);
+    }
+
+    /// Une réverbe qui s'éteint finit sur des nombres minuscules, très lents à calculer : ils valent zéro.
+    #[test]
+    fn vanishing_sounds_count_as_silence() {
+        std::thread::spawn(|| {
+            let tiny = || std::hint::black_box(f32::MIN_POSITIVE) / std::hint::black_box(4.0);
+            assert_ne!(tiny(), 0.0);
+            denormals_off();
+            assert_eq!(tiny(), 0.0);
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]
