@@ -34,7 +34,7 @@ impl App {
 
     /// Nombre de canaux d'entrée et de sortie proposés dans les listes.
     pub(super) fn channel_counts(&self) -> (usize, usize) {
-        let need_in = self.rack.session.racks.iter().map(|r| r.in_l.max(r.in_r) + 1).max().unwrap_or(1);
+        let need_in = self.rack.session.racks.iter().filter(|r| r.has_input()).map(|r| r.in_l.max(r.in_r) + 1).max().unwrap_or(1);
         let need_out = self.rack.session.racks.iter().flat_map(|r| r.outs.iter().filter(|o| o.micro_place().is_none()).map(|o| o.l.max(o.r) + 1)).max().unwrap_or(2);
         match &self.rack.engine.running {
             Some(n) => {
@@ -50,8 +50,8 @@ impl App {
         let cfg = &self.rack.session.racks[k];
         let outs: Vec<String> = cfg.outs.iter().map(|o| self.rack.out_label(o)).collect();
         format!(
-            "Entrée {} · {}",
-            pair_label(cfg.in_l, cfg.in_r),
+            "{} · {}",
+            if cfg.has_input() { format!("Entrée {}", pair_label(cfg.in_l, cfg.in_r)) } else { "Sans entrée".to_string() },
             if outs.is_empty() { "aucune sortie".to_string() } else { format!("sortie {}", outs.join(", ")) }
         )
     }

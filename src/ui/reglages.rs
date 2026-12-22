@@ -22,6 +22,8 @@ const SOFT: Color32 = hex(0xC9CBCF);
 const SUB: Color32 = hex(0x9A9DA3);
 /// En dessous, la page défile.
 const MIN_H: f32 = 880.0;
+/// Hauteur la plus petite de la carte Diagnostic (avec quelques lignes du journal).
+const DIAG_MIN_H: f32 = 250.0;
 const LABEL_W: f32 = 170.0;
 const FIELD_H: f32 = 34.0;
 
@@ -168,13 +170,18 @@ impl App {
             self.refresh_devices();
         }
         let area = ui.max_rect();
-        let h = area.height().max(MIN_H).floor();
-        ui.scope_builder(UiBuilder::new().max_rect(area), |ui| {
+        // Hauteur voulue par la colonne de droite à l'image précédente (le journal garde sa place).
+        let need_id = egui::Id::unique("reg_need_h");
+        let need = ui.ctx().data(|d| d.get_temp::<f32>(need_id)).unwrap_or(0.0);
+        let h = area.height().max(MIN_H).max(need).floor();
+        // Le menu reste en place ; seul le contenu défile quand la fenêtre est basse.
+        let nav = Rect::from_min_size(area.min, vec2(NAV_W, area.height()));
+        self.ua_nav(ui, nav, actions, false);
+        let content = Rect::from_min_max(pos2(nav.right(), area.top()), area.max);
+        ui.scope_builder(UiBuilder::new().max_rect(content), |ui| {
             egui::ScrollArea::vertical().id_salt("reg_v").auto_shrink([false, false]).show(ui, |ui| {
-                let (full, _) = ui.allocate_exact_size(vec2(area.width(), h), Sense::hover());
-                let nav = Rect::from_min_size(full.min, vec2(NAV_W, h));
-                self.ua_nav(ui, nav, actions, false);
-                let rest = Rect::from_min_max(pos2(nav.right(), full.top()), full.max).shrink(GAP);
+                let (full, _) = ui.allocate_exact_size(vec2(content.width(), h), Sense::hover());
+                let rest = full.shrink(GAP);
                 let p = ui.painter().clone();
                 let t = p.text(pos2(rest.left() + 2.0, rest.top() + 20.0), Align2::LEFT_CENTER, "Réglages", FontId::new(26.0, strong()), LIT);
                 let f = regular(14.0);
@@ -191,9 +198,10 @@ impl App {
                 let right = Rect::from_min_max(pos2(left.right() + GAP, body.top()), body.max);
                 self.audio_card(ui, left, actions);
                 let mut y = right.top();
-                y += self.display_card(ui, right.left(), y, right.width()) + GAP;
+                y += self.display_card(ui, right.left(), y, right.width(), actions) + GAP;
                 y += self.plugins_card(ui, right.left(), y, right.width(), actions) + GAP;
                 y += self.midi_card(ui, right.left(), y, right.width()) + GAP;
+                ui.ctx().data_mut(|d| d.insert_temp(need_id, y + DIAG_MIN_H + GAP - full.top()));
                 self.diag_card(ui, Rect::from_min_max(pos2(right.left(), y), right.max));
             });
         });
@@ -464,7 +472,7 @@ impl App {
     // -----------------------------------------------------------------------
     // Affichage : le haut de la Console
     // -----------------------------------------------------------------------
-    fn display_card(&mut self, ui: &mut egui::Ui, x: f32, y: f32, w: f32) -> f32 {
+    fn display_card(&mut self, ui: &mut egui::Ui, x: f32, y: f32, w: f32, actions: &mut Vec<Action>) -> f32 {
         let p = ui.painter().clone();
         let choices = [
             (ConsoleTop::Scenes, "Scènes", "Le conducteur : passée, en cours, suivante. Un clic pour sauter, GO à droite.", "Le conducteur des scènes en haut de la Console ; la scène et GO quittent le maître"),
@@ -475,7 +483,16 @@ impl App {
         let subs: Vec<_> = choices.iter().map(|c| para(&p, c.2, 12.0, SUB, tw - 24.0)).collect();
         let sub_h = subs.iter().map(|g| g.size().y).fold(0.0, f32::max);
         let th = 12.0 + 92.0 + 10.0 + 18.0 + 10.0 + sub_h + 12.0;
-        let h = 16.0 + 24.0 + 14.0 + 16.0 + 10.0 + th + 16.0;
+        let n_racks = self.rack.chains.len();
+        let base = self.rack.session.base_racks;
+        let note_txt = if n_racks > base {
+            format!("Le projet a {n_racks} racks : ceux au-delà de {base} servent encore (un plugin ou une entrée), ils restent.")
+        } else {
+            "Les racks en plus sont vides, sans entrée et éteints. En choisir moins ne retire que des racks vides.".to_string()
+        };
+        let note = para(&p, &note_txt, 12.0, SUB, w - 36.0);
+        let racks_h = 22.0 + 16.0 + 10.0 + 34.0 + 10.0 + note.size().y;
+        let h = 16.0 + 24.0 + 14.0 + 16.0 + 10.0 + th + racks_h + 16.0;
         let r = Rect::from_min_size(pos2(x, y), vec2(w, h));
         let top = card(&p, r, "Affichage", "", 16.0);
         let x0 = r.left() + 18.0;
@@ -520,6 +537,26 @@ impl App {
                 self.rack.mark_dirty();
             }
         }
+
+        // Nombre de racks de base du projet.
+        let sy = ty + th + 22.0;
+        section(&p, Rect::from_min_size(pos2(x0, sy), vec2(w - 36.0, 16.0)), "RACKS DANS LE PROJET", &format!("{n_racks} AUJOURD'HUI"));
+        let by = sy + 16.0 + 10.0;
+        let bw = ((w - 36.0 - 3.0 * 10.0) / 4.0).min(96.0);
+        for (j, n) in crate::session::BASE_RACK_CHOICES.into_iter().enumerate() {
+            let br = Rect::from_min_size(pos2(x0 + j as f32 * (bw + 10.0), by), vec2(bw, 34.0));
+            let on = base == n;
+            let t = n.to_string();
+            let hint = if n < n_racks && !on {
+                format!("{n} racks de base : retire les racks vides de la fin (jamais un rack qui sert)")
+            } else {
+                format!("{n} racks de base dans le projet (les racks ajoutés sont vides, sans entrée et éteints)")
+            };
+            if ua::button(ui, br, egui::Id::unique(("reg_racks", n)), Label::Text(&t), on.then_some(LIT), LIT_INK, true, 14.0).hint(hint).clicked() && !on {
+                actions.push(Action::SetBaseRacks(n));
+            }
+        }
+        p.galley(pos2(x0, by + 34.0 + 10.0), note, SUB);
         h
     }
 

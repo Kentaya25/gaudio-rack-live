@@ -67,7 +67,9 @@ fn near(points: &[Pos2], p: Pos2, tol: f32) -> bool {
 }
 
 fn input_label(l: usize, r: usize) -> (String, &'static str) {
-    if l == r {
+    if l == crate::session::NO_INPUT || r == crate::session::NO_INPUT {
+        ("—".to_string(), "aucune")
+    } else if l == r {
         (format!("{}", l + 1), "mono")
     } else {
         (format!("{}-{}", l + 1, r + 1), "stéréo")
@@ -278,7 +280,7 @@ impl App {
         let racks = &self.rack.session.racks;
         let mut ins: Vec<(usize, usize)> = Vec::new();
         for r in racks {
-            if !ins.contains(&(r.in_l, r.in_r)) {
+            if r.has_input() && !ins.contains(&(r.in_l, r.in_r)) {
                 ins.push((r.in_l, r.in_r));
             }
         }

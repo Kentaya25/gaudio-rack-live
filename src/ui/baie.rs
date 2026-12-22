@@ -13,7 +13,6 @@ use super::regie::{family, family_rank, short_trigger};
 use super::ua::{self, caps, hex, Label};
 use super::{Action, App};
 use crate::control::{self, Target};
-use crate::rack::pair_label;
 use crate::session::{OutPair, Scope};
 use crate::ui::theme::{rack_color, strong};
 use crate::ui::widgets::{self, Hint};
@@ -505,18 +504,11 @@ impl App {
             p.rect_stroke(sel, 3.0, Stroke::new(1.0, Color32::from_white_alpha(46)), egui::StrokeKind::Inside);
         }
         let f = caps(13.0);
-        p.text(sel.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, fit(&p, &format!("ENTRÉE {}", pair_label(cfg.in_l, cfg.in_r)), &f, sel.width() - 30.0), f, ua::LCD);
+        p.text(sel.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, fit(&p, &super::console::input_text(&cfg), &f, sel.width() - 30.0), f, if cfg.has_input() { ua::LCD } else { SEC_INK });
         ua::caret(&p, sel.right_center() - vec2(12.0, 0.0), SEC_INK);
-        let iresp = iresp.hint(format!("Entrée de la carte qui alimente ce rack ({}) · clic : changer", if cfg.in_l == cfg.in_r { "mono" } else { "stéréo" }));
+        let iresp = iresp.hint(super::console::input_hint(&cfg));
         let choices = self.input_choices();
-        egui::Popup::menu(&iresp).show(|ui| {
-            for (a, b) in choices {
-                let label = format!("Entrée {} · {}", pair_label(a, b), if a == b { "mono" } else { "stéréo" });
-                if ui.selectable_label(cfg.in_l == a && cfg.in_r == b, label).clicked() {
-                    actions.push(Action::SetRoute(k, (a, b), cfg.outs.clone()));
-                }
-            }
-        });
+        egui::Popup::menu(&iresp).show(|ui| super::console::input_menu(ui, k, &cfg, &choices, actions));
         x = sel.right() + 14.0;
 
         let mut changed = false;

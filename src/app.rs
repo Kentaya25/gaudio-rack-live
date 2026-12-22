@@ -76,6 +76,8 @@ enum Action {
     Remove(usize),
     Move(usize, usize),
     ResetFault(usize),
+    /// Nombre de racks de base du projet (Réglages).
+    SetBaseRacks(usize),
     /// Actions sur un plugin de n'importe quel rack (rack, position).
     Bypass(usize, usize, bool),
     Editor(usize, usize),
@@ -344,6 +346,11 @@ impl App {
                 Action::Move(a, b) => {
                     let k = self.rack.cur();
                     self.rack.move_plugin(k, a, b)
+                }
+                Action::SetBaseRacks(n) => {
+                    self.rack.set_base_racks(n);
+                    self.confirm_remove = None;
+                    self.unit_sel = None;
                 }
                 Action::ResetFault(i) => {
                     let k = self.rack.cur();

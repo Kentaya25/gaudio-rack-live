@@ -160,7 +160,27 @@ fn twelve() -> usize {
     12
 }
 
+/// Entrée d'un rack qui n'en a pas : il ne reçoit aucun son (racks vides de base).
+pub const NO_INPUT: usize = usize::MAX;
+
+/// Nombres de racks de base proposés dans Réglages.
+pub const BASE_RACK_CHOICES: [usize; 4] = [8, 16, 24, 32];
+
+fn eight() -> usize {
+    8
+}
+
 impl RackConfig {
+    /// Le rack reçoit-il une entrée de la carte ?
+    pub fn has_input(&self) -> bool {
+        self.in_l != NO_INPUT && self.in_r != NO_INPUT
+    }
+
+    /// Rack vide de base : ni plugin ni entrée, et éteint ; il attend qu'on s'en serve.
+    pub fn is_unused(&self) -> bool {
+        self.slots.is_empty() && !self.has_input()
+    }
+
     pub fn new(id: u64, name: String, color: usize, input: (usize, usize), outs: Vec<OutPair>) -> RackConfig {
         RackConfig {
             id,
@@ -253,6 +273,9 @@ pub struct Session {
     /// Le clavier de l'ordi pilote les assignations « touche ».
     #[serde(default = "yes")]
     pub keys_on: bool,
+    /// Nombre de racks de base du projet (8 par défaut) : le projet est complété par des racks vides.
+    #[serde(default = "eight")]
+    pub base_racks: usize,
 }
 
 /// Un appareil MIDI et ses réglages. Il n'est écouté que s'il est allumé : sous Windows,
@@ -313,6 +336,7 @@ impl Default for Session {
             routing_cables: false,
             midi_devices: Vec::new(),
             keys_on: true,
+            base_racks: 8,
         }
     }
 }
@@ -397,6 +421,39 @@ mod compat_tests {
 }
 
 impl Session {
+    /// Un rack vide de base, à ajouter en fin de liste : « Rack N », sans entrée ni sortie, éteint.
+    pub fn empty_rack(&self) -> RackConfig {
+        let id = self.racks.iter().map(|r| r.id).max().unwrap_or(0) + 1;
+        let mut n = self.racks.len() + 1;
+        while self.racks.iter().any(|r| r.name == format!("Rack {n}")) {
+            n += 1;
+        }
+        let mut r = RackConfig::new(id, format!("Rack {n}"), self.racks.len() % crate::rack::RACK_COLORS, (NO_INPUT, NO_INPUT), Vec::new());
+        r.on = false;
+        r
+    }
+
+    /// Complète le projet par des racks vides jusqu'au nombre de racks de base.
+    pub fn fill_base_racks(&mut self) {
+        let goal = self.base_racks.clamp(1, crate::engine::MAX_RACKS);
+        while self.racks.len() < goal {
+            let r = self.empty_rack();
+            self.racks.push(r);
+        }
+    }
+
+    /// Retire les assignations MIDI en double (même déclencheur, même appareil, même action).
+    pub fn dedup_bindings(&mut self) {
+        let mut seen = Vec::new();
+        self.midi_bindings.retain(|b| {
+            let new = !seen.contains(b);
+            if new {
+                seen.push(*b);
+            }
+            new
+        });
+    }
+
     /// Session sans racks (0.6 ou neuve) : sa chaîne et ses canaux deviennent « Rack 1 ».
     pub fn adopt_single_chain(&mut self) {
         if !self.racks.is_empty() {
@@ -416,6 +473,50 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn duplicate_midi_bindings_are_dropped_once() {
+        use super::*;
+        let mut s: Session = serde_json::from_str(
+            r#"{"midi_bindings":[
+                {"trigger":{"Note":{"ch":9,"note":36}},"target":"Next"},
+                {"trigger":{"Cc":{"ch":0,"cc":30}},"target":{"Scene":2}},
+                {"trigger":{"Note":{"ch":9,"note":36}},"target":"Next"},
+                {"trigger":{"Note":{"ch":9,"note":36}},"target":"Next","dev":7}]}"#,
+        )
+        .unwrap();
+        s.dedup_bindings();
+        assert_eq!(s.midi_bindings.len(), 3, "le double exact part, l'ordre et l'autre appareil restent");
+        assert_eq!(s.midi_bindings[1].target, crate::control::Target::Scene(2));
+        assert_eq!(s.midi_bindings[2].dev, 7);
+    }
+
+    #[test]
+    fn projects_get_eight_empty_racks_that_stay_silent() {
+        use super::*;
+        // Session d'avant (un seul rack, pas de champ base_racks) : complétée à 8.
+        let mut s: Session = serde_json::from_str(r#"{"racks":[{"id":4,"name":"Voix","in_l":0,"in_r":0,"outs":[{"l":0,"r":1}]}]}"#).unwrap();
+        assert_eq!(s.base_racks, 8);
+        s.fill_base_racks();
+        assert_eq!(s.racks.len(), 8);
+        assert_eq!(s.racks[0].name, "Voix");
+        let names: Vec<&str> = s.racks.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names[1..], ["Rack 2", "Rack 3", "Rack 4", "Rack 5", "Rack 6", "Rack 7", "Rack 8"]);
+        let mut ids: Vec<u64> = s.racks.iter().map(|r| r.id).collect();
+        ids.dedup();
+        assert_eq!(ids.len(), 8, "identifiants uniques");
+        for r in &s.racks[1..] {
+            assert!(r.is_unused() && !r.on && !r.has_input() && r.outs.is_empty(), "{} : vide, éteint, sans entrée ni sortie", r.name);
+        }
+        assert!(!s.racks[0].is_unused());
+        // Relu tel quel après enregistrement.
+        let back: Session = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.racks[3].in_l, NO_INPUT);
+        assert!(!back.racks[3].has_input());
+        s.base_racks = 16;
+        s.fill_base_racks();
+        assert_eq!(s.racks.len(), 16);
+    }
+
     #[test]
     fn out_levels_follow_their_output() {
         use super::*;

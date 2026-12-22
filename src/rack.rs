@@ -135,7 +135,9 @@ pub fn alignment(lat: &[u32], outs: &[&[OutPair]], align: bool) -> Vec<[u32; MAX
 
 /// Nom lisible d'une paire de canaux (« 3-4 », ou « 5 » en mono).
 pub fn pair_label(l: usize, r: usize) -> String {
-    if l == r {
+    if l == crate::session::NO_INPUT || r == crate::session::NO_INPUT {
+        "—".to_string()
+    } else if l == r {
         format!("{}", l + 1)
     } else {
         format!("{}-{}", l + 1, r + 1)
@@ -145,6 +147,8 @@ pub fn pair_label(l: usize, r: usize) -> String {
 impl Rack {
     pub fn new(mut session: Session) -> Rack {
         session.adopt_single_chain();
+        session.fill_base_racks();
+        session.dedup_bindings();
         session.current_rack = session.current_rack.min(session.racks.len() - 1);
         let chains = session.racks.iter().map(|r| Chain::new(r.id)).collect();
         let mut r = Rack {
@@ -262,7 +266,7 @@ impl Rack {
 
     /// Canaux d'entrée et de sortie demandés par l'ensemble des racks.
     fn channels_needed(&self) -> (usize, usize) {
-        let need_in = self.session.racks.iter().map(|r| r.in_l.max(r.in_r) + 1).max().unwrap_or(1);
+        let need_in = self.session.racks.iter().filter(|r| r.has_input()).map(|r| r.in_l.max(r.in_r) + 1).max().unwrap_or(1);
         let need_out = self.session.racks.iter().flat_map(|r| r.outs.iter().filter(|o| o.micro_place().is_none()).map(|o| o.l.max(o.r) + 1)).max().unwrap_or(2);
         (need_in, need_out.max(2))
     }
@@ -271,7 +275,7 @@ impl Rack {
     fn fits_running(&self, k: usize) -> bool {
         let Some(n) = &self.engine.running else { return true };
         let cfg = &self.session.racks[k];
-        let in_ok = n.in_device.is_none() || cfg.in_l.max(cfg.in_r) < n.in_channels as usize;
+        let in_ok = n.in_device.is_none() || !cfg.has_input() || cfg.in_l.max(cfg.in_r) < n.in_channels as usize;
         let out_ok = cfg.outs.iter().all(|o| o.micro_place().is_some() || o.l.max(o.r) < n.out_channels as usize);
         in_ok && out_ok
     }
@@ -637,8 +641,18 @@ impl Rack {
         }
     }
 
-    /// Ajoute un rack vide : première entrée libre, mêmes sorties que le rack affiché.
+    /// Prépare un rack : première entrée libre, mêmes sorties que le rack affiché, allumé.
+    /// Le premier rack vide de base sert d'abord ; sans rack vide, un rack est ajouté en fin de liste.
     pub fn add_rack(&mut self) -> Result<usize> {
+        let used: Vec<usize> = self.session.racks.iter().filter(|r| r.has_input()).flat_map(|r| [r.in_l, r.in_r]).collect();
+        let max_in = self.engine.running.as_ref().filter(|r| r.in_device.is_some()).map(|r| r.in_channels as usize).unwrap_or(usize::MAX).max(1);
+        let free = (0..max_in.min(64)).find(|c| !used.contains(c)).unwrap_or(0);
+        let outs = self.session.racks.get(self.cur()).map(|r| r.outs.clone()).unwrap_or_else(|| vec![OutPair { l: 0, r: 1 }]);
+        if let Some(k) = self.session.racks.iter().position(|r| r.is_unused()) {
+            self.session.current_rack = k;
+            self.set_rack_route(k, (free, free), outs);
+            return Ok(k);
+        }
         if self.chains.len() >= MAX_RACKS {
             return Err(anyhow!("{MAX_RACKS} racks au plus"));
         }
@@ -647,17 +661,53 @@ impl Rack {
         while self.session.racks.iter().any(|r| r.name == format!("Rack {n}")) {
             n += 1;
         }
-        let used: Vec<usize> = self.session.racks.iter().flat_map(|r| [r.in_l, r.in_r]).collect();
-        let max_in = self.engine.running.as_ref().filter(|r| r.in_device.is_some()).map(|r| r.in_channels as usize).unwrap_or(usize::MAX).max(1);
-        let free = (0..max_in.min(64)).find(|c| !used.contains(c)).unwrap_or(0);
-        let outs = self.session.racks.get(self.cur()).map(|r| r.outs.clone()).unwrap_or_else(|| vec![OutPair { l: 0, r: 1 }]);
         let color = self.chains.len() % RACK_COLORS;
         let cfg = RackConfig::new(id, format!("Rack {n}"), color, (free, free), outs);
         Ok(self.insert_rack(cfg, Vec::new()))
     }
 
     /// Range un rack (avec ses plugins déjà chargés) en fin de liste et le branche dans le moteur.
-    fn insert_rack(&mut self, cfg: RackConfig, mut plugins: Vec<PluginInstance>) -> usize {
+    fn insert_rack(&mut self, cfg: RackConfig, plugins: Vec<PluginInstance>) -> usize {
+        self.insert_rack_with(cfg, plugins, true)
+    }
+
+    /// Nombre de racks de base du projet (Réglages) : ajoute des racks vides, ou retire les racks
+    /// vides de la fin (jamais un rack qui a un plugin ou une entrée). Renvoie le nombre de racks.
+    pub fn set_base_racks(&mut self, n: usize) -> usize {
+        let n = n.clamp(1, MAX_RACKS);
+        self.session.base_racks = n;
+        let cur = self.session.current_rack;
+        let mut added = 0;
+        while self.chains.len() < n {
+            let cfg = self.session.empty_rack();
+            self.insert_rack_with(cfg, Vec::new(), false);
+            added += 1;
+        }
+        let mut removed = 0;
+        while self.chains.len() > n && self.session.racks.last().is_some_and(|r| r.is_unused()) {
+            let k = self.chains.len() - 1;
+            if self.remove_rack(k).is_err() {
+                break;
+            }
+            removed += 1;
+        }
+        self.session.current_rack = cur.min(self.chains.len() - 1);
+        let total = self.chains.len();
+        if added > 0 {
+            self.info(format!("{added} rack(s) vide(s) ajouté(s) : {total} racks"));
+        } else if removed > 0 && total > n {
+            self.info(format!("{removed} rack(s) vide(s) retiré(s) : {total} racks (les autres servent encore)"));
+        } else if removed > 0 {
+            self.info(format!("{removed} rack(s) vide(s) retiré(s) : {total} racks"));
+        } else if total > n {
+            self.info(format!("{total} racks gardés : ceux au-delà de {n} servent encore"));
+        }
+        self.mark_dirty();
+        self.save();
+        total
+    }
+
+    fn insert_rack_with(&mut self, cfg: RackConfig, mut plugins: Vec<PluginInstance>, select: bool) -> usize {
         let name = cfg.name.clone();
         let mut ch = Chain::new(cfg.id);
         self.session.racks.push(cfg);
@@ -682,14 +732,16 @@ impl Rack {
         if order_needed {
             self.send_order(k);
         }
-        self.session.current_rack = k;
         if !self.fits_running(k) {
             self.restart_for_channels();
         }
         self.update_alignment();
-        self.info(format!("{name} ajouté"));
-        self.mark_dirty();
-        self.save();
+        if select {
+            self.session.current_rack = k;
+            self.info(format!("{name} ajouté"));
+            self.mark_dirty();
+            self.save();
+        }
         k
     }
 
@@ -817,8 +869,18 @@ impl Rack {
 
     /// Change les branchements d'un rack. En marche : appliqué sans couper le son, sauf
     /// si un canal n'est pas encore ouvert (la carte est alors rouverte).
-    pub fn set_rack_route(&mut self, k: usize, input: (usize, usize), outs: Vec<OutPair>) {
+    pub fn set_rack_route(&mut self, k: usize, input: (usize, usize), mut outs: Vec<OutPair>) {
         let Some(cfg) = self.session.racks.get_mut(k) else { return };
+        // Un rack vide de base (sans entrée, éteint) s'allume quand on lui donne une entrée,
+        // et part vers la sortie 1-2 de la carte s'il n'avait pas de sortie.
+        let wake = !cfg.has_input() && input.0 != crate::session::NO_INPUT && !cfg.on;
+        if wake {
+            cfg.on = true;
+            if outs.is_empty() {
+                outs.push(OutPair { l: 0, r: 1 });
+            }
+        }
+        let name = cfg.name.clone();
         cfg.in_l = input.0;
         cfg.in_r = input.1;
         cfg.outs = outs.into_iter().take(MAX_OUTS).collect();
@@ -826,6 +888,10 @@ impl Rack {
         cfg.out_levels.retain(|(p, _)| keep.contains(p));
         self.apply_rack_controls(k);
         self.mark_dirty();
+        if wake {
+            self.update_alignment();
+            self.info(format!("{name} allumé : il reçoit maintenant l'entrée {}", pair_label(input.0, input.1)));
+        }
         if self.engine.is_running() {
             if self.fits_running(k) {
                 let id = self.chains[k].id;
@@ -1468,23 +1534,49 @@ mod rack_tests {
     fn racks_are_added_routed_and_removed() {
         std::env::set_var("GAUDIO_RACK_LIVE_PROFIL", std::env::temp_dir().join(format!("grl-racks-{}", std::process::id())));
         let mut rack = Rack::new(Session::default());
-        assert_eq!(rack.chains.len(), 1, "une session neuve a un rack");
+        assert_eq!(rack.chains.len(), 8, "une session neuve a 8 racks");
         assert_eq!(rack.session.racks[0].name, "Rack 1");
+        assert!(rack.session.racks[0].has_input() && rack.session.racks[0].on, "le premier rack sert");
+        assert!(rack.session.racks[1..].iter().all(|r| r.is_unused() && !r.on), "les autres attendent, éteints");
+        assert_eq!(rack.channels_needed(), (1, 2), "un rack sans entrée ne demande aucun canal");
+        // + RACK : le premier rack vide sert, allumé, sur la première entrée libre.
         let k = rack.add_rack().unwrap();
-        assert_eq!((k, rack.cur()), (1, 1), "le nouveau rack est affiché");
+        assert_eq!((k, rack.cur(), rack.chains.len()), (1, 1, 8), "Rack 2 sert, rien n'est ajouté");
         assert_eq!(rack.session.racks[1].name, "Rack 2");
         assert_ne!(rack.session.racks[0].id, rack.session.racks[1].id);
         assert_eq!(rack.session.racks[1].in_l, 1, "première entrée libre");
+        assert!(rack.session.racks[1].on, "allumé");
         assert_eq!(rack.session.racks[1].outs, rack.session.racks[0].outs, "mêmes sorties que le rack affiché");
+        // Donner une entrée à un rack vide l'allume, vers la sortie 1-2.
+        assert!(rack.session.racks[4].outs.is_empty(), "un rack vide n'a pas de sortie");
+        rack.set_rack_route(4, (3, 3), Vec::new());
+        assert!(rack.session.racks[4].on && !rack.session.racks[4].is_unused());
+        assert_eq!(rack.session.racks[4].outs, vec![pair(0, 1)]);
+        rack.set_rack_route(4, (session::NO_INPUT, session::NO_INPUT), vec![pair(0, 1)]);
+        assert!(rack.session.racks[4].is_unused(), "Aucune entrée : redevient vide");
+        assert_eq!(rack.route_of(4).in_l, session::NO_INPUT);
         rack.set_rack_route(1, (6, 7), vec![pair(4, 5), pair(0, 1)]);
         assert_eq!(rack.route_of(1), Route::new(6, 7, &[(4, 5), (0, 1)]));
         assert_eq!(rack.channels_needed(), (8, 6));
+        // Racks de base : 16, puis 8 ; un rack qui sert au-delà reste.
+        assert_eq!(rack.set_base_racks(16), 16);
+        assert!(rack.session.racks[8..].iter().all(|r| r.is_unused() && !r.on));
+        rack.set_rack_route(12, (2, 2), vec![pair(0, 1)]);
+        assert_eq!(rack.set_base_racks(8), 13, "le rack 13 sert : il reste, et ceux d'avant aussi");
+        rack.set_rack_route(12, (session::NO_INPUT, session::NO_INPUT), vec![pair(0, 1)]);
+        assert_eq!(rack.set_base_racks(8), 8);
+        assert_eq!(rack.session.base_racks, 8);
+        let mut ids: Vec<u64> = rack.session.racks.iter().map(|r| r.id).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), 8, "identifiants uniques");
         rack.move_rack(1, 0);
         assert_eq!(rack.session.racks[0].name, "Rack 2");
         assert_eq!(rack.cur(), 0, "le rack affiché suit le déplacement");
-        assert!(rack.remove_rack(0).is_ok());
+        while rack.chains.len() > 1 {
+            assert!(rack.remove_rack(0).is_ok());
+        }
         assert!(rack.remove_rack(0).is_err(), "le dernier rack reste");
-        assert_eq!(rack.session.racks[0].name, "Rack 1");
     }
 }
 

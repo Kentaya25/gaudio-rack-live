@@ -722,18 +722,11 @@ impl App {
                 p.rect_stroke(sel, 3.0, Stroke::new(1.0, Color32::from_white_alpha(46)), egui::StrokeKind::Inside);
             }
             let f = caps(13.0);
-            p.text(sel.left_center() + vec2(7.0, 0.0), Align2::LEFT_CENTER, fit(&p, &format!("ENTRÉE {}", pair_label(cfg.in_l, cfg.in_r)), &f, sel.width() - 26.0), f, ua::LCD);
+            p.text(sel.left_center() + vec2(7.0, 0.0), Align2::LEFT_CENTER, fit(&p, &input_text(&cfg), &f, sel.width() - 26.0), f, if cfg.has_input() { ua::LCD } else { hex(0x8C9096) });
             ua::caret(&p, sel.right_center() - vec2(10.0, 0.0), hex(0x8C9096));
-            let iresp = iresp.hint(format!("Entrée de la carte qui alimente ce rack ({}) · clic : changer", if cfg.in_l == cfg.in_r { "mono" } else { "stéréo" }));
+            let iresp = iresp.hint(input_hint(&cfg));
             let choices = self.input_choices();
-            egui::Popup::menu(&iresp).show(|ui| {
-                for (a, b) in choices {
-                    let label = format!("Entrée {} · {}", pair_label(a, b), if a == b { "mono" } else { "stéréo" });
-                    if ui.selectable_label(cfg.in_l == a && cfg.in_r == b, label).clicked() {
-                        actions.push(Action::SetRoute(k, (a, b), cfg.outs.clone()));
-                    }
-                }
-            });
+            egui::Popup::menu(&iresp).show(|ui| input_menu(ui, k, &cfg, &choices, actions));
             let presp = ua::button(ui, pw, egui::Id::unique(("ua_on", id)), Label::Power, on.then_some(ua::GREEN), hex(0x06130A), false, 12.0)
                 .hint(if on { "Allumé : la chaîne traite le son · clic : éteindre (le son passe sans traitement)" } else { "Éteint : le son passe sans traitement · clic : rallumer" });
             if !self.learn_spot(&presp, Target::RackOn(id), actions) && presp.clicked() {
@@ -1005,7 +998,9 @@ impl App {
         } else {
             Rect::from_min_size(r.left_center() + vec2(4.0, 0.0), vec2(0.0, 0.0))
         };
-        let (val, col) = if cfg.outs.is_empty() {
+        let (val, col) = if cfg.outs.is_empty() && cfg.is_unused() {
+            ("—".to_string(), hex(0x8C9096))
+        } else if cfg.outs.is_empty() {
             ("AUCUNE".to_string(), ua::RED_INK)
         } else {
             (cfg.outs.iter().map(|o| self.out_short(o)).collect::<Vec<_>>().join(" · "), ua::MAGENTA_INK)
@@ -1014,7 +1009,9 @@ impl App {
         let f = caps(13.0);
         p.text(pos2(vx, r.center().y), Align2::LEFT_CENTER, fit(&p, &val, &f, r.right() - 20.0 - vx), f, col);
         ua::caret(&p, r.right_center() - vec2(10.0, 0.0), hex(0x8C9096));
-        let resp = resp.hint(if cfg.outs.is_empty() { "Aucune sortie : rien ne s'entend · clic : choisir les sorties".to_string() } else { format!("Sorties de {} · clic : en cocher une ou plusieurs", cfg.name) });
+        let resp = resp.hint(if cfg.outs.is_empty() && cfg.is_unused() {
+            "Rack vide : il n'envoie rien · clic : choisir les sorties".to_string()
+        } else if cfg.outs.is_empty() { "Aucune sortie : rien ne s'entend · clic : choisir les sorties".to_string() } else { format!("Sorties de {} · clic : en cocher une ou plusieurs", cfg.name) });
         let rows: Vec<(OutPair, String, String)> = self.output_choices().iter().map(|o| (*o, self.out_name(o), self.out_desc(o))).collect();
         let title = format!("{} VA VERS", cfg.name.to_uppercase());
         egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
@@ -1349,5 +1346,33 @@ fn state_cell(p: &Painter, r: Rect, lines: &[(&str, String)], alert: Option<(&st
         let tr = Rect::from_min_size(pos2(x0, y - 7.0), vec2(g.size().x + 12.0, 16.0));
         p.rect_filled(tr, 3.0, c);
         p.galley(pos2(tr.left() + 6.0, tr.center().y - g.size().y / 2.0), g, hex(0x101113));
+    }
+}
+
+/// Texte de l'afficheur d'entrée d'un rack.
+pub(super) fn input_text(cfg: &crate::session::RackConfig) -> String {
+    if cfg.has_input() { format!("ENTRÉE {}", pair_label(cfg.in_l, cfg.in_r)) } else { "ENTRÉE —".to_string() }
+}
+
+pub(super) fn input_hint(cfg: &crate::session::RackConfig) -> String {
+    if !cfg.has_input() {
+        "Ce rack ne reçoit aucune entrée · clic : en choisir une".to_string()
+    } else {
+        format!("Entrée de la carte qui alimente ce rack ({}) · clic : changer", if cfg.in_l == cfg.in_r { "mono" } else { "stéréo" })
+    }
+}
+
+/// Liste des entrées d'un rack, avec « Aucune entrée » à la fin.
+pub(super) fn input_menu(ui: &mut egui::Ui, k: usize, cfg: &crate::session::RackConfig, choices: &[(usize, usize)], actions: &mut Vec<Action>) {
+    for &(a, b) in choices {
+        let label = format!("Entrée {} · {}", pair_label(a, b), if a == b { "mono" } else { "stéréo" });
+        if ui.selectable_label(cfg.in_l == a && cfg.in_r == b, label).clicked() {
+            actions.push(Action::SetRoute(k, (a, b), cfg.outs.clone()));
+        }
+    }
+    ui.separator();
+    let none = crate::session::NO_INPUT;
+    if ui.selectable_label(!cfg.has_input(), "Aucune entrée").clicked() {
+        actions.push(Action::SetRoute(k, (none, none), cfg.outs.clone()));
     }
 }
