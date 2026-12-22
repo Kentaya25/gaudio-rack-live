@@ -559,7 +559,7 @@ impl App {
         }
         // Une confirmation, un menu ou la fenêtre d'une scène est ouvert : les touches de jeu
         // ne partent pas en douce derrière (Espace ne lance pas GO).
-        if ctx.memory(|m| m.top_modal_layer()).is_some() || ctx.any_popup_open() || self.editing_scene.is_some() {
+        if ctx.memory(|m| m.top_modal_layer()).is_some() || egui::Popup::is_any_open(ctx) || self.editing_scene.is_some() {
             return;
         }
         self.midi_keys(ctx);
