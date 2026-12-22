@@ -1,5 +1,49 @@
 # Nouveautés
 
+## Version 0.9.1 : huit racks prêts à patcher
+
+- **8 racks dans chaque projet**, même ancien : les racks en plus sont vides, sans entrée et éteints.
+  Choisis une entrée et le rack s'allume, branché sur la sortie 1-2. « + Rack » prend d'abord un rack vide.
+- **Réglages › Racks dans le projet** : 8, 16, 24 ou 32. En choisir moins ne retire que des racks vides.
+- **Console** : barre de défilement des racks, sorties et maître toujours à droite, et **banques de 8**
+  dans le menu de gauche (1-8, 9-16…). Le menu de gauche reste en place quand la page défile.
+- **Retirer un plugin** depuis la Console (clic droit › Retirer du rack…), avec une confirmation.
+  Corrigé : « Retirer » ne retirait rien depuis le clic droit du Rack.
+- Corrigé : renommer un rack (double-clic sur l'onglet, ou clic droit › Renommer), Échap annule.
+- Plugin de la Console : un clic le contourne, un double-clic ouvre son interface (sans le contourner
+  au passage).
+- **Supprimer une scène** demande une confirmation. Le double-clic sur une scène ne la renomme plus
+  (clic droit › Renommer).
+- Espace et les autres raccourcis ne jouent plus derrière une fenêtre ou un menu ouvert.
+- Molette : un cran = un pas sur les boutons et les faders, et la page ne défile plus en dessous.
+- En mode scène, la fenêtre « Modifier la scène » s'affiche bien.
+- « Couper tout » est noté dans le journal. Clic droit d'un rack : commande MIDI du solo.
+- Fenêtre : s'ouvre en grand, **taille minimale 1200 × 640** pour que tout reste lisible.
+- **Corrigé : plantage à la fermeture** avec certains plugins (Raum de Native Instruments, Waves) :
+  Rack Live les décharge maintenant comme le prévoit la norme VST3. La session était déjà enregistrée,
+  mais Windows notait un plantage à chaque fermeture.
+- **Mise à jour** : l'installateur ferme Rack Live proprement (session enregistrée) au lieu de l'arrêter
+  de force.
+
+## Version 0.9.0 : une vraie console
+
+- **Console** (F1) façon console de studio : une tranche argentée par rack, de haut en bas comme le son.
+  Entrée, **trim** et Ø ; la chaîne de plugins ; les départs ; le **choix de la sortie** juste au-dessus
+  de S et M ; un vrai fader avec son vumètre (crête chiffrée, saturation en rouge).
+- **Tranches de sortie** (volume, M, alignement) et **maître sur fader** (Mono, Atténuer, Couper tout).
+- **En haut de la Console, au choix** (dans Réglages) : l'état de chaque rack (par défaut), le conducteur
+  des scènes avec Précédente et GO, ou rien pour des faders plus grands.
+- **Menu des pages à gauche** : Console, Rack, Scènes, Routing, MIDI, Réglages, Jouer.
+- **Rack** : la baie du rack choisi, une unité par plugin, avec la **charge de chaque plugin**.
+- **Scènes** : le conducteur, la scène en cours avec son temps, ce qui change au GO, Précédente et GO.
+  Le mode scène (F11) montre cette page en plein écran.
+- **Routing** (l'ancien Routage) : en grille à cases ou en câbles, et la Sortie Windows en bas.
+- **MIDI** : plusieurs appareils écoutés en même temps (chacun allumé ou non, avec son canal), les
+  **touches A à Z du clavier** comme déclencheurs, et le mode **« Apprendre partout »** en ambre :
+  clique ce que tu veux piloter, puis touche ta pédale, ton contrôleur ou une touche.
+- **Réglages** devient une page : carte son avec le signal reçu sur chaque canal, affichage, dossiers
+  VST3, diagnostic et journal. Elle remplace les fenêtres Réglages audio et Diagnostic.
+
 ## Version 0.8.1 : une console qui gère tout
 
 - **Console** (F1, la page d'accueil) : une tranche par rack, qui se lit de haut en bas comme le son.

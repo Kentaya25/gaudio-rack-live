@@ -11,6 +11,18 @@ $sdk = $sdk.Replace("\", "/")
 $env:CXXFLAGS = "-I$sdk"
 $env:BINDGEN_EXTRA_CLANG_ARGS = "-I$sdk"
 
+# Un seul numéro de version partout : l'appli, l'installateur et les propriétés des deux exe.
+$version = (Select-String Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+$autres = @{
+    "packaging\installateur\Cargo.toml" = '^version = "(.+)"'
+    "assets\app.rc" = 'VALUE "ProductVersion", "(.+)"'
+    "packaging\installateur\assets\app.rc" = 'VALUE "ProductVersion", "(.+)"'
+}
+foreach ($f in $autres.Keys) {
+    $v = (Select-String $f -Pattern $autres[$f]).Matches[0].Groups[1].Value
+    if ($v -ne $version) { throw "version $v dans $f, $version dans Cargo.toml : mets-les d'accord" }
+}
+
 # Chemins de compilation neutres dans les exe (pas de dossier personnel).
 $env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=~ --remap-path-prefix=$root=."
 cargo build --release --features asio
@@ -28,7 +40,6 @@ $env:RACKLIVE_PAYLOAD = Join-Path $root "target\release"
 cargo build --release --manifest-path packaging\installateur\Cargo.toml
 if ($LASTEXITCODE) { throw "échec de la compilation de l'installateur" }
 
-$version = (Select-String Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
 New-Item -ItemType Directory -Force dist | Out-Null
 $out = "dist\Installer-Gaudio-Rack-Live-$version.exe"
 Copy-Item packaging\installateur\target\release\Installer-Gaudio-Rack-Live.exe $out -Force
