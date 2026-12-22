@@ -128,6 +128,8 @@ mod tests {
             assert_eq!(run(|| run(|| unsafe { std::ptr::read_volatile(std::hint::black_box(16usize) as *const u8) }).is_err()), Ok(true));
             assert_eq!(run(|| 7), Ok(7));
         };
+        // Deux fois de suite : la pile de secours doit resservir après un premier plantage.
+        all();
         all();
         std::thread::spawn(all).join().unwrap();
     }

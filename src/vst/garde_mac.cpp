@@ -1,7 +1,7 @@
 // Garde-fou autour des plugins, version Mac (voir garde.rs ; garde.c pour Windows).
 //
 // Un plantage arrive ici sous forme de signal. S'il survient pendant un appel gardé, sur ce même
-// fil, on saute directement à la sortie de l'appel ; sinon, il suit son cours normal.
+// fil, l'exécution reprend à la sortie de l'appel ; sinon, il suit son cours normal.
 
 #include <mach/mach.h>
 #include <pthread.h>
@@ -53,6 +53,26 @@ void fin_du_fil(void *p) {
     free(f);
 }
 
+/// Exécutée par le fil fautif, une fois le traitement du signal vraiment terminé.
+[[noreturn]] void sortir(Appel *a) { _longjmp(a->sortie, 1); }
+
+/// Fait reprendre le fil dans `sortir`. Sauter d'ici même laisserait macOS croire la pile de
+/// secours encore prise : la prochaine pile débordée arrêterait alors toute l'appli (SIGILL).
+void reprendre_a_la_sortie(ucontext_t *u, Appel *a) {
+    // Sous l'appel gardé, tout ce que le plugin avait empilé est perdu : la place est libre.
+    uint64_t sp = (reinterpret_cast<uint64_t>(a) - 4096) & ~uint64_t(15);
+    auto &r = u->uc_mcontext->__ss;
+#if defined(__arm64__)
+    __darwin_arm_thread_state64_set_pc_fptr(r, sortir);
+    __darwin_arm_thread_state64_set_sp(r, reinterpret_cast<void *>(sp));
+    r.__x[0] = reinterpret_cast<uint64_t>(a);
+#else
+    r.__rip = reinterpret_cast<uint64_t>(sortir);
+    r.__rsp = sp - 8; // comme juste après un appel
+    r.__rdi = reinterpret_cast<uint64_t>(a);
+#endif
+}
+
 uint32_t code_du(int sig, uint64_t vise, uint64_t sp) {
     uint64_t haut = reinterpret_cast<uint64_t>(pthread_get_stackaddr_np(pthread_self()));
     uint64_t bas = haut - pthread_get_stacksize_np(pthread_self());
@@ -80,7 +100,8 @@ void signal_recu(int sig, siginfo_t *info, void *contexte) {
         Appel *a = f->appel;
         a->code = code;
         a->adresse = pc;
-        _longjmp(a->sortie, 1);
+        reprendre_a_la_sortie(u, a);
+        return;
     }
     if (FATAL) FATAL(code, pc);
     // Pas pendant un appel gardé : on rend la main à qui s'en occupait avant nous.
@@ -100,8 +121,7 @@ void poser() {
         struct sigaction a, avant;
         memset(&a, 0, sizeof a);
         a.sa_sigaction = signal_recu;
-        // NODEFER : on quitte par un saut, le signal ne doit pas rester bloqué.
-        a.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
+        a.sa_flags = SA_SIGINFO | SA_ONSTACK;
         sigemptyset(&a.sa_mask);
         if (sigaction(SIGNAUX[i], &a, &avant) == 0 && avant.sa_sigaction != signal_recu) AVANT[i] = avant;
     }
