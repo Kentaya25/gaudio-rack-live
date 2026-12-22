@@ -25,7 +25,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/cache@v6
+      - uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cargo/registry
@@ -36,8 +36,28 @@ jobs:
         run: rustup toolchain install stable --profile minimal --no-self-update && rustup default stable
       - name: Compiler Rack Live
         run: cargo build --release --locked
+      # Gardé même si un essai échoue ensuite : le tour suivant va plus vite.
+      - uses: actions/cache/save@v6
+        continue-on-error: true
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ matrix.macos }}-${{ hashFiles('Cargo.lock') }}
       - name: Tous les essais
         run: cargo test --release --workspace --locked
+      # Un essai qui arrête tout ne dit pas pourquoi : on le rejoue seul, puis sous le débogueur.
+      - name: Relevé de plantage
+        if: failure()
+        timeout-minutes: 6
+        run: |
+          exe=$(cargo test --release --locked --no-run --message-format=json 2>/dev/null | grep -o '"executable":"[^"]*"' | cut -d'"' -f4 | tail -1)
+          echo "essais : $exe"
+          "$exe" --test-threads=1 --nocapture 2>&1 | tail -30 || true
+          sudo DevToolsSecurity -enable || true
+          sudo lldb -b -o run -o "thread list" -o "bt 40" -o "register read" -o "disassemble --pc --count 12" -k "thread list" -k "bt all" -k "register read" -k "disassemble --pc --count 12" -- "$exe" 2>&1 | tail -250 || true
+          for f in ~/Library/Logs/DiagnosticReports/racklive*.ips; do echo "--- $f"; head -c 12000 "$f"; done || true
       - name: Longue séance (2 heures simulées)
         run: cargo test --release --locked endurance -- --nocapture
         env:
