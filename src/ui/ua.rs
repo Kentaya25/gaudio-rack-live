@@ -241,7 +241,7 @@ pub fn knob(ui: &mut egui::Ui, r: Rect, id: egui::Id, t: &mut f32, t0: f32, ring
         nt = acc;
     }
     if resp.hovered() {
-        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+        let scroll = wheel(ui);
         if scroll != 0.0 {
             nt += scroll.signum() * step;
         }
@@ -347,7 +347,7 @@ pub fn fader(ui: &mut egui::Ui, r: Rect, id: egui::Id, v: &mut f32, dark: bool) 
         }
     }
     if resp.hovered() {
-        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+        let scroll = wheel(ui);
         if scroll != 0.0 {
             nv += scroll.signum() * 0.5;
         }
@@ -516,7 +516,7 @@ pub fn drag_db(ui: &mut egui::Ui, r: Rect, id: egui::Id, v: &mut f32, min: f32, 
         nv = (acc * 2.0).round() / 2.0;
     }
     if resp.hovered() {
-        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+        let scroll = wheel(ui);
         if scroll != 0.0 {
             nv = ((nv + scroll.signum() * 0.5) * 2.0).round() / 2.0;
         }
@@ -659,4 +659,13 @@ mod tests {
         assert_eq!(db_text(4.0), "+4,0 dB");
         assert_eq!(db_text(-60.0), "−∞ dB");
     }
+}
+
+/// Molette sur un réglage : un cran à la fois, et la page ne défile pas en même temps.
+fn wheel(ui: &egui::Ui) -> f32 {
+    ui.input_mut(|i| {
+        let notch: f32 = i.events.iter().map(|e| if let egui::Event::MouseWheel { delta, .. } = e { delta.y } else { 0.0 }).sum();
+        i.smooth_scroll_delta = egui::Vec2::ZERO;
+        notch
+    })
 }
