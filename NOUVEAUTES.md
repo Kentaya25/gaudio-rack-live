@@ -1,5 +1,24 @@
 # Nouveautés
 
+## Version 0.9.3 : solide sur scène
+
+- **Un plugin qui plante ne coupe plus le son** : il est contourné aussitôt, passe en erreur (rouge),
+  et tout le reste continue. **RÉESSAYER** le recharge à neuf, avec ses derniers réglages.
+- **Rack Live se relance tout seul** s'il tombe quand même : il recharge ta session et redémarre le son
+  s'il tournait. Un plugin qui fait tomber l'appli deux fois de suite est laissé de côté pour cette fois ;
+  il reste dans ta session, à sa place. Fermer Rack Live ou finir sa tâche ne le relance jamais.
+- **Un plugin qui bloque le son** plus de 5 secondes : Rack Live se relance sans lui.
+- **Un plugin qui gèle Rack Live en se chargeant** : finis la tâche et rouvre, il est laissé de côté pour
+  cette fois. Avant, il pouvait empêcher Rack Live de s'ouvrir. Un plugin qui gèle la fermeture ne la
+  retient plus que 15 secondes.
+- **Carte son débranchée** : Rack Live attend son retour et repart avec elle. Il ne bascule plus sur les
+  haut-parleurs de l'ordinateur, et il le fait même si le démarrage automatique est décoché.
+- **Les boutons tournés dans la fenêtre d'un plugin sont sauvegardés** quelques secondes après. Avant,
+  il fallait fermer Rack Live ou changer autre chose.
+- **Coupure de courant** : la session est écrite jusque sur le disque, et un fichier abîmé ne remplace
+  plus la copie de secours. Disque plein : Rack Live le dit, garde l'ancienne session et réessaie.
+- Le journal nomme le plugin responsable d'un plantage.
+
 ## Version 0.9.2 : toutes les sorties, et le nombre de racks que tu veux
 
 - **Toutes les sorties de la carte** sont proposées, et toutes ses entrées : Rack Live ouvre tous les
