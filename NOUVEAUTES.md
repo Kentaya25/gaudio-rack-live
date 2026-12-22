@@ -1,5 +1,26 @@
 # Nouveautés
 
+## Version 0.9.2 : toutes les sorties, et le nombre de racks que tu veux
+
+- **Toutes les sorties de la carte** sont proposées, et toutes ses entrées : Rack Live ouvre tous les
+  canaux que la carte annonce. Brancher une sortie plus haute ne relance plus l'audio.
+- **Stéréo ou mono, au choix** : dans le menu Sortie d'un rack, chaque ligne « Carte 5-6 » a trois cases,
+  5-6 en stéréo, 5 ou 6 seule en mono (gauche et droite mélangées). Un deuxième clic débranche.
+  Même choix dans la Console, le Rack et le Routing (« + Autre sortie »).
+- Une sortie qui passe de stéréo à mono garde son volume, sa coupure et le niveau envoyé : pas de saut.
+- **Console** : une sortie mono a sa tranche, avec un seul vumètre.
+- **Vumètres plus vifs dans toute l'appli** : la barre retombe vite, un trait reste en haut un court
+  instant puis redescend. Le chiffre de crête reste 1,5 s, le temps de le lire.
+- **Réglages** : les vumètres de toutes les sorties de la carte, sous ceux des entrées.
+- **Le nombre de racks que tu veux** : Réglages › Racks dans le projet, avec « − » et « + », ou les
+  raccourcis 2, 4, 8, 16, 24 et 32. Seuls des racks vides sont retirés, jamais un rack qui sert.
+  Huit racks, c'est le départ d'un projet, pas un minimum.
+- **Console** : bouton **RETIRER** pour enlever le rack choisi, avec une confirmation. Le rack choisi a
+  un cadre blanc (un clic sur son nom le choisit).
+- Corrigé : l'installateur pouvait arrêter Rack Live d'un coup au lieu de le fermer proprement.
+- Corrigé : les racks retirés revenaient à la réouverture du projet.
+- Corrigé : le bouton Mono du maître envoyait une sortie mono aussi dans le canal voisin.
+
 ## Version 0.9.1 : huit racks prêts à patcher
 
 - **8 racks dans chaque projet**, même ancien : les racks en plus sont vides, sans entrée et éteints.
