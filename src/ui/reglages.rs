@@ -325,7 +325,12 @@ impl App {
             self.draft.output = None;
             self.draft.input = Some(String::new());
         }
-        y += hint_below(&p, y, "ASIO : latence minimale ; la fréquence et le tampon du pilote passent en priorité (règle-les aussi dans le panneau de ta carte)");
+        // ASIO n'existe pas sur Mac.
+        y += if cfg!(target_os = "macos") {
+            FIELD_H + 14.0
+        } else {
+            hint_below(&p, y, "ASIO : latence minimale ; la fréquence et le tampon du pilote passent en priorité (règle-les aussi dans le panneau de ta carte)")
+        };
 
         let (ins, outs) = self.devices.clone();
         let asio = self.draft.host.eq_ignore_ascii_case("asio");
