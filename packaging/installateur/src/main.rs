@@ -103,8 +103,52 @@ fn start_menu_link() -> Result<PathBuf, String> {
 }
 
 fn close_app() {
-    let _ = Command::new("taskkill").args(["/F", "/IM", APP_EXE]).creation_flags(CREATE_NO_WINDOW).output();
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    close_exe(APP_EXE);
+}
+
+/// Un programme de ce nom tourne-t-il ? (`tasklist` ne cite le nom que s'il le trouve.)
+fn running(exe: &str) -> bool {
+    Command::new("tasklist")
+        .args(["/FI", &format!("IMAGENAME eq {exe}"), "/NH", "/FO", "CSV"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(exe))
+}
+
+/// Attend la fin du programme, `secondes` au plus. Vrai s'il est fermé.
+fn wait_closed(exe: &str, secondes: u64) -> bool {
+    let fin = std::time::Instant::now() + std::time::Duration::from_secs(secondes);
+    while std::time::Instant::now() < fin {
+        if !running(exe) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    !running(exe)
+}
+
+/// Ferme le programme avant de remplacer ses fichiers. D'abord comme le bouton ✕ : Rack Live
+/// enregistre la session, arrête l'audio et note une fermeture normale dans son journal.
+/// De force seulement s'il ne s'est pas fermé en 10 secondes (mode scène verrouillé, plugin bloqué).
+fn close_exe(exe: &str) {
+    if !running(exe) {
+        return;
+    }
+    let taskkill = |force: bool| {
+        let mut c = Command::new("taskkill");
+        if force {
+            c.arg("/F");
+        }
+        let _ = c.args(["/IM", exe]).creation_flags(CREATE_NO_WINDOW).output();
+    };
+    taskkill(false);
+    if wait_closed(exe, 10) {
+        return;
+    }
+    taskkill(true);
+    wait_closed(exe, 5);
+    // Laisse Windows libérer les fichiers du programme fermé.
+    std::thread::sleep(std::time::Duration::from_millis(300));
 }
 
 fn put(path: &Path, data: &[u8]) -> Result<(), String> {
@@ -252,4 +296,21 @@ fn uninstall() -> Result<(), String> {
         .spawn();
     message("Gaudio Rack Live est désinstallé.", MB_OK | MB_ICONINFORMATION);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    /// Essai à la main : `ESSAI_EXE="Essai Fermeture.exe" cargo test -- --ignored`, avec une copie de
+    /// Rack Live lancée sous ce nom (profil d'essai). Ne touche jamais au vrai Rack Live.
+    #[test]
+    #[ignore]
+    fn ferme_proprement_une_copie() {
+        let exe = std::env::var("ESSAI_EXE").expect("ESSAI_EXE");
+        assert_ne!(exe, super::APP_EXE, "jamais sur le vrai Rack Live");
+        assert!(super::running(&exe), "{exe} ne tourne pas");
+        let debut = std::time::Instant::now();
+        super::close_exe(&exe);
+        assert!(!super::running(&exe));
+        println!("ESSAI fermé en {:.1} s", debut.elapsed().as_secs_f32());
+    }
 }
