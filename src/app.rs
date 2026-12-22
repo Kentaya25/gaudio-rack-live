@@ -643,6 +643,7 @@ impl eframe::App for App {
         for ch in self.rack.chains.iter_mut() {
             ch.plugins.clear();
         }
+        crate::vst::module::exit_all();
     }
 }
 

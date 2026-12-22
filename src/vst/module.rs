@@ -65,6 +65,42 @@ pub fn load(bundle: &Path) -> Result<Arc<Module>> {
 }
 
 /// Trouve le binaire à l'intérieur d'un bundle .vst3.
+/// À la fermeture de l'appli, une fois tous les plugins détruits : relâche chaque fabrique puis
+/// appelle `ExitDll`, comme le demande la norme VST3. Sans cela, certains plugins (Raum, Waves…)
+/// plantent quand Windows les décharge en fin de processus. Un module dont un plugin vit encore
+/// est laissé tel quel.
+pub fn exit_all() {
+    let Some(map) = MODULES.get() else { return };
+    let modules: Vec<(PathBuf, Arc<Module>)> = map.lock().drain().collect();
+    for (path, m) in modules {
+        let Some(m) = Arc::into_inner(m) else {
+            log::warn!("{} : un plugin vit encore, module gardé", path.display());
+            continue;
+        };
+        let lib = m._lib;
+        drop(m);
+        exit_library(lib);
+    }
+}
+
+#[cfg(windows)]
+fn exit_library(lib: &'static libloading::Library) {
+    unsafe {
+        if let Ok(exit) = lib.get::<unsafe extern "C" fn() -> bool>(b"ExitDll\0") {
+            exit();
+        }
+    }
+}
+
+#[cfg(unix)]
+fn exit_library(lib: &'static libloading::Library) {
+    unsafe {
+        if let Ok(exit) = lib.get::<unsafe extern "C" fn() -> bool>(b"ModuleExit\0") {
+            exit();
+        }
+    }
+}
+
 pub fn binary_path(bundle: &Path) -> Result<PathBuf> {
     if bundle.is_file() {
         // Ancien format Windows : le .vst3 est directement la DLL.

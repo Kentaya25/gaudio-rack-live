@@ -274,6 +274,7 @@ impl PluginInstance {
 
         Ok(AudioSlot::new(
             self.uid,
+            self._module.clone(),
             self.processor.clone(),
             self.flags.clone(),
             rx,
@@ -424,6 +425,8 @@ impl Bus {
 pub struct AudioSlot {
     pub uid: u64,
     pub flags: Arc<SlotFlags>,
+    /// Garde le module chargé tant que le processeur vit (voir `module::exit_all`).
+    _module: Arc<Module>,
     processor: ComPtr<IAudioProcessor>,
     param_rx: rtrb::Consumer<(ParamID, f64)>,
     param_out: rtrb::Producer<(ParamID, f64)>,
@@ -453,6 +456,7 @@ impl AudioSlot {
     #[allow(clippy::too_many_arguments)]
     fn new(
         uid: u64,
+        module: Arc<Module>,
         processor: ComPtr<IAudioProcessor>,
         flags: Arc<SlotFlags>,
         param_rx: rtrb::Consumer<(ParamID, f64)>,
@@ -487,6 +491,7 @@ impl AudioSlot {
         AudioSlot {
             uid,
             flags,
+            _module: module,
             processor,
             param_rx,
             param_out,
