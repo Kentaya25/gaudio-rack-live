@@ -1025,6 +1025,7 @@ impl App {
             for (o, name, desc) in rows {
                 let used = cfg.outs.contains(&o);
                 let (rr, rresp) = ui.allocate_exact_size(vec2(320.0, 34.0), Sense::click());
+                rresp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, used, &name));
                 let pp = ui.painter();
                 if rresp.hovered() {
                     pp.rect_filled(rr, 4.0, hex(0x3A3D42));

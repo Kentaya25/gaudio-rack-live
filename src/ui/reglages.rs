@@ -76,6 +76,7 @@ fn card(p: &Painter, r: Rect, title: &str, right: &str, pad_top: f32) -> f32 {
 /// Case à cocher verte et sa phrase.
 fn check_row(ui: &mut egui::Ui, r: Rect, id: egui::Id, on: bool, text: &str) -> egui::Response {
     let resp = ui.interact(r, id, Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, text));
     let p = ui.painter();
     let b = Rect::from_min_size(pos2(r.left(), r.center().y - 10.0), vec2(20.0, 20.0));
     if on {

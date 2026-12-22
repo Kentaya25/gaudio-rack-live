@@ -142,6 +142,11 @@ pub enum Label<'a> {
 /// Bouton biseauté : clair sur l'argent, gris sur le sombre ; allumé = aplat de couleur qui brille.
 pub fn button(ui: &mut egui::Ui, r: Rect, id: egui::Id, label: Label, lit: Option<Color32>, ink_lit: Color32, dark: bool, size: f32) -> Response {
     let resp = ui.interact(r, id, Sense::click());
+    let name = match &label {
+        Label::Text(t) => t.to_string(),
+        Label::Power => "Marche".to_string(),
+    };
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), lit.is_some(), &name));
     let p = ui.painter();
     let hov = resp.hovered();
     let ink = match lit {

@@ -87,9 +87,15 @@ fn hint_id() -> egui::Id {
 
 impl Hint for Response {
     fn hint(self, text: impl Into<String>) -> Self {
+        let t: String = text.into();
+        // Accessibilité (lecteurs d'écran, tests qui cliquent chaque contrôle) : l'aide devient la
+        // description du contrôle, et son nom s'il n'en a pas (zone dessinée à la main).
+        if !self.ctx.has_accesskit_node(self.id) {
+            self.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, self.enabled(), &t));
+        }
+        self.ctx.accesskit_node_builder(self.id, |n| n.set_description(t.clone()));
         // contains_pointer : vrai aussi pour les zones « survol seul » (emplacement vide…).
         if self.hovered() || self.contains_pointer() {
-            let t: String = text.into();
             self.ctx.data_mut(|d| d.insert_temp(hint_id(), t));
         }
         self
