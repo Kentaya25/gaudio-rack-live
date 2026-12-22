@@ -183,6 +183,14 @@ pub fn button(ui: &mut egui::Ui, r: Rect, id: egui::Id, label: Label, lit: Optio
     resp
 }
 
+/// Bouton sombre dont le texte a sa propre couleur (retirer : rouge).
+pub fn button_ink(ui: &mut egui::Ui, r: Rect, id: egui::Id, text: &str, ink: Color32, size: f32) -> Response {
+    let resp = button(ui, r, id, Label::Text(""), None, ink, true, size);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), text));
+    ui.painter().text(r.center(), Align2::CENTER_CENTER, text, caps(size), ink);
+    resp
+}
+
 /// Rectangle arrondi en dégradé vertical (deux couleurs) : aplat + reflet du haut.
 pub fn vgrad_rounded(p: &Painter, r: Rect, top: Color32, bottom: Color32) {
     p.rect_filled(r, 4.0, bottom);

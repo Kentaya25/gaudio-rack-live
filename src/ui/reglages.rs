@@ -503,13 +503,15 @@ impl App {
         let sub_h = subs.iter().map(|g| g.size().y).fold(0.0, f32::max);
         let th = 12.0 + 92.0 + 10.0 + 18.0 + 10.0 + sub_h + 12.0;
         let n_racks = self.rack.chains.len();
-        let base = self.rack.session.base_racks;
-        let note_txt = if n_racks > base {
-            format!("Le projet a {n_racks} racks : ceux au-delà de {base} servent encore (un plugin ou une entrée), ils restent.")
+        let n_used = (0..n_racks).filter(|k| !self.rack.is_empty_rack(*k)).count();
+        let note_txt = if n_racks <= 1 {
+            "Il faut garder au moins un rack."
+        } else if n_used == n_racks {
+            "Tous les racks servent : choisis lequel retirer dans la Console."
         } else {
-            "Les racks en plus sont vides, sans entrée et éteints. En choisir moins ne retire que des racks vides.".to_string()
+            "« − » et les raccourcis ne retirent que des racks vides, jamais un rack qui sert."
         };
-        let note = para(&p, &note_txt, 12.0, SUB, w - 36.0);
+        let note = para(&p, note_txt, 12.0, SUB, w - 36.0);
         let racks_h = 22.0 + 16.0 + 10.0 + 34.0 + 10.0 + note.size().y;
         let h = 16.0 + 24.0 + 14.0 + 16.0 + 10.0 + th + racks_h + 16.0;
         let r = Rect::from_min_size(pos2(x, y), vec2(w, h));
@@ -557,19 +559,37 @@ impl App {
             }
         }
 
-        // Nombre de racks de base du projet.
+        // Nombre de racks du projet : « − nombre + », puis les raccourcis.
         let sy = ty + th + 22.0;
-        section(&p, Rect::from_min_size(pos2(x0, sy), vec2(w - 36.0, 16.0)), "RACKS DANS LE PROJET", &format!("{n_racks} AUJOURD'HUI"));
+        section(&p, Rect::from_min_size(pos2(x0, sy), vec2(w - 36.0, 16.0)), "RACKS DANS LE PROJET", &format!("{n_used} UTILISÉ{}", if n_used > 1 { "S" } else { "" }));
         let by = sy + 16.0 + 10.0;
-        let bw = ((w - 36.0 - 3.0 * 10.0) / 4.0).min(96.0);
-        for (j, n) in crate::session::BASE_RACK_CHOICES.into_iter().enumerate() {
-            let br = Rect::from_min_size(pos2(x0 + j as f32 * (bw + 10.0), by), vec2(bw, 34.0));
-            let on = base == n;
+        let less = n_racks > 1 && n_used < n_racks;
+        let at = |x: f32, w: f32| Rect::from_min_size(pos2(x0 + x, by), vec2(w, 34.0));
+        let hint = if less { "Un rack de moins : le dernier rack vide" } else if n_racks > 1 { "Tous les racks servent : choisis lequel retirer dans la Console" } else { "Il faut garder au moins un rack" };
+        if dark_button(ui, at(0.0, 40.0), egui::Id::unique("reg_racks_less"), "−", less, 18.0).hint(hint).clicked() && less {
+            actions.push(Action::SetBaseRacks(n_racks - 1));
+        }
+        let nb = at(48.0, 56.0);
+        ua::well(&p, nb, false);
+        p.text(nb.center(), Align2::CENTER_CENTER, n_racks.to_string(), FontId::new(18.0, strong()), LIT);
+        let more = n_racks < crate::engine::MAX_RACKS;
+        let hint = if more { "Un rack de plus : vide, sans entrée et éteint".to_string() } else { format!("{} racks au plus", crate::engine::MAX_RACKS) };
+        if dark_button(ui, at(112.0, 40.0), egui::Id::unique("reg_racks_more"), "+", more, 18.0).hint(hint).clicked() && more {
+            actions.push(Action::SetBaseRacks(n_racks + 1));
+        }
+        let choices = crate::session::RACK_CHOICES;
+        let sx = 112.0 + 40.0 + 20.0;
+        let bw = ((w - 36.0 - sx - (choices.len() - 1) as f32 * 8.0) / choices.len() as f32).min(48.0);
+        for (j, n) in choices.into_iter().enumerate() {
+            let br = at(sx + j as f32 * (bw + 8.0), bw);
+            let on = n_racks == n;
             let t = n.to_string();
-            let hint = if n < n_racks && !on {
-                format!("{n} racks de base : retire les racks vides de la fin (jamais un rack qui sert)")
+            let hint = if on {
+                format!("Le projet a {n} racks")
+            } else if n < n_racks {
+                format!("{n} racks : retire des racks vides en partant de la fin, jamais un rack qui sert")
             } else {
-                format!("{n} racks de base dans le projet (les racks ajoutés sont vides, sans entrée et éteints)")
+                format!("{n} racks : ceux ajoutés sont vides, sans entrée et éteints")
             };
             if ua::button(ui, br, egui::Id::unique(("reg_racks", n)), Label::Text(&t), on.then_some(LIT), LIT_INK, true, 14.0).hint(hint).clicked() && !on {
                 actions.push(Action::SetBaseRacks(n));

@@ -802,9 +802,9 @@ impl App {
         let top_end = if !console {
             10.0
         } else if self.rack.chains.len() > BANK {
-            333.0 + (self.rack.chains.len().div_ceil(BANK).div_ceil(2) - 1) as f32 * 34.0
+            369.0 + (self.rack.chains.len().div_ceil(BANK).div_ceil(2) - 1) as f32 * 34.0
         } else {
-            270.0
+            306.0
         };
         let need = top_end + 16.0 + 29.0 + 7.0 * 38.0 - 6.0 + 10.0;
         if need <= r.height() + 0.5 {
@@ -880,6 +880,18 @@ impl App {
                 .clicked()
             {
                 actions.push(Action::DuplicateRack(cur));
+            }
+            y += 36.0;
+            // Retirer le rack choisi : texte rouge, et une confirmation avec son nom.
+            let n = self.rack.chains.len();
+            let br = Rect::from_min_size(pos2(x0, y), vec2(w, 30.0));
+            let resp = ua::button_ink(ui, br, egui::Id::unique("ua_delrack"), "RETIRER", ua::RED_INK, 12.0);
+            if n <= 1 {
+                ui.painter().rect_filled(br, 4.0, Color32::from_black_alpha(130));
+            }
+            let hint = if n > 1 { format!("Retirer « {name} », le rack choisi (une confirmation est demandée)") } else { "Il faut garder au moins un rack".to_string() };
+            if resp.hint(hint).clicked() && n > 1 {
+                self.confirm_remove_rack = Some(cur);
             }
         }
         // Banques de 8 racks : un clic les amène à gauche de la Console.
@@ -1136,7 +1148,7 @@ impl App {
         if nresp.hovered() {
             p.rect_stroke(label_r.shrink(1.0), 0.0, Stroke::new(1.0, Color32::from_white_alpha(120)), egui::StrokeKind::Inside);
         }
-        let nresp = nresp.hint(format!("{} · clic : le choisir · double-clic : l'ouvrir en grand · clic droit : couleur, copie, MIDI", cfg.name));
+        let nresp = nresp.hint(format!("{} · clic : le choisir · double-clic : l'ouvrir en grand · clic droit : couleur, copie, MIDI, retirer", cfg.name));
         if nresp.double_clicked() {
             actions.push(Action::SelectRack(k));
         } else if nresp.clicked() {
@@ -1147,6 +1159,11 @@ impl App {
         // Rack éteint : toute la tranche s'assombrit.
         if !on {
             p.rect_filled(r, 0.0, Color32::from_black_alpha(52));
+        }
+        // Rack choisi (celui de COPIER et RETIRER) : cadre blanc, liseré sombre pour ressortir sur l'argent.
+        if k == self.rack.cur() {
+            p.rect_stroke(r, 0.0, Stroke::new(3.0, Color32::from_black_alpha(150)), egui::StrokeKind::Inside);
+            p.rect_stroke(r, 0.0, Stroke::new(2.0, Color32::WHITE), egui::StrokeKind::Inside);
         }
         if changed {
             self.rack.apply_rack_controls(k);

@@ -199,8 +199,8 @@ fn twelve() -> usize {
 /// Entrée d'un rack qui n'en a pas : il ne reçoit aucun son (racks vides de base).
 pub const NO_INPUT: usize = usize::MAX;
 
-/// Nombres de racks de base proposés dans Réglages.
-pub const BASE_RACK_CHOICES: [usize; 4] = [8, 16, 24, 32];
+/// Raccourcis du nombre de racks proposés dans Réglages (« − » et « + » donnent tous les autres).
+pub const RACK_CHOICES: [usize; 6] = [2, 4, 8, 16, 24, 32];
 
 fn eight() -> usize {
     8

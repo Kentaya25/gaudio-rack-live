@@ -302,15 +302,17 @@ impl Rack {
     /// Recharge le plugin suivant. Renvoie le nombre restant.
     pub fn restore_step(&mut self) -> usize {
         if let Some((rack_id, sc)) = self.restore_queue.pop_front() {
-            let k = self.rack_index(rack_id).unwrap_or(0);
-            match PluginInstance::load(&sc.entry, sc.uid) {
-                Ok(inst) => {
+            // Rack retiré pendant le chargement : ses plugins partent avec lui.
+            let rack = self.rack_index(rack_id);
+            match rack.map(|k| (k, PluginInstance::load(&sc.entry, sc.uid))) {
+                None => {}
+                Some((k, Ok(inst))) => {
                     inst.flags.bypass.store(sc.bypass, Ordering::Relaxed);
                     inst.set_mix(sc.mix);
                     inst.set_states(&unb64(&sc.comp), &unb64(&sc.ctrl));
                     self.chains[k].plugins.push(inst);
                 }
-                Err(e) => {
+                Some((k, Err(e))) => {
                     self.info(format!("{} introuvable ({e:#}) : gardé dans la session", sc.entry.name));
                     self.chains[k].missing.push(sc);
                 }
@@ -663,7 +665,7 @@ impl Rack {
         let max_in = self.engine.running.as_ref().filter(|r| r.in_device.is_some()).map(|r| r.in_channels as usize).unwrap_or(usize::MAX).max(1);
         let free = (0..max_in.min(64)).find(|c| !used.contains(c)).unwrap_or(0);
         let outs = self.session.racks.get(self.cur()).map(|r| r.outs.clone()).unwrap_or_else(|| vec![OutPair { l: 0, r: 1 }]);
-        if let Some(k) = self.session.racks.iter().position(|r| r.is_unused()) {
+        if let Some(k) = (0..self.chains.len()).find(|k| self.is_empty_rack(*k)) {
             self.session.current_rack = k;
             self.set_rack_route(k, (free, free), outs);
             return Ok(k);
@@ -686,12 +688,18 @@ impl Rack {
         self.insert_rack_with(cfg, plugins, true)
     }
 
-    /// Nombre de racks de base du projet (Réglages) : ajoute des racks vides, ou retire les racks
-    /// vides de la fin (jamais un rack qui a un plugin ou une entrée). Renvoie le nombre de racks.
+    /// Rack vide : ni entrée, ni plugin (chargé, introuvable ou encore à charger).
+    pub fn is_empty_rack(&self, k: usize) -> bool {
+        let ch = &self.chains[k];
+        self.session.racks[k].is_unused() && ch.plugins.is_empty() && ch.missing.is_empty()
+    }
+
+    /// Nombre de racks du projet (Réglages) : ajoute des racks vides, ou retire des racks vides en
+    /// partant de la fin (jamais un rack qui a un plugin ou une entrée). Renvoie le nombre de racks.
     pub fn set_base_racks(&mut self, n: usize) -> usize {
         let n = n.clamp(1, MAX_RACKS);
         self.session.base_racks = n;
-        let cur = self.session.current_rack;
+        let cur = self.chains[self.cur()].id;
         let mut added = 0;
         while self.chains.len() < n {
             let cfg = self.session.empty_rack();
@@ -699,23 +707,24 @@ impl Rack {
             added += 1;
         }
         let mut removed = 0;
-        while self.chains.len() > n && self.session.racks.last().is_some_and(|r| r.is_unused()) {
-            let k = self.chains.len() - 1;
+        while self.chains.len() > n {
+            let Some(k) = (0..self.chains.len()).rfind(|k| self.is_empty_rack(*k)) else { break };
             if self.remove_rack(k).is_err() {
                 break;
             }
             removed += 1;
         }
-        self.session.current_rack = cur.min(self.chains.len() - 1);
+        // Le rack choisi le reste ; s'il était vide et retiré, le dernier de la liste.
+        self.session.current_rack = self.rack_index(cur).unwrap_or(self.chains.len() - 1);
         let total = self.chains.len();
         if added > 0 {
             self.info(format!("{added} rack(s) vide(s) ajouté(s) : {total} racks"));
         } else if removed > 0 && total > n {
-            self.info(format!("{removed} rack(s) vide(s) retiré(s) : {total} racks (les autres servent encore)"));
+            self.info(format!("{removed} rack(s) vide(s) retiré(s) : {total} racks gardés, ils servent"));
         } else if removed > 0 {
             self.info(format!("{removed} rack(s) vide(s) retiré(s) : {total} racks"));
         } else if total > n {
-            self.info(format!("{total} racks gardés : ceux au-delà de {n} servent encore"));
+            self.info(format!("{total} racks gardés : ils servent (un plugin ou une entrée)"));
         }
         self.mark_dirty();
         self.save();
@@ -846,6 +855,8 @@ impl Rack {
         if self.session.current_rack >= k && self.session.current_rack > 0 {
             self.session.current_rack -= 1;
         }
+        // Un rack retiré ne revient pas à la prochaine ouverture : huit racks, c'est le départ, pas un minimum.
+        self.session.base_racks = self.session.base_racks.min(self.chains.len());
         self.update_alignment();
         self.info(format!("{} retiré", cfg.name));
         self.mark_dirty();
@@ -1584,23 +1595,39 @@ mod rack_tests {
         rack.set_rack_route(1, (6, 7), vec![pair(4, 5), pair(0, 1)]);
         assert_eq!(rack.route_of(1), Route::new(6, 7, &[(4, 5), (0, 1)]));
         assert_eq!(rack.channels_needed(), (8, 6));
-        // Racks de base : 16, puis 8 ; un rack qui sert au-delà reste.
+        // Nombre de racks : 16, puis 8 ; un rack qui sert reste, où qu'il soit.
         assert_eq!(rack.set_base_racks(16), 16);
         assert!(rack.session.racks[8..].iter().all(|r| r.is_unused() && !r.on));
         rack.set_rack_route(12, (2, 2), vec![pair(0, 1)]);
-        assert_eq!(rack.set_base_racks(8), 13, "le rack 13 sert : il reste, et ceux d'avant aussi");
-        rack.set_rack_route(12, (session::NO_INPUT, session::NO_INPUT), vec![pair(0, 1)]);
+        rack.set_current(12);
+        let (kept, chosen) = (rack.session.racks[12].name.clone(), rack.session.racks[12].id);
+        assert_eq!(rack.set_base_racks(8), 8, "les racks vides partent, à partir de la fin");
+        assert_eq!(rack.session.racks[7].name, kept, "le rack 13 sert : il reste");
+        assert_eq!(rack.session.racks[rack.cur()].id, chosen, "et il reste le rack choisi");
+        let used = (0..8).filter(|k| !rack.is_empty_rack(*k)).count();
+        assert_eq!(rack.set_base_racks(1), used, "jamais un rack qui sert");
+        assert_eq!(rack.set_base_racks(4), 4);
+        rack.set_rack_route(used - 1, (session::NO_INPUT, session::NO_INPUT), vec![pair(0, 1)]);
         assert_eq!(rack.set_base_racks(8), 8);
         assert_eq!(rack.session.base_racks, 8);
         let mut ids: Vec<u64> = rack.session.racks.iter().map(|r| r.id).collect();
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), 8, "identifiants uniques");
+        rack.set_current(1);
         rack.move_rack(1, 0);
         assert_eq!(rack.session.racks[0].name, "Rack 2");
         assert_eq!(rack.cur(), 0, "le rack affiché suit le déplacement");
+        // Rouvrir le projet : autant de racks qu'à la fermeture, même moins de huit.
+        let reopened = |rack: &Rack| {
+            let mut s: Session = serde_json::from_str(&serde_json::to_string(&rack.session).unwrap()).unwrap();
+            s.fill_base_racks();
+            s.racks.len()
+        };
+        assert_eq!(reopened(&rack), 8);
         while rack.chains.len() > 1 {
             assert!(rack.remove_rack(0).is_ok());
+            assert_eq!(reopened(&rack), rack.chains.len(), "les racks retirés ne reviennent pas");
         }
         assert!(rack.remove_rack(0).is_err(), "le dernier rack reste");
     }
