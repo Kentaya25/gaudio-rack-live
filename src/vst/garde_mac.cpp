@@ -18,7 +18,7 @@ namespace {
 const uint32_t MEMOIRE = 0xC0000005, DIVISION = 0xC0000094, PILE = 0xC00000FD;
 const uint32_t INSTRUCTION = 0xC000001D, URGENCE = 0xC0000409, EXCEPTION_CPP = 0xE06D7363;
 
-const int SIGNAUX[] = {SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGTRAP};
+const int SIGNAUX[] = {SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGTRAP, SIGABRT};
 const int NB = sizeof(SIGNAUX) / sizeof(SIGNAUX[0]);
 const size_t SECOURS = 128 * 1024;
 
@@ -38,6 +38,8 @@ struct Fil {
 pthread_key_t CLE;
 pthread_once_t UNE_FOIS = PTHREAD_ONCE_INIT;
 struct sigaction AVANT[NB];
+/// Appelée quand l'appli est perdue ; ne revient pas (absente pendant les essais et l'analyse).
+void (*volatile FATAL)(uint32_t code, uint64_t adresse) = nullptr;
 
 void fin_du_fil(void *p) {
     Fil *f = static_cast<Fil *>(p);
@@ -51,6 +53,19 @@ void fin_du_fil(void *p) {
     free(f);
 }
 
+uint32_t code_du(int sig, uint64_t vise, uint64_t sp) {
+    uint64_t haut = reinterpret_cast<uint64_t>(pthread_get_stackaddr_np(pthread_self()));
+    uint64_t bas = haut - pthread_get_stacksize_np(pthread_self());
+    switch (sig) {
+    case SIGFPE: return DIVISION;
+    case SIGILL: return INSTRUCTION;
+    case SIGTRAP:
+    case SIGABRT: return URGENCE;
+    // Pile débordée : l'adresse visée est juste sous la pile, et le fil y était arrivé.
+    default: return (vise < bas + 65536 && sp < bas + 65536 && vise + (1 << 20) > bas) ? PILE : MEMOIRE;
+    }
+}
+
 void signal_recu(int sig, siginfo_t *info, void *contexte) {
     Fil *f = static_cast<Fil *>(pthread_getspecific(CLE));
     ucontext_t *u = static_cast<ucontext_t *>(contexte);
@@ -59,21 +74,15 @@ void signal_recu(int sig, siginfo_t *info, void *contexte) {
 #else
     uint64_t pc = u->uc_mcontext->__ss.__rip, sp = u->uc_mcontext->__ss.__rsp;
 #endif
-    if (f && f->appel) {
+    uint32_t code = code_du(sig, reinterpret_cast<uint64_t>(info->si_addr), sp);
+    // Un arrêt demandé (`abort`) ne se rattrape pas : la mémoire est peut-être abîmée, et verrouillée.
+    if (f && f->appel && sig != SIGABRT) {
         Appel *a = f->appel;
-        uint64_t vise = reinterpret_cast<uint64_t>(info->si_addr);
-        uint64_t haut = reinterpret_cast<uint64_t>(pthread_get_stackaddr_np(pthread_self()));
-        uint64_t bas = haut - pthread_get_stacksize_np(pthread_self());
-        switch (sig) {
-        case SIGFPE: a->code = DIVISION; break;
-        case SIGILL: a->code = INSTRUCTION; break;
-        case SIGTRAP: a->code = URGENCE; break;
-        // Pile débordée : l'adresse visée est juste sous la pile, et le fil y était arrivé.
-        default: a->code = (vise < bas + 65536 && sp < bas + 65536 && vise + (1 << 20) > bas) ? PILE : MEMOIRE;
-        }
+        a->code = code;
         a->adresse = pc;
         _longjmp(a->sortie, 1);
     }
+    if (FATAL) FATAL(code, pc);
     // Pas pendant un appel gardé : on rend la main à qui s'en occupait avant nous.
     for (int i = 0; i < NB; i++) {
         if (SIGNAUX[i] != sig) continue;
@@ -87,6 +96,7 @@ void signal_recu(int sig, siginfo_t *info, void *contexte) {
 
 void poser() {
     for (int i = 0; i < NB; i++) {
+        if (SIGNAUX[i] == SIGABRT && !FATAL) continue;
         struct sigaction a, avant;
         memset(&a, 0, sizeof a);
         a.sa_sigaction = signal_recu;
@@ -128,6 +138,11 @@ Fil *ce_fil() {
 extern "C" void grl_garde_poser() {
     pthread_once(&UNE_FOIS, preparer);
     poser();
+}
+
+extern "C" void grl_garde_fatal(void (*f)(uint32_t, uint64_t)) {
+    FATAL = f;
+    grl_garde_poser();
 }
 
 /// Appelle `f(ctx)`. Rend 1 si tout va bien, 0 si l'appel a planté (code et adresse remplis).

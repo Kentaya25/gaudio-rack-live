@@ -180,7 +180,12 @@ fn load_uncached(bundle: &Path) -> Result<Module> {
             crate::gardien::set_last_words();
         }
         #[cfg(target_os = "macos")]
-        super::garde::put_back();
+        {
+            let base = crate::gardien::place(*get as usize);
+            crate::gardien::update(|d| d.modules.push((base, bundle.to_path_buf())));
+            super::garde::put_back();
+            crate::gardien::set_last_words();
+        }
         Ok(Module { path: bundle.to_path_buf(), factory, _lib: lib })
     }
 }

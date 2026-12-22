@@ -2,14 +2,13 @@
 //!
 //! Rack Live lance une copie minuscule de lui-même (`--gardien`) qui ne fait qu'attendre sa fin.
 //! Fermeture normale, fin de tâche ou arrêt de Windows : le gardien s'en va. Plantage : il
-//! relance l'appli (`--reprise`), qui recharge la session et redémarre le son.
+//! relance l'appli (`--reprise`), qui recharge la session et redémarre le son. Windows et Mac.
 //!
 //! Deux petits fichiers du dossier des réglages l'aident :
 //! - `en-cours.json` : ce que l'appli faisait (son en marche, plugin en chargement) ;
 //! - `plantage.bin` : code et adresse du plantage, écrits au dernier moment.
 
-// Pas encore branché sur Mac : la relance n'y existe pas.
-#![cfg_attr(not(windows), allow(dead_code))]
+#![cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -99,6 +98,18 @@ fn verdict(code: u32, closed: bool, ran: Duration, before: u32) -> Option<u32> {
     (n <= MAX_IN_A_ROW).then_some(n)
 }
 
+/// Le gardien, une fois l'appli arrêtée : la relancer ? Il note au journal quand il renonce.
+#[cfg(any(windows, target_os = "macos"))]
+fn decide(code: u32, ran: Duration, before: u32) -> Option<u32> {
+    let closed = read_doing().closed;
+    let n = verdict(code, closed, ran, before);
+    if n.is_none() && verdict(code, closed, Duration::from_secs(60), 0).is_some() {
+        let (date, time) = crate::journal::now();
+        crate::journal::append(&date, &time, "Rack Live s'est arrêté plusieurs fois de suite : pas de nouvelle relance");
+    }
+    n
+}
+
 // ---------------------------------------------------------------------------
 // Côté appli
 // ---------------------------------------------------------------------------
@@ -147,8 +158,19 @@ pub fn begin(args: &[String]) {
     }));
     #[cfg(windows)]
     win::begin(count);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    mac::begin(count);
+    #[cfg(not(any(windows, target_os = "macos")))]
     let _ = count;
+    #[cfg(any(windows, target_os = "macos"))]
+    std::thread::spawn(|| {
+        if let Some(uid) = watch_for(Duration::MAX) {
+            update(|d| d.plugin = Some(uid));
+            let (date, time) = crate::journal::now();
+            crate::journal::append(&date, &time, "Un plugin bloque le son depuis 5 secondes : Rack Live se relance sans lui");
+            stop_now(FROZEN);
+        }
+    });
 }
 
 /// La séance interrompue, si on vient d'être relancé par le gardien.
@@ -209,6 +231,9 @@ pub fn stop_now(code: u32) -> ! {
         use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
         TerminateProcess(GetCurrentProcess(), code);
     }
+    #[cfg(target_os = "macos")]
+    mac::stop_now(code);
+    #[cfg(not(target_os = "macos"))]
     std::process::exit(code as i32)
 }
 
@@ -315,14 +340,6 @@ mod win {
                 log::warn!("gardien non lancé : {e}");
             }
         }
-        std::thread::spawn(|| {
-            if let Some(uid) = watch_for(Duration::MAX) {
-                update(|d| d.plugin = Some(uid));
-                let (date, time) = crate::journal::now();
-                crate::journal::append(&date, &time, "Un plugin bloque le son depuis 5 secondes : Rack Live se relance sans lui");
-                stop_now(FROZEN);
-            }
-        });
     }
 
     /// Début du module qui contient cette adresse. Sans danger pendant un plantage.
@@ -371,18 +388,201 @@ mod win {
             GetExitCodeProcess(h, &mut code);
             CloseHandle(h);
         }
-        let closed = read_doing().closed;
-        let Some(n) = verdict(code, closed, t0.elapsed(), before) else {
-            if verdict(code, closed, Duration::from_secs(60), 0).is_some() {
-                let (date, time) = crate::journal::now();
-                crate::journal::append(&date, &time, "Rack Live s'est arrêté plusieurs fois de suite : pas de nouvelle relance");
-            }
-            return 0;
-        };
+        let Some(n) = decide(code, t0.elapsed(), before) else { return 0 };
         let Ok(exe) = std::env::current_exe() else { return 1 };
         match Command::new(exe).args([RESUME, &n.to_string(), &code.to_string()]).spawn() {
             Ok(_) => 0,
             Err(_) => 1,
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub use mac::{guard_main, place, set_last_words};
+
+/// Sur Mac, le code de fin d'un programme n'est donné qu'à celui qui l'a lancé : le gardien lit donc
+/// `plantage.bin`, écrit au moment du plantage. Vide, c'est que l'appli n'a pas planté.
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::*;
+    use std::os::fd::IntoRawFd;
+    use std::os::unix::process::CommandExt;
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicI32, AtomicUsize};
+    use std::time::Instant;
+
+    /// `plantage.bin`, ouvert d'avance : au moment du plantage, on ne peut presque plus rien faire.
+    static WORDS: AtomicI32 = AtomicI32::new(-1);
+    /// Début et fin de chaque plugin en mémoire, lisibles pendant un plantage.
+    static PLACES: [(AtomicU64, AtomicU64); 512] = [const { (AtomicU64::new(0), AtomicU64::new(0)) }; 512];
+    static PLACED: AtomicUsize = AtomicUsize::new(0);
+
+    pub fn begin(count: u32) {
+        if let Ok(f) = std::fs::File::create(words_path()) {
+            WORDS.store(f.into_raw_fd(), Ordering::Release);
+        }
+        set_last_words();
+        if let Ok(exe) = std::env::current_exe() {
+            let r = Command::new(exe)
+                .args([ARG, &std::process::id().to_string(), &count.to_string()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                // À part : quand une appli s'arrête, macOS arrête aussi ce qu'elle a lancé.
+                .process_group(0)
+                .spawn();
+            if let Err(e) = r {
+                log::warn!("gardien non lancé : {e}");
+            }
+        }
+    }
+
+    /// Note où ce plugin est rangé en mémoire, et rend le début. `inside` : une de ses fonctions.
+    pub fn place(inside: usize) -> u64 {
+        let Some((start, end)) = span(inside) else { return 0 };
+        let i = PLACED.fetch_add(1, Ordering::AcqRel);
+        if let Some((a, b)) = PLACES.get(i) {
+            b.store(end, Ordering::Release);
+            a.store(start, Ordering::Release);
+        }
+        start
+    }
+
+    /// Début et fin du fichier chargé qui contient cette adresse, d'après son en-tête.
+    #[allow(deprecated)]
+    fn span(inside: usize) -> Option<(u64, u64)> {
+        // SAFETY : `dladdr` rend l'en-tête Mach-O d'un fichier déjà chargé, qui le reste ; ses
+        // commandes se suivent sur `sizeofcmds` octets.
+        unsafe {
+            let mut i: libc::Dl_info = std::mem::zeroed();
+            if libc::dladdr(inside as *const _, &mut i) == 0 || i.dli_fbase.is_null() {
+                return None;
+            }
+            let base = i.dli_fbase as *const u8;
+            let h = &*(base as *const libc::mach_header_64);
+            let (mut low, mut high) = (u64::MAX, 0u64);
+            let mut at = base.add(std::mem::size_of::<libc::mach_header_64>());
+            for _ in 0..h.ncmds {
+                let c = &*(at as *const libc::load_command);
+                if c.cmd == libc::LC_SEGMENT_64 {
+                    let s = &*(at as *const libc::segment_command_64);
+                    low = low.min(s.vmaddr);
+                    high = high.max(s.vmaddr + s.vmsize);
+                }
+                at = at.add(c.cmdsize as usize);
+            }
+            (high > low).then(|| (base as u64, base as u64 + (high - low)))
+        }
+    }
+
+    /// Dernière volonté en cas de plantage. Certains plugins posent la leur en se chargeant : à
+    /// remettre après chaque chargement.
+    pub fn set_last_words() {
+        if ON.load(Ordering::Acquire) {
+            crate::vst::garde::on_fatal(last_words);
+        }
+    }
+
+    /// L'appli est perdue. Note le code et le plugin, puis finit tout de suite. Aucune allocation,
+    /// aucun verrou.
+    extern "C" fn last_words(code: u32, addr: u64) {
+        let n = PLACED.load(Ordering::Acquire).min(PLACES.len());
+        let found = PLACES[..n].iter().find(|(a, b)| (a.load(Ordering::Acquire)..b.load(Ordering::Acquire)).contains(&addr));
+        finish(code, found.map_or(0, |(a, _)| a.load(Ordering::Acquire)))
+    }
+
+    fn finish(code: u32, base: u64) -> ! {
+        let mut b = [0u8; 12];
+        b[..4].copy_from_slice(&code.to_le_bytes());
+        b[4..].copy_from_slice(&base.to_le_bytes());
+        // SAFETY : `write` et `_exit` sont permis pendant un plantage.
+        unsafe {
+            libc::write(WORDS.load(Ordering::Acquire), b.as_ptr() as *const _, b.len());
+            libc::_exit(1)
+        }
+    }
+
+    pub fn stop_now(code: u32) -> ! {
+        if code == 0 {
+            // SAFETY : fin immédiate, sans repasser par les plugins.
+            unsafe { libc::_exit(0) }
+        }
+        finish(code, 0)
+    }
+
+    /// Attend la fin d'un programme qu'on n'a pas lancé.
+    fn wait_end(pid: u32) {
+        // SAFETY : `kevent` reçoit un événement et en rend un, avec leurs tailles.
+        unsafe {
+            let q = libc::kqueue();
+            let mut e: libc::kevent = std::mem::zeroed();
+            e.ident = pid as usize;
+            e.filter = libc::EVFILT_PROC;
+            e.flags = libc::EV_ADD | libc::EV_ONESHOT;
+            e.fflags = libc::NOTE_EXIT;
+            // Refusé si le programme est déjà fini.
+            if libc::kevent(q, &e, 1, std::ptr::null_mut(), 0, std::ptr::null()) == 0 {
+                let mut out: libc::kevent = std::mem::zeroed();
+                while libc::kevent(q, std::ptr::null(), 0, &mut out, 1, std::ptr::null()) < 0
+                    && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+                {}
+            }
+            libc::close(q);
+        }
+    }
+
+    /// `…/Gaudio Rack Live.app` si l'exécutable est rangé dans une appli.
+    fn app_of(exe: &Path) -> Option<&Path> {
+        exe.ancestors().nth(3).filter(|p| p.extension().is_some_and(|x| x == "app"))
+    }
+
+    /// Le gardien lui-même : `--gardien <processus> <plantages de suite>`.
+    pub fn guard_main(args: &[String]) -> i32 {
+        let num = |i: usize| args.get(i).and_then(|v| v.parse::<u32>().ok());
+        let (Some(pid), Some(before)) = (num(0), num(1)) else { return 2 };
+        let t0 = Instant::now();
+        wait_end(pid);
+        let code = read_words().map_or(0, |w| w.code);
+        let Some(n) = decide(code, t0.elapsed(), before) else { return 0 };
+        let Ok(exe) = std::env::current_exe() else { return 1 };
+        let resume = [RESUME, &n.to_string(), &code.to_string()].map(String::from);
+        // Une appli se rouvre par macOS lui-même : elle garde ainsi l'autorisation du micro.
+        let r = match app_of(&exe) {
+            Some(app) => Command::new("/usr/bin/open").arg("-n").arg(app).arg("--args").args(resume).status().map(|_| ()),
+            None => Command::new(&exe).args(resume).spawn().map(|_| ()),
+        };
+        if r.is_ok() { 0 } else { 1 }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn mac_a_plugin_is_found_from_an_address_inside_it() {
+            let here = span as usize;
+            let (start, end) = span(here).unwrap();
+            assert!((start..end).contains(&(here as u64)));
+            assert_eq!(place(here), start);
+            assert_eq!(span(16), None);
+        }
+
+        #[test]
+        fn mac_the_app_is_reopened_as_an_app() {
+            let p = Path::new("/Applications/Gaudio Rack Live.app/Contents/MacOS/racklive");
+            assert_eq!(app_of(p), Some(Path::new("/Applications/Gaudio Rack Live.app")));
+            assert_eq!(app_of(Path::new("/Users/x/target/release/racklive")), None);
+        }
+
+        #[test]
+        fn mac_the_guardian_waits_for_the_end() {
+            let mut c = Command::new("/bin/sleep").arg("1").spawn().unwrap();
+            let t0 = Instant::now();
+            wait_end(c.id());
+            assert!(t0.elapsed() > Duration::from_millis(700));
+            c.wait().unwrap();
+            wait_end(c.id()); // déjà fini : ne bloque pas
         }
     }
 }

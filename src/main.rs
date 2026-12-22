@@ -26,7 +26,7 @@ fn main() {
         // Processus d'analyse des plugins (voir vst::scan).
         std::process::exit(vst::scan::worker_main());
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if args.len() >= 2 && args[1] == gardien::ARG {
         // Attend la fin de l'appli et la relance si elle a planté.
         std::process::exit(gardien::guard_main(&args[2..]));
@@ -94,7 +94,12 @@ fn main() {
     }
 
     gardien::begin(&args);
-    if let Err(e) = app::run() {
+    // Mac : le gardien ne voit pas le code de fin, une erreur interne doit donc être notée.
+    #[cfg(target_os = "macos")]
+    let result = std::panic::catch_unwind(app::run).unwrap_or_else(|_| gardien::stop_now(101));
+    #[cfg(not(target_os = "macos"))]
+    let result = app::run();
+    if let Err(e) = result {
         eprintln!("Gaudio Rack Live n'a pas pu démarrer : {e:#}");
         std::process::exit(1);
     }

@@ -58,6 +58,16 @@ pub fn put_back() {
     unsafe { grl_garde_poser() }
 }
 
+/// Plantage hors de tout appel gardé : `f` reçoit le code et l'adresse, et termine le programme.
+#[cfg(target_os = "macos")]
+pub fn on_fatal(f: extern "C" fn(u32, u64)) {
+    extern "C" {
+        fn grl_garde_fatal(f: extern "C" fn(u32, u64));
+    }
+    // SAFETY : `f` vit aussi longtemps que le programme.
+    unsafe { grl_garde_fatal(f) }
+}
+
 /// Le plantage en clair, pour le journal.
 pub fn describe(code: u32) -> String {
     match code {
