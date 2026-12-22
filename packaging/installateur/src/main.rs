@@ -39,6 +39,8 @@ const IDYES: i32 = 6;
 const MOVEFILE_DELAY_UNTIL_REBOOT: u32 = 0x4;
 const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as i32 as isize;
 const HKEY_LOCAL_MACHINE: isize = 0x8000_0002u32 as i32 as isize;
+const WM_CLOSE: u32 = 0x10;
+const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 const KEY_READ_64: u32 = 0x20019 | 0x0100;
 const KEY_WRITE: u32 = 0x20006;
 const REG_SZ: u32 = 1;
@@ -47,10 +49,18 @@ const REG_DWORD: u32 = 4;
 #[link(name = "user32")]
 extern "system" {
     fn MessageBoxW(hwnd: *mut c_void, text: *const u16, caption: *const u16, flags: u32) -> i32;
+    fn EnumWindows(f: extern "system" fn(*mut c_void, isize) -> i32, param: isize) -> i32;
+    fn IsWindowVisible(hwnd: *mut c_void) -> i32;
+    fn GetWindowTextW(hwnd: *mut c_void, text: *mut u16, max: i32) -> i32;
+    fn GetWindowThreadProcessId(hwnd: *mut c_void, pid: *mut u32) -> u32;
+    fn PostMessageW(hwnd: *mut c_void, msg: u32, w: usize, l: isize) -> i32;
 }
 #[link(name = "kernel32")]
 extern "system" {
     fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> i32;
+    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+    fn QueryFullProcessImageNameW(process: *mut c_void, flags: u32, name: *mut u16, size: *mut u32) -> i32;
+    fn CloseHandle(handle: *mut c_void) -> i32;
 }
 #[link(name = "advapi32")]
 extern "system" {
@@ -127,6 +137,50 @@ fn wait_closed(exe: &str, secondes: u64) -> bool {
     !running(exe)
 }
 
+/// Nom du fichier exe d'un programme en cours (vide si Windows refuse de le dire).
+fn exe_name(pid: u32) -> String {
+    unsafe {
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if p.is_null() {
+            return String::new();
+        }
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(p, 0, buf.as_mut_ptr(), &mut len) != 0;
+        CloseHandle(p);
+        let path = PathBuf::from(String::from_utf16_lossy(&buf[..if ok { len as usize } else { 0 }]));
+        path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    }
+}
+
+/// Demande à la fenêtre principale de se fermer, comme un clic sur ✕. Vrai si elle a été trouvée.
+/// Pas `taskkill` : il s'adresse à la première fenêtre du programme, qui peut être une fenêtre
+/// cachée ajoutée par Windows (indicateur de saisie). Rack Live ne recevait alors rien.
+fn ask_to_close(exe: &str) -> bool {
+    struct Search<'a> {
+        exe: &'a str,
+        found: bool,
+    }
+    extern "system" fn each(hwnd: *mut c_void, param: isize) -> i32 {
+        unsafe {
+            let s = &mut *(param as *mut Search);
+            let mut title = [0u16; 64];
+            let n = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32).max(0) as usize;
+            if IsWindowVisible(hwnd) != 0 && String::from_utf16_lossy(&title[..n]) == NAME {
+                let mut pid = 0;
+                GetWindowThreadProcessId(hwnd, &mut pid);
+                if exe_name(pid).eq_ignore_ascii_case(s.exe) {
+                    s.found |= PostMessageW(hwnd, WM_CLOSE, 0, 0) != 0;
+                }
+            }
+        }
+        1
+    }
+    let mut s = Search { exe, found: false };
+    unsafe { EnumWindows(each, &mut s as *mut Search as isize) };
+    s.found
+}
+
 /// Ferme le programme avant de remplacer ses fichiers. D'abord comme le bouton ✕ : Rack Live
 /// enregistre la session, arrête l'audio et note une fermeture normale dans son journal.
 /// De force seulement s'il ne s'est pas fermé en 10 secondes (mode scène verrouillé, plugin bloqué).
@@ -141,7 +195,9 @@ fn close_exe(exe: &str) {
         }
         let _ = c.args(["/IM", exe]).creation_flags(CREATE_NO_WINDOW).output();
     };
-    taskkill(false);
+    if !ask_to_close(exe) {
+        taskkill(false);
+    }
     if wait_closed(exe, 10) {
         return;
     }
