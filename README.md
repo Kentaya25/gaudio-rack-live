@@ -48,7 +48,7 @@ périphériques, avec leurs noms exacts et leurs nombres de canaux.
    (`%LOCALAPPDATA%\Programs\Gaudio Rack Live`), avec un raccourci dans le menu Démarrer.
 
 Pour la retirer : Paramètres Windows › Applications › Applications installées ›
-**Gaudio Rack Live** › Désinstaller. Ta session est gardée.
+**Gaudio Rack Live** › Désinstaller. Ta session et tes projets sont gardés.
 
 Pour vérifier le fichier téléchargé : `Get-FileHash Installer-Gaudio-Rack-Live-<version>.exe`
 doit donner la même empreinte SHA-256 que le fichier `.sha256` publié à côté.
@@ -101,6 +101,14 @@ Les réglages sont enregistrés dans
   retard ajouté s'affiche dans Routage. Décoche-la si chaque rack part vers une sortie à part et
   que tu veux la latence la plus basse partout (retours de scène).
 - **Vue d'ensemble** : tous les racks côte à côte, avec leurs niveaux et leurs plugins.
+
+### Projets
+
+- Un **projet** garde tout dans un fichier `.racklive` : racks, plugins et leurs réglages, routing,
+  MIDI et scènes. Il s'enregistre tout seul, dans Documents › Gaudio Rack Live.
+- Clique sur son nom en haut de la fenêtre, ou va dans la page **PROJETS** : nouveau, ouvrir,
+  enregistrer sous, exporter une copie, retirer (corbeille), revenir à l'ouverture.
+- La carte son reste propre à chaque ordinateur. Un plugin absent garde sa place et ses réglages.
 
 ### Scènes
 

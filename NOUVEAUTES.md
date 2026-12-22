@@ -1,5 +1,21 @@
 # Nouveautés
 
+## Prochaine version : les projets
+
+- **Un projet garde tout ton travail dans un fichier** : racks, plugins et leurs réglages, volumes,
+  routing, MIDI et toutes les scènes. Ils sont rangés dans Documents › Gaudio Rack Live.
+- **Son nom est en haut de la fenêtre** : un clic ouvre le panneau pour le renommer, en créer un, en
+  ouvrir un autre, l'enregistrer sous un autre nom ou en exporter une copie. La page **PROJETS** montre
+  la même chose en grand, avec le contenu du projet ouvert.
+- **Rien à enregistrer** : ça se fait tout seul, comme avant. Ton travail d'aujourd'hui devient
+  « Mon projet » à la première ouverture.
+- **Revenir à l'ouverture** : le projet redevient comme quand tu l'as ouvert.
+- **D'un ordinateur à l'autre** : avant d'ouvrir un projet venu d'ailleurs, Rack Live montre les plugins
+  et les sorties qui manquent. Un plugin absent garde sa place et ses réglages. La carte son reste
+  celle de l'ordinateur.
+- **Clé USB retirée, fichier abîmé** : le travail reste sur l'ordinateur, et Rack Live le dit.
+- **Un menu ouvert bloque les touches de jeu** : Espace ne lance plus GO derrière lui.
+
 ## Version 0.9.3 : solide sur scène
 
 - **Un plugin qui plante ne coupe plus le son** : il est contourné aussitôt, passe en erreur (rouge),
