@@ -39,6 +39,12 @@ gaudio-micro = { path = "micro" }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# Fenêtres des plugins (versions déjà tirées par eframe).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSGraphics", "NSResponder", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSNotification", "NSObject", "NSString", "NSThread"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.60", features = [
     "Win32_Foundation",

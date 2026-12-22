@@ -5,7 +5,12 @@ mod win;
 #[cfg(windows)]
 pub use win::EditorWindow;
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(target_os = "macos")]
+pub use mac::EditorWindow;
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod stub {
     use std::sync::Arc;
 
@@ -18,7 +23,7 @@ mod stub {
 
     impl EditorWindow {
         pub fn open(_c: &ComPtr<IEditController>, _flags: &Arc<SlotFlags>, _title: &str, _owner: Option<isize>) -> Result<EditorWindow> {
-            bail!("l'affichage des interfaces de plugins n'est géré que sous Windows dans cette version")
+            bail!("l'affichage des interfaces de plugins n'existe que sous Windows et sur Mac")
         }
         pub fn is_closed(&self) -> bool {
             true
@@ -26,5 +31,5 @@ mod stub {
         pub fn focus(&self) {}
     }
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub use stub::EditorWindow;

@@ -50,6 +50,14 @@ pub fn calls_after_crash() -> usize {
     CALLS_AFTER_CRASH.with(|c| c.get())
 }
 
+/// Interface graphique, pour l'essai des fenêtres (aucune sinon).
+static FACE: OnceLock<fn() -> *mut IPlugView> = OnceLock::new();
+
+#[cfg(target_os = "macos")]
+pub fn set_face(f: fn() -> *mut IPlugView) {
+    let _ = FACE.set(f);
+}
+
 const GAIN: TUID = uid(0x47415544, 0x494F0001, 0, 1);
 const CRASH_ON_LOAD: TUID = uid(0x47415544, 0x494F0001, 0, 2);
 
@@ -295,7 +303,7 @@ impl IEditControllerTrait for Essai {
         vst3::Steinberg::kResultOk
     }
     unsafe fn createView(&self, _: FIDString) -> *mut IPlugView {
-        std::ptr::null_mut()
+        FACE.get().map_or(std::ptr::null_mut(), |f| f())
     }
 }
 
