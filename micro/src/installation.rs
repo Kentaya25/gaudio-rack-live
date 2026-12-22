@@ -178,12 +178,40 @@ pub fn executer(args: &[String]) -> i32 {
     }
 }
 
+// Les deux dossiers suivants sont demandés à Windows, jamais aux variables d'environnement : un
+// programme sans droits peut les changer, et ferait alors lancer ou charger ses fichiers à lui.
+
+#[cfg(test)]
+static FAUX_PROGRAMMES: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
 fn dossier_programme() -> PathBuf {
-    let base = std::env::var_os("ProgramW6432")
-        .or_else(|| std::env::var_os("ProgramFiles"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
+    #[cfg(test)]
+    if let Some(d) = FAUX_PROGRAMMES.lock().unwrap().as_ref() {
+        return d.join("Gaudio Rack Live");
+    }
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramFilesX64, SHGetKnownFolderPath};
+    let mut base = PathBuf::from(r"C:\Program Files");
+    // SAFETY : Windows rend un texte terminé par un zéro, à libérer dans tous les cas.
+    unsafe {
+        let mut p = std::ptr::null_mut();
+        if SHGetKnownFolderPath(&FOLDERID_ProgramFilesX64, 0, std::ptr::null_mut(), &mut p) == 0 {
+            let n = (0..).take_while(|i| *p.add(*i) != 0).count();
+            base = PathBuf::from(String::from_utf16_lossy(std::slice::from_raw_parts(p, n)));
+        }
+        CoTaskMemFree(p as *const _);
+    }
     base.join("Gaudio Rack Live")
+}
+
+fn dossier_systeme() -> PathBuf {
+    let mut b = [0u16; 260];
+    // SAFETY : `b` est donné avec sa taille ; zéro ou une taille plus grande veut dire « échec ».
+    let n = unsafe { windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(b.as_mut_ptr(), b.len() as u32) } as usize;
+    match b.get(..n) {
+        Some(t) if n > 0 => PathBuf::from(String::from_utf16_lossy(t)),
+        _ => PathBuf::from(r"C:\Windows\System32"),
+    }
 }
 
 /// La DLL va dans « Program Files » : le service audio la charge, un simple utilisateur ne doit pas pouvoir la changer.
@@ -255,8 +283,7 @@ fn preparer_dossier() -> Result<(), String> {
 /// Outil de Windows, par son chemin complet et sans fenêtre noire.
 fn commande(nom: &str) -> std::process::Command {
     use std::os::windows::process::CommandExt;
-    let windows = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-    let sys = windows.join("System32");
+    let sys = dossier_systeme();
     let exe = if nom == "powershell" { sys.join(r"WindowsPowerShell\v1.0\powershell.exe") } else { sys.join(format!("{nom}.exe")) };
     let mut c = std::process::Command::new(exe);
     c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
@@ -456,6 +483,26 @@ mod tests {
         assert_eq!(nom_propre(&"é".repeat(200)).chars().count(), 48);
     }
 
+    /// Un compte change ses variables d'environnement sans aucun droit : l'administrateur ne s'y fie pas.
+    #[test]
+    fn les_dossiers_de_windows_ne_viennent_pas_de_l_environnement() {
+        let _seul = crate::UN_PAR_UN.lock().unwrap_or_else(|e| e.into_inner());
+        let dossiers = || format!("{}|{}", commande("icacls").get_program().to_string_lossy(), dll_installee().display()).to_lowercase();
+        if let Ok(attendu) = std::env::var("ESSAI_DOSSIERS") {
+            assert_eq!(dossiers(), attendu);
+            return;
+        }
+        let s = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("les_dossiers_de_windows")
+            .env("ESSAI_DOSSIERS", dossiers())
+            .env("SystemRoot", r"C:\Piege")
+            .env("ProgramW6432", r"C:\Piege")
+            .env("ProgramFiles", r"C:\Piege")
+            .output()
+            .unwrap();
+        assert!(s.status.success(), "{}", String::from_utf8_lossy(&s.stdout));
+    }
+
     #[test]
     fn listes_du_registre() {
         let d: Vec<u8> = "{A}\0{B}\0\0".encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
@@ -500,7 +547,7 @@ mod tests {
             let cle = format!("Software\\GaudioEssai{}", std::process::id());
             let dossier = std::env::temp_dir().join(format!("gaudio-micro-inst-{}", std::process::id()));
             std::env::set_var("ProgramData", dossier.join("donnees"));
-            std::env::set_var("ProgramW6432", dossier.join("programmes"));
+            *FAUX_PROGRAMMES.lock().unwrap() = Some(dossier.join("programmes"));
             let source = std::env::current_exe().unwrap().with_file_name(DLL);
             let dll_posee = (!source.exists()).then(|| {
                 std::fs::write(&source, b"essai").unwrap();
@@ -522,6 +569,7 @@ mod tests {
     impl Drop for FauxWindows {
         fn drop(&mut self) {
             unsafe { RegOverridePredefKey(HKEY_LOCAL_MACHINE as _, std::ptr::null_mut()) };
+            *FAUX_PROGRAMMES.lock().unwrap() = None;
             delete_tree(HKCU, &self.cle);
             let _ = std::fs::remove_dir_all(&self.dossier);
             if let Some(d) = &self.dll_posee {
