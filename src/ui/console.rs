@@ -14,7 +14,7 @@ use super::{Action, App, View};
 use crate::control::{self, Target};
 use crate::engine;
 use crate::rack::pair_label;
-use crate::session::{ConsoleTop, OutPair};
+use crate::session::{toggle_out, ConsoleTop, OutPair};
 use crate::ui::theme::{rack_color, strong};
 use crate::ui::widgets::{Hint, MeterState};
 
@@ -142,26 +142,113 @@ impl App {
         v
     }
 
-    /// Sorties proposées : paires de la carte, puis les sorties Windows installées.
-    fn output_choices(&self) -> Vec<OutPair> {
-        let (_, n_out) = self.channel_counts();
-        let mut v: Vec<OutPair> = (0..n_out.div_ceil(2).min(16)).map(|j| OutPair { l: 2 * j, r: (2 * j + 1).min(n_out.max(1) - 1) }).collect();
-        v.extend(self.rack.micros.iter().map(|m| OutPair::micro(m.info.place)));
-        v
+    /// Sorties utilisées par au moins un rack, une par tranche (voir `Session::strips`).
+    pub(super) fn used_outputs(&self) -> Vec<OutPair> {
+        self.rack.session.strips()
     }
 
-    /// Sorties utilisées par au moins un rack : celles de la carte, puis les sorties Windows.
-    pub(super) fn used_outputs(&self) -> Vec<OutPair> {
-        let mut v: Vec<OutPair> = Vec::new();
-        for r in &self.rack.session.racks {
-            for o in &r.outs {
-                if !v.contains(o) {
-                    v.push(*o);
-                }
+    /// Choix de sorties : une ligne par paire de la carte, à prendre en stéréo ou canal par canal
+    /// en mono, puis les sorties Windows (`windows`). `extra` : sorties à montrer même si la carte ne les a pas.
+    /// `state` : la case est-elle allumée, et pourquoi elle ne se clique pas ; `tip` : son aide.
+    /// Renvoie la sortie cliquée.
+    pub(super) fn out_picker(
+        &self,
+        ui: &mut egui::Ui,
+        title: &str,
+        extra: &[OutPair],
+        windows: bool,
+        state: &dyn Fn(&OutPair) -> (bool, Option<&'static str>),
+        tip: &dyn Fn(&OutPair, bool) -> String,
+    ) -> Option<OutPair> {
+        const W: f32 = 344.0;
+        const ROW: f32 = 34.0;
+        // Colonnes : le nom, STÉRÉO, puis les deux canaux en MONO ; à droite, le repère de défilement.
+        const ST_W: f32 = 84.0;
+        const MO_W: f32 = 44.0;
+        let xs = [W - 12.0 - 2.0 * MO_W - 6.0 - 6.0 - ST_W, W - 12.0 - 2.0 * MO_W - 6.0, W - 12.0 - MO_W];
+        let (_, n_out) = self.channel_counts();
+        let mut rows: Vec<(String, Vec<(usize, OutPair)>)> = Vec::new();
+        for j in 0..n_out.div_ceil(2) {
+            let (l, r) = (2 * j, 2 * j + 1);
+            rows.push(if r < n_out {
+                (format!("Carte {}", pair_label(l, r)), vec![(0, OutPair { l, r }), (1, OutPair::mono(l)), (2, OutPair::mono(r))])
+            } else {
+                (format!("Carte {}", l + 1), vec![(1, OutPair::mono(l))])
+            });
+        }
+        for o in extra {
+            if o.micro_place().is_none() && !rows.iter().any(|r| r.1.iter().any(|c| c.1 == *o)) {
+                rows.push((format!("{} · absente", self.out_name(o)), vec![(if o.is_mono() { 1 } else { 0 }, *o)]));
             }
         }
-        v.sort_by_key(|o| (o.micro_place().is_some(), o.l));
-        v
+        if windows {
+            rows.extend(self.rack.micros.iter().map(|m| OutPair::micro(m.info.place)).map(|o| (self.out_name(&o), vec![(0, o)])));
+        }
+
+        ui.set_width(W);
+        ui.add_space(2.0);
+        let (hr, _) = ui.allocate_exact_size(vec2(W, 18.0), Sense::hover());
+        let hf = caps(11.0);
+        let hc = hex(0x8C9096);
+        let p = ui.painter();
+        p.text(hr.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, fit(p, title, &hf, xs[0] - 16.0), hf.clone(), hc);
+        p.text(pos2(hr.left() + xs[0] + ST_W / 2.0, hr.center().y), Align2::CENTER_CENTER, "STÉRÉO", hf.clone(), hc);
+        p.text(pos2(hr.left() + xs[1] + MO_W + 3.0, hr.center().y), Align2::CENTER_CENTER, "MONO", hf, hc);
+        ui.add_space(2.0);
+
+        // À l'ouverture, la liste se place sur la première sortie allumée.
+        let seen_id = ui.scope_id().with("out_picker_seen");
+        let pass = ui.ctx().cumulative_pass_nr();
+        let (last, first) = ui.data(|d| d.get_temp::<(u64, u64)>(seen_id)).filter(|(last, _)| last + 2 >= pass).unwrap_or((pass, pass));
+        ui.data_mut(|d| d.insert_temp(seen_id, (pass.max(last), first)));
+        let opening = pass < first + 3;
+
+        let full_h = rows.len() as f32 * ROW;
+        let list_h = full_h.min((ui.ctx().content_rect().height() * 0.55).clamp(6.0 * ROW, 13.0 * ROW));
+        let mut clicked = None;
+        let out = ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            egui::ScrollArea::vertical().id_salt("out_picker").min_scrolled_height(list_h).max_height(list_h).show(ui, |ui| {
+                for (name, cells) in &rows {
+                    let (rr, _) = ui.allocate_exact_size(vec2(W, ROW), Sense::hover());
+                    let nf = FontId::new(14.0, strong());
+                    let any = cells.iter().any(|(_, o)| state(o).0);
+                    let p = ui.painter().clone();
+                    p.text(rr.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, fit(&p, name, &nf, xs[0] - 16.0), nf.clone(), if any { ua::LCD } else { hex(0xC3C5C9) });
+                    if any && opening && list_h < full_h && ui.data(|d| d.get_temp::<u64>(seen_id.with("to"))) != Some(first) {
+                        ui.scroll_to_rect(rr, Some(egui::Align::Center));
+                        if pass > first {
+                            ui.data_mut(|d| d.insert_temp(seen_id.with("to"), first));
+                        }
+                    }
+                    for (col, o) in cells {
+                        let (on, blocked) = state(o);
+                        let c = Rect::from_min_size(pos2(rr.left() + xs[*col], rr.center().y - 14.0), vec2(if *col == 0 { ST_W } else { MO_W }, 28.0));
+                        let resp = ui.interact(c, egui::Id::unique(("out_cell", title, o.l, o.r)), if blocked.is_some() { Sense::hover() } else { Sense::click() });
+                        let kind = if o.micro_place().is_some() { "" } else if o.is_mono() { " mono" } else { " stéréo" };
+                        let full = format!("{}{kind}", self.out_name(o));
+                        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, blocked.is_none(), on, &full));
+                        if on {
+                            ua::vgrad_rounded(&p, c, hex(0xF23DA6), ua::MAGENTA);
+                        } else {
+                            p.rect_filled(c, 4.0, if blocked.is_none() && resp.hovered() { hex(0x3A3D42) } else { hex(0x2A2C30) });
+                            p.rect_stroke(c, 4.0, Stroke::new(1.0, hex(0x3A3D42)), egui::StrokeKind::Inside);
+                        }
+                        let ink = if on { Color32::WHITE } else if blocked.is_some() { hex(0x5C6066) } else { hex(0xC3C5C9) };
+                        let label = if o.micro_place().is_some() { self.out_short(o) } else { pair_label(o.l, o.r) };
+                        p.text(c.center(), Align2::CENTER_CENTER, label, FontId::new(13.0, strong()), ink);
+                        let resp = resp.hint(blocked.map(str::to_string).unwrap_or_else(|| tip(o, on)));
+                        if resp.clicked() {
+                            clicked = Some(*o);
+                        }
+                    }
+                }
+            })
+        });
+        let view = out.inner.inner_rect;
+        let track = Rect::from_min_max(pos2(view.left() + W - 4.0, view.top() + 2.0), pos2(view.left() + W - 1.0, view.bottom() - 2.0));
+        ua::scroll_mark(ui.painter(), track, out.inner.state.clamped_offset().y, list_h, full_h);
+        clicked
     }
 
     /// « Carte 1-2 », « Sortie Windows ».
@@ -175,6 +262,7 @@ impl App {
     /// Nom court dans le sélecteur de sortie : « 1-2 », « WIN ».
     fn out_short(&self, o: &OutPair) -> String {
         match o.micro_place() {
+            None if o.is_mono() => format!("{} mono", o.l + 1),
             None => pair_label(o.l, o.r),
             Some(_) => self.rack.out_label(o).replace("Sortie Windows", "WIN").replace("WIN absente", "WIN ?"),
         }
@@ -1180,39 +1268,34 @@ impl App {
         };
         let vx = lr.right() + 6.0;
         let f = caps(13.0);
+        // Trop long pour la tranche : le numéro seul suffit à dire « mono ».
+        let val = if p.layout_no_wrap(val.clone(), f.clone(), col).size().x > r.right() - 20.0 - vx { val.replace(" mono", "") } else { val };
         p.text(pos2(vx, r.center().y), Align2::LEFT_CENTER, fit(&p, &val, &f, r.right() - 20.0 - vx), f, col);
         ua::caret(&p, r.right_center() - vec2(10.0, 0.0), hex(0x8C9096));
         let resp = resp.hint(if cfg.outs.is_empty() && cfg.is_unused() {
             "Rack vide : il n'envoie rien · clic : choisir les sorties".to_string()
-        } else if cfg.outs.is_empty() { "Aucune sortie : rien ne s'entend · clic : choisir les sorties".to_string() } else { format!("Sorties de {} · clic : en cocher une ou plusieurs", cfg.name) });
-        let rows: Vec<(OutPair, String, String)> = self.output_choices().iter().map(|o| (*o, self.out_name(o), self.out_desc(o))).collect();
+        } else if cfg.outs.is_empty() { "Aucune sortie : rien ne s'entend · clic : choisir les sorties".to_string() } else { format!("Sorties de {} · clic : en choisir une ou plusieurs, en stéréo ou en mono", cfg.name) });
         let title = format!("{} VA VERS", cfg.name.to_uppercase());
         egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-            ui.set_width(320.0);
-            ui.add_space(2.0);
-            ui.label(RichText::new(title).font(caps(11.0)).color(hex(0x8C9096)));
-            ui.add_space(4.0);
-            for (o, name, desc) in rows {
-                let used = cfg.outs.contains(&o);
-                let (rr, rresp) = ui.allocate_exact_size(vec2(320.0, 34.0), Sense::click());
-                rresp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, used, &name));
-                let pp = ui.painter();
-                if rresp.hovered() {
-                    pp.rect_filled(rr, 4.0, hex(0x3A3D42));
-                }
-                let cb = Rect::from_min_size(pos2(rr.left() + 10.0, rr.center().y - 9.0), vec2(18.0, 18.0));
-                check(pp, cb, used);
-                pp.text(pos2(cb.right() + 10.0, rr.center().y), Align2::LEFT_CENTER, &name, FontId::new(14.0, strong()), ua::LCD);
-                pp.text(rr.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, &desc, FontId::new(12.0, egui::FontFamily::Proportional), hex(0x8C9096));
-                if rresp.clicked() {
-                    let mut outs = cfg.outs.clone();
-                    if used {
-                        outs.retain(|x| *x != o);
-                    } else {
-                        outs.push(o);
+            // Au plus huit sorties par rack ; remplacer 5-6 par la 5 en mono reste possible.
+            let full = |o: &OutPair| toggle_out(&cfg.outs, *o).len() > engine::MAX_OUTS;
+            let clicked = self.out_picker(
+                ui,
+                &title,
+                &cfg.outs,
+                true,
+                &|o| (cfg.outs.contains(o), full(o).then_some("Huit sorties au plus par rack : débranches-en une d'abord")),
+                &|o, on| {
+                    let to = if o.micro_place().is_some() { format!("{} ({})", self.out_name(o), self.out_desc(o)) } else { self.out_name(o) };
+                    match (on, o.is_mono()) {
+                        (true, _) => format!("{} sort par {to} · clic : débrancher", cfg.name),
+                        (false, true) => format!("Clic : {} sort par {to} seule, en mono (gauche et droite mélangées)", cfg.name),
+                        (false, false) => format!("Clic : {} sort aussi par {to}, en stéréo", cfg.name),
                     }
-                    actions.push(Action::SetRoute(k, (cfg.in_l, cfg.in_r), outs));
-                }
+                },
+            );
+            if let Some(o) = clicked {
+                actions.push(Action::SetRoute(k, (cfg.in_l, cfg.in_r), toggle_out(&cfg.outs, o)));
             }
             ui.separator();
             if ui.add(egui::Button::new(RichText::new("Ouvrir le routing complet ›").font(FontId::new(13.0, strong())).color(hex(0xC9CBCF))).frame(false)).clicked() {
@@ -1250,7 +1333,7 @@ impl App {
         let x1 = r.right() - 8.0;
         let w = x1 - x0;
         let mut y = r.top() + COLOR_H;
-        ua::band(&p, Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), 24.0)), "SORTIE", "", true);
+        ua::band(&p, Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), 24.0)), "SORTIE", if o.is_mono() { "MONO" } else { "" }, true);
         y += 24.0 + 9.0;
         let name = self.out_name(&o);
         let desc = self.out_desc(&o);
@@ -1494,18 +1577,6 @@ struct Plug {
     faulted: bool,
     editor: bool,
     mix: f32,
-}
-
-/// Case à cocher du choix des sorties : magenta et cochée, ou puits vide.
-fn check(p: &Painter, r: Rect, on: bool) {
-    if on {
-        p.rect_filled(r.expand(2.0), 6.0, ua::MAGENTA.gamma_multiply(0.25));
-        ua::vgrad(p, r, &[(0.0, ua::MAGENTA_INK), (1.0, ua::MAGENTA)]);
-        p.line_segment([r.left_top() + vec2(4.5, 9.5), r.left_top() + vec2(8.0, 13.0)], Stroke::new(2.0, Color32::WHITE));
-        p.line_segment([r.left_top() + vec2(8.0, 13.0), r.left_top() + vec2(14.0, 5.5)], Stroke::new(2.0, Color32::WHITE));
-    } else {
-        ua::well(p, r, false);
-    }
 }
 
 /// Case de la bande d'état : deux lignes (nom, valeur) et une alerte éventuelle.

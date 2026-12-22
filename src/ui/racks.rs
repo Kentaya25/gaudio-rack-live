@@ -37,13 +37,13 @@ impl App {
     /// Nombre de canaux d'entrée et de sortie proposés dans les listes.
     pub(super) fn channel_counts(&self) -> (usize, usize) {
         let need_in = self.rack.session.racks.iter().filter(|r| r.has_input()).map(|r| r.in_l.max(r.in_r) + 1).max().unwrap_or(1);
-        let need_out = self.rack.session.racks.iter().flat_map(|r| r.outs.iter().filter(|o| o.micro_place().is_none()).map(|o| o.l.max(o.r) + 1)).max().unwrap_or(2);
+        let need_out = self.rack.session.racks.iter().flat_map(|r| r.outs.iter().filter(|o| o.micro_place().is_none()).map(|o| o.l.max(o.r) + 1)).max().unwrap_or(2).next_multiple_of(2);
         match &self.rack.engine.running {
             Some(n) => {
                 let i = if n.in_device.is_some() { n.in_channels as usize } else { need_in.max(2) };
                 (i.max(1), (n.out_channels as usize).max(1))
             }
-            None => (need_in.max(8), need_out.max(8)),
+            None => (need_in.max(8).max(self.card_channels.0), need_out.max(8).max(self.card_channels.1)),
         }
     }
 

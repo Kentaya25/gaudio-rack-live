@@ -12,7 +12,7 @@ use super::racks::{fit, ms};
 use super::ua::{self, caps, hex, Label};
 use super::{Action, App};
 use crate::rack::pair_label;
-use crate::session::{OutPair, RackConfig};
+use crate::session::{toggle_out, OutPair, RackConfig};
 use crate::ui::theme::{rack_color, strong};
 use crate::ui::widgets::{self, Hint};
 
@@ -296,7 +296,6 @@ impl App {
                     ins.push((j, j));
                 }
             }
-            outs.extend((0..n_out.div_ceil(2).min(16)).map(|j| OutPair { l: 2 * j, r: (2 * j + 1).min(n_out.max(1) - 1) }));
         }
         for r in racks {
             for o in &r.outs {
@@ -308,6 +307,21 @@ impl App {
         for o in &self.route_extra_out {
             if !outs.contains(o) {
                 outs.push(*o);
+            }
+        }
+        if all {
+            // Les canaux qui ne servent pas : par paire, ou seuls si leur voisin est montré en mono.
+            for j in 0..n_out.div_ceil(2) {
+                let pair = OutPair { l: 2 * j, r: (2 * j + 1).min(n_out - 1) };
+                if !outs.iter().any(|o| o.overlaps(&pair)) {
+                    outs.push(pair);
+                    continue;
+                }
+                for c in [OutPair::mono(pair.l), OutPair::mono(pair.r)] {
+                    if !outs.iter().any(|o| o.overlaps(&c)) {
+                        outs.push(c);
+                    }
+                }
             }
         }
         for m in &self.rack.micros {
@@ -356,27 +370,19 @@ impl App {
 
     /// Montrer une autre sortie de la carte (menu du bouton « + Autre sortie »).
     fn rt_add_output(&mut self, resp: &egui::Response, outs: &[OutPair]) {
-        let (_, n_out) = self.channel_counts();
-        let rows: Vec<(OutPair, String, String)> = (0..n_out.max(2).div_ceil(2).min(16))
-            .map(|j| OutPair { l: 2 * j, r: (2 * j + 1).min(n_out.max(2) - 1) })
-            .filter(|o| !outs.contains(o))
-            .map(|o| (o, self.out_name(&o), self.out_desc(&o)))
-            .collect();
         egui::Popup::menu(resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-            ui.set_width(300.0);
-            ui.label(RichText::new("MONTRER UNE AUTRE SORTIE").font(caps(11.0)).color(SEC_INK));
-            ui.add_space(4.0);
-            if rows.is_empty() {
-                ui.label(RichText::new("Toutes les sorties de la carte sont déjà là").font(regular(13.0)).color(SOFT));
+            let clicked = self.out_picker(
+                ui,
+                "MONTRER UNE SORTIE",
+                &[],
+                false,
+                &|o| (outs.contains(o), outs.contains(o).then_some("Cette sortie est déjà montrée")),
+                &|o, _| format!("Clic : montrer {}, en {}", self.out_name(o), if o.is_mono() { "mono" } else { "stéréo" }),
+            );
+            if let Some(o) = clicked {
+                self.route_extra_out.push(o);
+                ui.close();
             }
-            egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
-                for (o, name, desc) in rows {
-                    if menu_row(ui, &name, &desc) {
-                        self.route_extra_out.push(o);
-                        ui.close();
-                    }
-                }
-            });
             ui.add_space(4.0);
             ui.label(RichText::new("Sortie Windows : panneau en bas à droite").font(regular(12.0)).color(SEC_INK));
         });
@@ -469,7 +475,7 @@ impl App {
             let absent = running && o.micro_place().is_none() && o.l.max(o.r) >= n_out;
             let cx = xout + (j as f32 + 0.5) * out_w;
             let name = self.out_name(o);
-            let desc = if absent { "absente".to_string() } else { self.out_desc(o) };
+            let desc = if absent { "absente".to_string() } else if o.is_mono() { "mono".to_string() } else { self.out_desc(o) };
             let t = hp.text(pos2(cx, y1), Align2::CENTER_CENTER, fit(&p, &name, &nf, out_w - 6.0), nf.clone(), ua::INK_D);
             let sf = regular(11.0);
             hp.text(pos2(cx, y2), Align2::CENTER_CENTER, fit(&p, &desc, &sf, out_w - 8.0), sf, if absent { ua::RED_INK } else { SEC_INK });
@@ -561,16 +567,18 @@ impl App {
             };
             let resp = resp.hint(tip);
             if resp.clicked() {
-                let mut v = cfg.outs.clone();
-                if on {
-                    v.retain(|x| x != o);
-                    if o.micro_place().is_none() && !self.route_extra_out.contains(o) {
-                        self.route_extra_out.push(*o);
+                let v = toggle_out(&cfg.outs, *o);
+                // Une sortie débranchée garde sa colonne : un clic ne fait pas bouger la grille.
+                for x in cfg.outs.iter().filter(|x| x.micro_place().is_none() && !v.contains(x)) {
+                    if !self.route_extra_out.contains(x) {
+                        self.route_extra_out.push(*x);
                     }
-                } else {
-                    v.push(*o);
                 }
-                actions.push(Action::SetRoute(k, (cfg.in_l, cfg.in_r), v));
+                if v.len() > crate::engine::MAX_OUTS {
+                    self.rack.status("Huit sorties au plus par rack : débranches-en une d'abord");
+                } else {
+                    actions.push(Action::SetRoute(k, (cfg.in_l, cfg.in_r), v));
+                }
             }
             if on {
                 let title = format!("{} › {oname}", cfg.name);
@@ -940,7 +948,7 @@ impl App {
                     let mut outs = cfg.outs.clone();
                     if let Some(o) = out {
                         if !outs.contains(&o) {
-                            outs.push(o);
+                            outs = toggle_out(&outs, o);
                         }
                     }
                     let input = input.unwrap_or((cfg.in_l, cfg.in_r));
