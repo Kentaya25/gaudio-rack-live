@@ -79,17 +79,18 @@ jobs:
         env:
           RACKLIVE_ENDURANCE_HEURES: "2"
       # Version à essayer sur un vrai Mac : seulement si l'envoi la demande, et si tout est passé.
+      # Une par macOS : GitHub manque parfois d'une des deux machines.
       - name: Version d'essai pour Mac
         id: paquet
-        if: ${{ matrix.macos == 'macos-15' && contains(github.event.head_commit.message, '[essai Mac]') }}
+        if: ${{ contains(github.event.head_commit.message, '[essai Mac]') }}
         run: |
           codesign --verify --strict "dist/Gaudio Rack Live.app"
-          ditto -c -k --keepParent "dist/Gaudio Rack Live.app" dist/Gaudio-Rack-Live-essai-Mac.zip
-          shasum -a 256 dist/Gaudio-Rack-Live-essai-Mac.zip
+          ditto -c -k --keepParent "dist/Gaudio Rack Live.app" dist/Gaudio-Rack-Live-${{ matrix.macos }}.zip
+          shasum -a 256 dist/Gaudio-Rack-Live-${{ matrix.macos }}.zip
       - uses: actions/upload-artifact@v7
         if: ${{ steps.paquet.outcome == 'success' }}
         with:
-          path: dist/Gaudio-Rack-Live-essai-Mac.zip
+          path: dist/Gaudio-Rack-Live-${{ matrix.macos }}.zip
           archive: false
           if-no-files-found: error
           retention-days: 7
