@@ -68,7 +68,10 @@ unsafe impl Send for Lien {}
 unsafe impl Sync for Lien {}
 
 pub fn dossier() -> PathBuf {
+    #[cfg(windows)]
     let base = std::env::var_os("ProgramData").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
+    #[cfg(not(windows))]
+    let base = std::env::temp_dir();
     base.join("Gaudio Rack Live").join("micro")
 }
 
@@ -80,9 +83,12 @@ pub fn chemin(id: &str) -> PathBuf {
 impl Lien {
     /// Crée le fichier s'il manque (à la bonne taille), puis l'ouvre.
     pub fn creer(p: &Path) -> std::io::Result<Arc<Lien>> {
-        use std::os::windows::fs::OpenOptionsExt;
+        let mut o = File::options();
+        o.read(true).write(true).create(true).truncate(false);
         // FILE_ATTRIBUTE_TEMPORARY : Windows le garde en mémoire et évite de l'écrire sur le disque.
-        let f = File::options().read(true).write(true).create(true).truncate(false).attributes(0x100).open(p)?;
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::attributes(&mut o, 0x100);
+        let f = o.open(p)?;
         let taille = std::mem::size_of::<Partage>() as u64;
         if f.metadata()?.len() != taille {
             f.set_len(taille)?;
@@ -112,9 +118,6 @@ impl Lien {
     }
 
     fn projeter(p: &Path) -> std::io::Result<Lien> {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Foundation::CloseHandle;
-        use windows_sys::Win32::System::Memory::*;
         let f = File::options().read(true).write(true).open(p)?;
         let taille = std::mem::size_of::<Partage>();
         // Un fichier trop court ferait planter le service audio à la lecture : refusé.
@@ -122,6 +125,28 @@ impl Lien {
         if f.metadata()?.len() < taille as u64 {
             return Err(std::io::Error::other("liaison incomplète"));
         }
+        let vue = Lien::vue(&f, taille)?;
+        let l = Lien { vue, chemin: p.to_path_buf(), _fichier: f };
+        l.prechauffer();
+        Ok(l)
+    }
+
+    #[cfg(not(windows))]
+    fn vue(f: &File, taille: usize) -> std::io::Result<*const Partage> {
+        use std::os::fd::AsRawFd;
+        // SAFETY : projection neuve d'un fichier ouvert, d'au moins `taille` octets.
+        let v = unsafe { libc::mmap(std::ptr::null_mut(), taille, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, f.as_raw_fd(), 0) };
+        if v == libc::MAP_FAILED {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(v as *const Partage)
+    }
+
+    #[cfg(windows)]
+    fn vue(f: &File, taille: usize) -> std::io::Result<*const Partage> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Memory::*;
         unsafe {
             let m = CreateFileMappingW(f.as_raw_handle() as _, std::ptr::null(), PAGE_READWRITE, 0, taille as u32, std::ptr::null());
             if m.is_null() {
@@ -133,9 +158,7 @@ impl Lien {
             if v.Value.is_null() {
                 return Err(e);
             }
-            let l = Lien { vue: v.Value as *const Partage, chemin: p.to_path_buf(), _fichier: f };
-            l.prechauffer();
-            Ok(l)
+            Ok(v.Value as *const Partage)
         }
     }
 
@@ -189,9 +212,14 @@ impl Lien {
 
 impl Drop for Lien {
     fn drop(&mut self) {
-        use windows_sys::Win32::System::Memory::*;
+        #[cfg(windows)]
         unsafe {
+            use windows_sys::Win32::System::Memory::*;
             UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: self.vue as *mut _ });
+        }
+        #[cfg(not(windows))]
+        unsafe {
+            libc::munmap(self.vue as *mut _, std::mem::size_of::<Partage>());
         }
     }
 }

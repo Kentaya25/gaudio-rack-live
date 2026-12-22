@@ -33,10 +33,13 @@ rtrb = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 vst3 = "0.3"
+# Sortie Windows : liaison audio, installation et module chargé par Windows (sans effet ailleurs).
+gaudio-micro = { path = "micro" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-# Sortie « Micro Windows » : liaison audio, installation et module chargé par Windows.
-gaudio-micro = { path = "micro" }
 windows-sys = { version = "0.60", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

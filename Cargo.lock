@@ -1060,6 +1060,7 @@ dependencies = [
 name = "gaudio-micro"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "windows-sys 0.60.2",
 ]
 
@@ -2403,6 +2404,7 @@ dependencies = [
  "eframe",
  "env_logger",
  "gaudio-micro",
+ "libc",
  "libloading 0.9.1",
  "log",
  "midir",

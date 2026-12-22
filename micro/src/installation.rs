@@ -6,16 +6,11 @@
 
 use std::path::{Path, PathBuf};
 
+pub use crate::commun::*;
 use crate::journal::noter;
 use crate::lien::{self, Lien};
 use crate::registre::{delete_tree, wide, RegKey, HKEY_LOCAL_MACHINE, REG_TYPE_MULTI_SZ, REG_TYPE_SZ};
 use crate::{Guid, CLSID_MODULE};
-
-/// Micros Windows au plus.
-pub const MAX: usize = 4;
-/// Argument de ligne de commande de Rack Live qui mène à [`executer`].
-pub const ARGUMENT: &str = "--micro";
-pub const DLL: &str = "gaudio_micro.dll";
 
 const CLE: &str = "SOFTWARE\\Gaudio\\Rack Live\\Micros";
 const CAPTURE: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\MMDevices\\Audio\\Capture";
@@ -29,38 +24,6 @@ const SANS_EFFETS: &str = "{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5";
 const MODE_DEFAUT: &str = "{C18E2F7E-933D-4965-B7D1-1EEF228D2AF3}";
 /// Valeurs de l'entrée touchées par l'installation : sauvegardées, puis remises au retrait.
 const TOUCHEES: [&str; 4] = [EFX, EFX_MODES, EFX_LISTE, SANS_EFFETS];
-
-/// Entrée audio Windows active.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Entree {
-    /// « {xxxxxxxx-…} »
-    pub id: String,
-    pub nom: String,
-    pub carte: String,
-}
-
-/// Micro Windows installé.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Micro {
-    /// Place (0 à MAX-1) : c'est elle que les racks visent, elle ne change pas.
-    pub place: usize,
-    pub id: String,
-    /// Nom affiché dans les applis.
-    pub nom: String,
-    pub carte: String,
-    pub etat: EtatMicro,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EtatMicro {
-    Pret,
-    /// L'entrée n'existe plus ou est débranchée.
-    Debranche,
-    /// Une mise à jour (Windows, pilote) a effacé le module : à réparer.
-    Efface,
-    /// Module d'une version précédente de Rack Live : à mettre à jour.
-    Ancien,
-}
 
 fn refus(quoi: &'static str) -> impl Fn(i32) -> String {
     move |e| format!("{quoi} : accès refusé (code {e})")
@@ -130,20 +93,6 @@ pub fn micros() -> Vec<Micro> {
 }
 
 // ───────────────────────── Demande (sans droits) ─────────────────────────
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum Demande {
-    /// Installer, réparer ou mettre à jour. `nom` : nouveau nom affiché (`None` : garder celui de l'entrée).
-    Installer { id: String, nom: Option<String> },
-    Retirer { id: String },
-    ToutRetirer,
-}
-
-/// Garde un nom sûr à passer en ligne de commande et à écrire dans le registre.
-pub fn nom_propre(s: &str) -> String {
-    let t: String = s.chars().filter(|c| !c.is_control() && !matches!(c, '"' | '\\')).take(48).collect();
-    t.trim().to_string()
-}
 
 impl Demande {
     pub fn arguments(&self) -> Vec<String> {
