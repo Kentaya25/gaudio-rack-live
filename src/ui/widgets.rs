@@ -38,19 +38,37 @@ pub fn to_db(v: f32) -> f32 {
     }
 }
 
-/// Balistique d'un vu-mètre crête : montée instantanée, retombée de 24 dB/s,
-/// maintien de crête 1,5 s, témoin de saturation verrouillé jusqu'au clic.
+/// Balistique d'un vu-mètre crête, la même partout (vitesse B, choisie le 22/12) : montée
+/// instantanée, retombée de 80 dB/s ; le trait de crête reste 0,6 s puis redescend de 40 dB/s ;
+/// le chiffre reste 1,5 s, le temps de le lire ; saturation verrouillée jusqu'au clic.
 pub struct MeterState {
     pub level: f32,
+    /// Trait de crête.
     pub hold: f32,
-    hold_at: Instant,
+    /// Crête affichée en chiffres.
+    pub digits: f32,
+    hold_age: f32,
+    digits_age: f32,
     last: Instant,
     pub clip: bool,
 }
 
+/// Vumètre au repos : barre et trait de crête.
+pub const NO_LEVEL: (f32, f32) = (-120.0, -120.0);
+
+/// Le plus fort de deux vumètres (barre, trait).
+pub fn loudest(a: (f32, f32), b: (f32, f32)) -> (f32, f32) {
+    (a.0.max(b.0), a.1.max(b.1))
+}
+
+const FALL: f32 = 80.0;
+const HOLD: f32 = 0.6;
+const HOLD_FALL: f32 = 40.0;
+const DIGITS_HOLD: f32 = 1.5;
+
 impl Default for MeterState {
     fn default() -> Self {
-        MeterState { level: -120.0, hold: -120.0, hold_at: Instant::now(), last: Instant::now(), clip: false }
+        MeterState { level: -120.0, hold: -120.0, digits: -120.0, hold_age: 0.0, digits_age: 0.0, last: Instant::now(), clip: false }
     }
 }
 
@@ -59,14 +77,32 @@ impl MeterState {
         let now = Instant::now();
         let dt = now.duration_since(self.last).as_secs_f32().min(0.2);
         self.last = now;
-        let db = to_db(peak_linear);
-        self.level = if db >= self.level { db } else { (self.level - 24.0 * dt).max(db) };
-        if db >= self.hold || now.duration_since(self.hold_at).as_secs_f32() > 1.5 {
-            self.hold = db.max(self.level);
-            self.hold_at = now;
-        }
+        self.step(to_db(peak_linear), dt);
         if peak_linear >= 0.999 {
             self.clip = true;
+        }
+    }
+
+    /// Barre et trait de crête, en dB.
+    pub fn bar(&self) -> (f32, f32) {
+        (self.level, self.hold)
+    }
+
+    /// Une image : `db` est la crête reçue depuis `dt` secondes.
+    fn step(&mut self, db: f32, dt: f32) {
+        self.level = db.max(self.level - FALL * dt);
+        self.hold_age += dt;
+        if self.level >= self.hold {
+            self.hold = self.level;
+            self.hold_age = 0.0;
+        } else if self.hold_age > HOLD {
+            // Seule la durée passée après le maintien compte, même si une image a duré longtemps.
+            self.hold = self.level.max(self.hold - HOLD_FALL * dt.min(self.hold_age - HOLD));
+        }
+        self.digits_age += dt;
+        if self.level >= self.digits || self.digits_age > DIGITS_HOLD {
+            self.digits = self.level;
+            self.digits_age = 0.0;
         }
     }
 }
@@ -146,5 +182,31 @@ pub fn progress(ui: &mut Ui, frac: f32, label: &str) {
     let w = r.width() * frac.clamp(0.0, 1.0);
     if w >= 2.0 {
         p.rect_filled(Rect::from_min_size(r.min, vec2(w, r.height())), 2.0, LAMP);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MeterState;
+
+    #[test]
+    fn meter_falls_fast_and_peak_line_follows() {
+        let mut m = MeterState::default();
+        let dt = 0.01;
+        m.step(-6.0, dt);
+        assert_eq!((m.level, m.hold, m.digits), (-6.0, -6.0, -6.0), "montée immédiate");
+        let run = |m: &mut MeterState, secs: f32| (0..(secs / dt).round() as usize).for_each(|_| m.step(-120.0, dt));
+        run(&mut m, 0.25);
+        assert!((m.level + 26.0).abs() < 0.5, "80 dB par seconde : {}", m.level);
+        assert_eq!(m.hold, -6.0, "le trait reste");
+        run(&mut m, 0.60);
+        assert!((m.hold + 16.0).abs() < 1.0, "puis 40 dB par seconde : {}", m.hold);
+        assert_eq!(m.digits, -6.0, "le chiffre reste lisible");
+        run(&mut m, 0.80);
+        assert!(m.digits < -90.0, "le chiffre lâche après 1,5 s : {}", m.digits);
+        // Le trait ne passe jamais sous la barre.
+        m.step(-20.0, dt);
+        (0..300).for_each(|_| m.step(-20.0, dt));
+        assert_eq!((m.level, m.hold, m.digits), (-20.0, -20.0, -20.0));
     }
 }

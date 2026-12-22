@@ -204,6 +204,13 @@ struct App {
     /// Console : vu-mètres de chaque sortie (après son volume) et du maître.
     out_meters: std::collections::HashMap<(usize, usize), [MeterState; 2]>,
     master_meters: [MeterState; 2],
+    /// Réglages : un vu-mètre par canal d'entrée et de sortie de la carte.
+    card_in: Vec<MeterState>,
+    card_out: Vec<MeterState>,
+    /// Page Rack : sortie de chaque plugin, par identifiant.
+    plug_meters: std::collections::HashMap<u64, MeterState>,
+    /// Canaux (entrée, sortie) de la carte la dernière fois que l'audio a tourné.
+    card_channels: (usize, usize),
     /// Début du concert : premier rappel de scène de cette séance.
     show_start: Option<std::time::Instant>,
     show_seen: Option<Option<usize>>,
@@ -319,6 +326,10 @@ impl App {
             lib_by_vendor: false,
             out_meters: Default::default(),
             master_meters: Default::default(),
+            card_in: Vec::new(),
+            card_out: Vec::new(),
+            plug_meters: Default::default(),
+            card_channels: (0, 0),
             show_start: None,
             show_seen: None,
         };
@@ -598,10 +609,10 @@ impl eframe::App for App {
         self.hint = widgets::take_hint(&ctx);
         ctx.request_repaint_after(Duration::from_millis(33));
 
+        self.diag.update(&self.rack);
         self.feed_meters();
         self.feed_output_meters();
         self.track_show();
-        self.diag.update(&self.rack);
 
         let mut actions: Vec<Action> = Vec::new();
 

@@ -169,7 +169,7 @@ impl App {
         let y2 = r.top() + 42.0;
         let cnt = format!("{n_plug} plugin{}", if n_plug > 1 { "s" } else { "" });
         let cr = p.text(pos2(r.right() - 10.0, y2), Align2::RIGHT_CENTER, cnt, FontId::new(12.0, strong()), SEC_INK);
-        let lvl = if !cfg.on || cfg.mute { -120.0 } else { self.rack_meters.get(&id).map(|m| m[2].level.max(m[3].level)).unwrap_or(-120.0) };
+        let lvl = if !cfg.on || cfg.mute { widgets::NO_LEVEL } else { self.rack_meters.get(&id).map_or(widgets::NO_LEVEL, |m| widgets::loudest(m[2].bar(), m[3].bar())) };
         ua::hmeter(&p, Rect::from_min_max(pos2(x, y2 - 4.0), pos2(cr.left() - 10.0, y2 + 4.0)), &[lvl], false);
 
         let resp = resp.hint(format!("{} · {} · clic : l'afficher · double-clic : renommer · clic droit : couleur, copie, MIDI, retrait", cfg.name, self.route_text(k)));
@@ -538,7 +538,7 @@ impl App {
 
         let mr = Rect::from_min_max(pos2(x, cy - 6.0), pos2(r.right() - 16.0, cy + 6.0));
         if mr.width() > 40.0 {
-            let (a, b) = self.rack_meters.get(&id).map(|s| (s[0].level, s[1].level)).unwrap_or((-120.0, -120.0));
+            let (a, b) = self.rack_meters.get(&id).map_or((widgets::NO_LEVEL, widgets::NO_LEVEL), |s| (s[0].bar(), s[1].bar()));
             ua::hmeter(&p, mr, &[a, b], false);
             ui.interact(mr, egui::Id::unique(("baie_inmeter", id)), Sense::hover()).hint("Niveau d'entrée du rack, après le trim, gauche et droite");
         }
@@ -629,7 +629,7 @@ impl App {
                 plug.mix(),
             )
         };
-        let (_, po) = self.diag.plug.get(&uid).copied().unwrap_or((0.0, 0.0));
+        let level = self.plug_meters.get(&uid).map_or(widgets::NO_LEVEL, |m| m.bar());
         let running = self.rack.engine.is_running();
         let rack_on = self.rack.session.racks[k].on;
         let active = !bypass && !faulted;
@@ -687,7 +687,7 @@ impl App {
         }
         if show_meter {
             let mr = Rect::from_min_max(pos2(xr - 90.0, cy - 4.0), pos2(xr, cy + 4.0));
-            let lvl = if running && active && rack_on { widgets::to_db(po) } else { -120.0 };
+            let lvl = if running && active && rack_on { level } else { widgets::NO_LEVEL };
             ua::hmeter(&p, mr, &[lvl], true);
             xr = mr.left() - 12.0;
         }
@@ -831,7 +831,7 @@ impl App {
         vresp.hint("Volume du rack : glisse vers le haut ou le bas, ou molette · double-clic : 0 dB");
         if meter_w >= 60.0 {
             let mr = Rect::from_min_max(pos2(right - meter_w, cy - 6.0), pos2(right, cy + 6.0));
-            let (a, b) = self.rack_meters.get(&id).map(|s| (s[2].level, s[3].level)).unwrap_or((-120.0, -120.0));
+            let (a, b) = self.rack_meters.get(&id).map_or((widgets::NO_LEVEL, widgets::NO_LEVEL), |s| (s[2].bar(), s[3].bar()));
             ua::hmeter(&p, mr, &[a, b], false);
             ui.interact(mr, egui::Id::unique(("baie_outmeter", id)), Sense::hover()).hint("Sortie du rack, après le volume, gauche et droite");
         }

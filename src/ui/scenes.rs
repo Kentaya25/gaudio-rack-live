@@ -17,7 +17,7 @@ use super::{Action, App};
 use crate::control::{self, Target};
 use crate::session::Scope;
 use crate::ui::theme::{rack_color, strong};
-use crate::ui::widgets::Hint;
+use crate::ui::widgets::{self, Hint};
 
 const CUE_H: f32 = 64.0;
 const CARD_H: f32 = 73.0;
@@ -529,7 +529,7 @@ impl App {
         let tw = mb.left() - 10.0 - x;
         let nf = FontId::new(15.0, strong());
         p.text(pos2(x, r.top() + 19.0), Align2::LEFT_CENTER, fit(&p, &cfg.name, &nf, tw), nf, ua::INK_S);
-        let lvl = if !cfg.on || cfg.mute { -120.0 } else { self.rack_meters.get(&id).map(|m| m[2].level.max(m[3].level)).unwrap_or(-120.0) };
+        let lvl = if !cfg.on || cfg.mute { widgets::NO_LEVEL } else { self.rack_meters.get(&id).map_or(widgets::NO_LEVEL, |m| widgets::loudest(m[2].bar(), m[3].bar())) };
         ua::hmeter(&p, Rect::from_min_size(pos2(x, r.top() + 33.0), vec2((tw - 30.0).max(60.0), 8.0)), &[lvl], true);
         let (st, stc) = if cfg.mute {
             ("COUPÉ", ua::RED)

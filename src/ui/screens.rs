@@ -100,6 +100,15 @@ impl App {
                 s.feed(v);
             }
         }
+        // Chaque plugin, et chaque canal d'entrée de la carte (crêtes lues par le diagnostic).
+        self.plug_meters.retain(|uid, _| self.diag.plug_now.contains_key(uid));
+        for (uid, v) in &self.diag.plug_now {
+            self.plug_meters.entry(*uid).or_default().feed(*v);
+        }
+        self.card_in.resize_with(self.diag.ch_now.len(), MeterState::default);
+        for (s, v) in self.card_in.iter_mut().zip(&self.diag.ch_now) {
+            s.feed(*v);
+        }
     }
 }
 

@@ -14,7 +14,7 @@ use super::{Action, App};
 use crate::rack::pair_label;
 use crate::session::{OutPair, RackConfig};
 use crate::ui::theme::{rack_color, strong};
-use crate::ui::widgets::Hint;
+use crate::ui::widgets::{self, Hint};
 
 /// Un point de branchement.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -727,7 +727,7 @@ impl App {
             draw_cable(&p, pts, *c, *live, halo);
         }
 
-        let meters: std::collections::HashMap<u64, f32> = self.rack_meters.iter().map(|(id, m)| (*id, m[0].level.max(m[1].level))).collect();
+        let meters: std::collections::HashMap<u64, (f32, f32)> = self.rack_meters.iter().map(|(id, m)| (*id, widgets::loudest(m[0].bar(), m[1].bar()))).collect();
         let mut port_hits: Vec<(Rect, Port)> = Vec::new();
         let mut drag_start: Option<Port> = None;
         let mut jacks: Vec<(Pos2, Option<Color32>)> = Vec::new();
@@ -747,7 +747,7 @@ impl App {
             p.text(pos2(rr.left() + 14.0, y1), Align2::LEFT_CENTER, format!("Entrée {num}"), FontId::new(17.0, strong()), ua::INK_D);
             let (kt, kc) = if absent { ("ABSENTE", ua::RED_INK) } else { (if kind == "mono" { "MONO" } else { "STÉRÉO" }, ua::INK_D2) };
             p.text(pos2(rr.right() - 30.0, y1), Align2::RIGHT_CENTER, kt, caps(11.0), kc);
-            let lv = users.iter().filter_map(|k| meters.get(&racks[*k].id)).fold(-120.0f32, |a, b| a.max(*b));
+            let lv = users.iter().filter_map(|k| meters.get(&racks[*k].id)).fold(widgets::NO_LEVEL, |a, b| widgets::loudest(a, *b));
             ua::hmeter(&p, Rect::from_min_size(pos2(rr.left() + 14.0, rr.center().y + 10.0), vec2(rr.width() - 60.0, 8.0)), &[lv], false);
             if resp.drag_started() {
                 drag_start = Some(Port::Input(*l, *r));
@@ -890,7 +890,7 @@ impl App {
                 p.text(pos2(at.x, chips_top + at.y * 21.0 + 8.5), Align2::LEFT_CENTER, format!("+ {more}"), regular(12.0), SEC_INK);
             }
             let my = chips_top + lines as f32 * 21.0 + if lines > 0 { 5.0 } else { 0.0 };
-            let lv = self.out_meters.get(&(o.l, o.r)).map_or(-120.0, |m| m[0].level.max(m[1].level));
+            let lv = self.out_meters.get(&(o.l, o.r)).map_or(widgets::NO_LEVEL, |m| widgets::loudest(m[0].bar(), m[1].bar()));
             ua::hmeter(&p, Rect::from_min_size(pos2(x_left, my), vec2(rr.right() - 14.0 - x_left - 36.0, 8.0)), &[lv], false);
             if resp.drag_started() {
                 drag_start = Some(Port::Output(*o));

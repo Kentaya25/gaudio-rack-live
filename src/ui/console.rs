@@ -16,7 +16,7 @@ use crate::engine;
 use crate::rack::pair_label;
 use crate::session::{ConsoleTop, OutPair};
 use crate::ui::theme::{rack_color, strong};
-use crate::ui::widgets::Hint;
+use crate::ui::widgets::{Hint, MeterState};
 
 pub(super) const NAV_W: f32 = 118.0;
 const STRIP_W: f32 = 160.0;
@@ -216,14 +216,20 @@ impl App {
 
     /// Vu-mètres des sorties (après leur volume) et du maître (la plus forte des sorties).
     pub(super) fn feed_output_meters(&mut self) {
-        let outs = self.used_outputs();
+        // Chaque crête ne se lit qu'une fois (elle repart de zéro) ; plusieurs vu-mètres s'en servent.
+        let m = &self.rack.engine.meters;
+        let peaks: Vec<f32> = m.bus_peak.iter().map(engine::take_peak).collect();
+        let pk = |ch: usize| engine::bus_slot(ch).map_or(0.0, |s| peaks[s]);
+        let mut outs: Vec<OutPair> = Vec::new();
+        for o in self.rack.session.racks.iter().flat_map(|r| &r.outs) {
+            if !outs.contains(o) {
+                outs.push(*o);
+            }
+        }
         self.out_meters.retain(|k, _| outs.iter().any(|o| (o.l, o.r) == *k));
         let (mut ml, mut mr) = (0.0f32, 0.0f32);
         for o in outs {
-            let m = &self.rack.engine.meters;
-            let pk = |ch: usize| engine::bus_slot(ch).map(|s| engine::take_peak(&m.bus_peak[s])).unwrap_or(0.0);
-            let a = pk(o.l);
-            let b = if o.r == o.l { a } else { pk(o.r) };
+            let (a, b) = (pk(o.l), pk(o.r));
             let st = self.out_meters.entry((o.l, o.r)).or_default();
             st[0].feed(a);
             st[1].feed(b);
@@ -232,6 +238,17 @@ impl App {
         }
         self.master_meters[0].feed(ml);
         self.master_meters[1].feed(mr);
+
+        // Réglages : tous les canaux de sortie de la carte. « Couper tout » : rien ne part.
+        let n = self.rack.engine.running.as_ref().map_or(0, |n| n.out_channels as usize).min(engine::MAX_CARD_OUT);
+        let cut = self.rack.engine.controls.mute.load(Ordering::Relaxed);
+        self.card_out.resize_with(n, MeterState::default);
+        for (st, v) in self.card_out.iter_mut().zip(&peaks) {
+            st.feed(if cut { 0.0 } else { *v });
+        }
+        if let Some(r) = &self.rack.engine.running {
+            self.card_channels = (if r.in_device.is_some() { r.in_channels as usize } else { 0 }, r.out_channels as usize);
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -721,9 +738,7 @@ impl App {
         // Repère toujours visible à droite : on voit tout de suite que le menu continue.
         let (off, view_h) = (out.inner.state.clamped_offset().y, out.inner.inner_rect.height());
         let track = Rect::from_min_max(pos2(r.right() - 6.0, r.top() + 3.0), pos2(r.right() - 3.0, r.bottom() - 3.0));
-        let hh = (track.height() * view_h / need).clamp(24.0, track.height());
-        let y = track.top() + (track.height() - hh) * (off / (need - view_h).max(1.0)).clamp(0.0, 1.0);
-        ui.painter().rect_filled(Rect::from_min_size(pos2(track.left(), y), vec2(3.0, hh)), 2.0, hex(0x8C9096));
+        ua::scroll_mark(ui.painter(), track, off, view_h, need);
     }
 
     fn ua_nav_in(&mut self, ui: &mut egui::Ui, r: Rect, actions: &mut Vec<Action>, console: bool) {
@@ -1276,10 +1291,14 @@ impl App {
             fresp.hint(format!("Volume de {name}, pour tous les racks qui y vont · double-clic : 0 dB"));
             let st = self.out_meters.entry(key).or_default();
             let mr = Rect::from_min_size(pos2(fr.right() + 4.0, fz_top), vec2(mw, l.fh));
-            ua::meter(&p, mr, &st[0], &st[1], 7.0, false, true);
+            if o.is_mono() {
+                ua::meter_mono(&p, mr, &st[0], 7.0, false, true);
+            } else {
+                ua::meter(&p, mr, &st[0], &st[1], 7.0, false, true);
+            }
             let clip = st[0].clip || st[1].clip;
             let mresp = ui.interact(mr, egui::Id::unique(("ua_outmeter", key)), Sense::click());
-            if mresp.hint(if clip { "Saturation détectée sur cette sortie · clic : effacer" } else { "Niveau de la sortie, gauche et droite" }).clicked() {
+            if mresp.hint(if clip { "Saturation détectée sur cette sortie · clic : effacer" } else if o.is_mono() { "Niveau de la sortie, en mono" } else { "Niveau de la sortie, gauche et droite" }).clicked() {
                 if let Some(s) = self.out_meters.get_mut(&key) {
                     s[0].clip = false;
                     s[1].clip = false;

@@ -455,14 +455,15 @@ fn quad(m: &mut Mesh, r: Rect, c: Color32) {
     m.add_triangle(b, b + 2, b + 3);
 }
 
-/// Vumètre horizontal à LED dans un puits : une barre (mono) ou deux (gauche, droite), en dB.
-pub fn hmeter(p: &Painter, r: Rect, levels: &[f32], on_silver: bool) {
+/// Vumètre horizontal à LED dans un puits : une barre (mono) ou deux (gauche, droite), chacune
+/// avec son trait de crête, en dB.
+pub fn hmeter(p: &Painter, r: Rect, levels: &[(f32, f32)], on_silver: bool) {
     well(p, r, on_silver);
     let inner = r.shrink(2.0);
     let n = levels.len().max(1) as f32;
     let bh = ((inner.height() - (n - 1.0)) / n).max(1.0);
     let mut mesh = Mesh::default();
-    for (j, db) in levels.iter().enumerate() {
+    for (j, (db, hold)) in levels.iter().enumerate() {
         let y0 = (inner.top() + j as f32 * (bh + 1.0)).round();
         let y1 = (y0 + bh).round().max(y0 + 1.0);
         let lvl = meter_t(*db);
@@ -472,12 +473,17 @@ pub fn hmeter(p: &Painter, r: Rect, levels: &[f32], on_silver: bool) {
             quad(&mut mesh, Rect::from_min_max(pos2(x, y0), pos2(x + 2.0, y1)), zone(t, t <= lvl));
             x += 3.0;
         }
+        if *hold > widgets::METER_FLOOR {
+            let pk = meter_t(*hold);
+            let px = (inner.left() + inner.width() * pk).round().clamp(inner.left() + 1.0, inner.right() - 1.0);
+            quad(&mut mesh, Rect::from_min_max(pos2(px - 1.0, y0), pos2(px + 1.0, y1)), zone(pk, true));
+        }
     }
     p.add(egui::Shape::mesh(mesh));
 }
 
-/// Vumètre vertical à LED d'un seul canal, dans un puits (en dB).
-pub fn vmeter(p: &Painter, r: Rect, db: f32) {
+/// Vumètre vertical à LED d'un seul canal, dans un puits, avec son trait de crête (en dB).
+pub fn vmeter(p: &Painter, r: Rect, (db, hold): (f32, f32)) {
     well(p, r, false);
     let inner = r.shrink(2.0);
     let lvl = meter_t(db);
@@ -491,7 +497,22 @@ pub fn vmeter(p: &Painter, r: Rect, db: f32) {
         quad(&mut mesh, Rect::from_min_max(pos2(xl, y - 2.0), pos2(xr, y)), zone(t, t <= lvl));
         y -= 3.0;
     }
+    if hold > widgets::METER_FLOOR {
+        let pk = meter_t(hold);
+        let py = (bottom - h * pk).round().clamp(inner.top() + 1.0, bottom - 1.0);
+        quad(&mut mesh, Rect::from_min_max(pos2(xl, py - 1.0), pos2(xr, py + 1.0)), zone(pk, true));
+    }
     p.add(egui::Shape::mesh(mesh));
+}
+
+/// Repère de défilement toujours visible, à droite d'une liste (le thème cache les barres d'egui).
+pub fn scroll_mark(p: &Painter, track: Rect, off: f32, view_h: f32, content_h: f32) {
+    if content_h <= view_h + 0.5 {
+        return;
+    }
+    let hh = (track.height() * view_h / content_h).clamp(24.0_f32.min(track.height()), track.height());
+    let y = track.top() + (track.height() - hh) * (off / (content_h - view_h).max(1.0)).clamp(0.0, 1.0);
+    p.rect_filled(Rect::from_min_size(pos2(track.left(), y), vec2(track.width(), hh)), 2.0, hex(0x8C9096));
 }
 
 /// Afficheur réglable (volume en dB) : glisser vers le haut ou le bas, ou molette (0,5 dB par cran).
@@ -585,9 +606,23 @@ pub fn meter_width(bar_w: f32) -> f32 {
 /// Vumètre complet dans un puits : crête en chiffres en haut, LED de saturation, deux barres
 /// à LED fines (éteintes visibles), graduation au milieu (0 et 3 en rouge).
 pub fn meter(p: &Painter, r: Rect, l: &MeterState, rr: &MeterState, bar_w: f32, on_silver: bool, live: bool) {
+    let x0 = r.left() + 5.0;
+    let x1 = x0 + bar_w + 3.0 + 18.0 + 3.0;
+    meter_bars(p, r, &[(x0, bar_w, l), (x1, bar_w, rr)], (x0 + bar_w + x1) / 2.0, on_silver, live);
+}
+
+/// Le même pour une sortie mono : une seule barre, plus large, la graduation à droite.
+pub fn meter_mono(p: &Painter, r: Rect, m: &MeterState, bar_w: f32, on_silver: bool, live: bool) {
+    let w = 2.0 * bar_w + 3.0;
+    let x0 = r.left() + 5.0;
+    meter_bars(p, r, &[(x0, w, m)], (x0 + w + r.right()) / 2.0, on_silver, live);
+}
+
+/// `bars` : position, largeur et niveau de chaque barre ; `cx` : centre de la graduation.
+fn meter_bars(p: &Painter, r: Rect, bars: &[(f32, f32, &MeterState)], cx: f32, on_silver: bool, live: bool) {
     well(p, r, on_silver);
     // Crête en chiffres.
-    let hold = if live { l.hold.max(rr.hold) } else { -120.0 };
+    let hold = if live { bars.iter().map(|b| b.2.digits).fold(-120.0, f32::max) } else { -120.0 };
     let txt = if hold <= widgets::METER_FLOOR {
         "−∞".to_string()
     } else {
@@ -597,13 +632,10 @@ pub fn meter(p: &Painter, r: Rect, l: &MeterState, rr: &MeterState, bar_w: f32, 
     p.rect_filled(ro, 2.0, hex(0x050506));
     p.text(ro.center(), Align2::CENTER_CENTER, txt, caps(11.0), if hold > -0.05 { RED_INK } else { LCD });
     let top = r.top() + 30.0;
-    let x0 = r.left() + 5.0;
-    let xs = [x0, x0 + bar_w + 3.0 + 18.0 + 3.0];
     let led_h = 6.0;
     let bh = r.bottom() - 6.0 - (top + led_h + 4.0);
     let btop = top + led_h + 4.0;
-    for (k, m) in [l, rr].into_iter().enumerate() {
-        let x = xs[k];
+    for &(x, bar_w, m) in bars {
         let clip = live && m.clip;
         let cl = Rect::from_min_size(pos2(x, top), vec2(bar_w, led_h));
         if clip {
@@ -630,13 +662,12 @@ pub fn meter(p: &Painter, r: Rect, l: &MeterState, rr: &MeterState, bar_w: f32, 
         p.add(egui::Shape::mesh(mesh));
     }
     // Graduation au milieu.
-    let cx = (xs[0] + bar_w + xs[1]) / 2.0;
     for (db, t) in SCALE {
         let y = btop + bh * (1.0 - meter_t(db).max(0.03));
         if bh < 150.0 && !matches!(t, "0" | "6" | "12" | "24" | "48") {
             continue;
         }
-        p.line_segment([pos2(xs[0], y), pos2(xs[1] + bar_w, y)], Stroke::new(1.0, Color32::from_white_alpha(14)));
+        p.line_segment([pos2(r.left() + 5.0, y), pos2(r.right() - 5.0, y)], Stroke::new(1.0, Color32::from_white_alpha(14)));
         p.text(pos2(cx, y), Align2::CENTER_CENTER, t, caps(10.0), if matches!(t, "0" | "3") { RED_INK } else { INK_D3 });
     }
 }

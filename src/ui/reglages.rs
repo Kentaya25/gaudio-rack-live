@@ -2,8 +2,6 @@
 //! l'affichage (le haut de la Console), les plugins, le renvoi vers la page MIDI et le diagnostic.
 //! Mêmes réglages et mêmes mots que l'ancienne fenêtre « Réglages audio ».
 
-use std::sync::atomic::Ordering;
-
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Painter, Rect, Sense, Stroke, UiBuilder};
 
 use super::baie::{dark_button, regular, section, SEC_INK};
@@ -12,10 +10,9 @@ use super::racks::fit;
 use super::routage::{menu_row, para};
 use super::ua::{self, caps, hex, Label};
 use super::{Action, App, View};
-use crate::engine::MAX_IN_CH;
 use crate::session::{config_dir, ConsoleTop};
 use crate::ui::theme::strong;
-use crate::ui::widgets::Hint;
+use crate::ui::widgets::{Hint, MeterState};
 
 const GAP: f32 = 12.0;
 const SOFT: Color32 = hex(0xC9CBCF);
@@ -156,6 +153,32 @@ fn mini_console(p: &Painter, r: Rect, kind: ConsoleTop) {
     p.rect_filled(Rect::from_min_max(pos2(body.right() - mw, body.top()), body.max), 0.0, hex(0x1C1D20));
 }
 
+/// Un vumètre par canal de la carte, avec son numéro. `empty` : le texte s'il n'y a rien à montrer.
+fn channel_well(p: &Painter, well: Rect, states: &[MeterState], empty: &str, running: bool) {
+    ua::well(p, well, false);
+    if !running || states.is_empty() {
+        p.text(well.center(), Align2::CENTER_CENTER, empty, regular(13.0), SEC_INK);
+        return;
+    }
+    let inner = well.shrink2(vec2(14.0, 12.0));
+    let slot = (inner.width() / states.len() as f32).min(28.0);
+    let bw = (slot * 0.5).clamp(3.0, 14.0);
+    let small = slot < 22.0;
+    let num_h = if small { 14.0 } else { 18.0 };
+    // Beaucoup de canaux : un numéro sur deux, sur quatre… pour rester lisible.
+    let step = [1, 2, 4, 8].into_iter().find(|s| slot * *s as f32 >= 16.0).unwrap_or(16);
+    for (c, m) in states.iter().enumerate() {
+        let cx = inner.left() + slot * (c as f32 + 0.5);
+        let bar = Rect::from_min_max(pos2(cx - bw / 2.0, inner.top()), pos2(cx + bw / 2.0, inner.bottom() - num_h - 4.0));
+        ua::vmeter(p, bar, m.bar());
+        if c % step == 0 {
+            // Le numéro suit le trait de crête : il ne clignote pas entre deux syllabes.
+            let ink = if m.hold > -50.0 { LIT } else { SEC_INK };
+            p.text(pos2(cx, inner.bottom() - num_h / 2.0), Align2::CENTER_CENTER, (c + 1).to_string(), FontId::new(if small { 10.0 } else { 13.0 }, strong()), ink);
+        }
+    }
+}
+
 impl App {
     /// Ouvre la page Réglages en repartant des réglages audio en cours.
     pub(super) fn open_settings(&mut self) {
@@ -196,12 +219,14 @@ impl App {
                 let lw = ((body.width() - GAP) * 0.5).clamp(460.0, 640.0);
                 let left = Rect::from_min_size(body.min, vec2(lw, body.height()));
                 let right = Rect::from_min_max(pos2(left.right() + GAP, body.top()), body.max);
-                self.audio_card(ui, left, actions);
+                // Bas de la fenêtre quand la page n'est pas défilée : les deux rangées de vumètres y tiennent si possible.
+                let fold = full.top() + area.height() - GAP;
+                let left_need = self.audio_card(ui, left, fold, actions);
                 let mut y = right.top();
                 y += self.display_card(ui, right.left(), y, right.width(), actions) + GAP;
                 y += self.plugins_card(ui, right.left(), y, right.width(), actions) + GAP;
                 y += self.midi_card(ui, right.left(), y, right.width()) + GAP;
-                ui.ctx().data_mut(|d| d.insert_temp(need_id, y + DIAG_MIN_H + GAP - full.top()));
+                ui.ctx().data_mut(|d| d.insert_temp(need_id, (y + DIAG_MIN_H).max(left_need) + GAP - full.top()));
                 self.diag_card(ui, Rect::from_min_max(pos2(right.left(), y), right.max));
             });
         });
@@ -210,7 +235,8 @@ impl App {
     // -----------------------------------------------------------------------
     // Carte son
     // -----------------------------------------------------------------------
-    fn audio_card(&mut self, ui: &mut egui::Ui, r: Rect, actions: &mut Vec<Action>) {
+    /// Renvoie le bas voulu de la carte, pour que les vumètres gardent une hauteur lisible.
+    fn audio_card(&mut self, ui: &mut egui::Ui, r: Rect, fold: f32, actions: &mut Vec<Action>) -> f32 {
         let p = ui.painter().clone();
         let running = self.rack.engine.running.as_ref().map(|n| (n.out_device.clone(), n.sample_rate, n.buffer));
         let head = running.as_ref().map(|r| r.0.clone()).or_else(|| self.draft.output.clone()).unwrap_or_default();
@@ -443,30 +469,23 @@ impl App {
         p.text(pos2(x1 - 2.0, y + 9.0), Align2::RIGHT_CENTER, fit(&p, "Parle ou joue pour repérer le canal de ton micro", &rf, w * 0.55), rf, SEC_INK);
         y += 18.0 + 10.0;
         let note = para(&p, "Les canaux de chaque rack se choisissent dans la page Routing.", 13.0, SEC_INK, w);
-        let wh = (r.bottom() - 16.0 - note.size().y - 14.0 - y).clamp(110.0, 170.0);
+        // Deux puits de même hauteur : les entrées, puis les sorties.
+        const BETWEEN: f32 = 16.0 + 18.0 + 10.0;
+        const WELL_MIN: f32 = 110.0;
+        let foot = 14.0 + note.size().y + 16.0;
+        let wh = ((r.bottom().min(fold) - foot - BETWEEN - y) / 2.0).clamp(WELL_MIN, 170.0);
+        let stopped = "Démarre l'audio pour voir le signal de chaque canal";
         let well = Rect::from_min_size(pos2(x0, y), vec2(w, wh));
-        ua::well(&p, well, false);
-        let nch = (self.rack.engine.meters.in_channels.load(Ordering::Relaxed) as usize).min(MAX_IN_CH);
-        if running.is_some() && nch > 0 {
-            let inner = well.shrink2(vec2(14.0, 12.0));
-            let slot = (inner.width() / nch as f32).min(28.0);
-            let bw = (slot * 0.5).clamp(5.0, 14.0);
-            let small = slot < 22.0;
-            let num_h = if small { 14.0 } else { 18.0 };
-            for c in 0..nch {
-                let cx = inner.left() + slot * (c as f32 + 0.5);
-                let bar = Rect::from_min_max(pos2(cx - bw / 2.0, inner.top()), pos2(cx + bw / 2.0, inner.bottom() - num_h - 4.0));
-                let v = self.diag.ch_hold[c];
-                let db = if v <= 1e-6 { -120.0 } else { 20.0 * v.log10() };
-                ua::vmeter(&p, bar, db);
-                let lit = db > -50.0;
-                p.text(pos2(cx, inner.bottom() - num_h / 2.0), Align2::CENTER_CENTER, (c + 1).to_string(), FontId::new(if small { 10.0 } else { 13.0 }, strong()), if lit { LIT } else { SEC_INK });
-            }
-        } else {
-            let msg = if running.is_some() { "Aucune entrée ouverte : choisis-en une ci-dessus" } else { "Démarre l'audio pour voir le signal de chaque canal" };
-            p.text(well.center(), Align2::CENTER_CENTER, msg, regular(13.0), SEC_INK);
-        }
-        p.galley(pos2(x0, well.bottom() + 14.0), note, SEC_INK);
+        channel_well(&p, well, &self.card_in, if running.is_some() { "Aucune entrée ouverte : choisis-en une ci-dessus" } else { stopped }, running.is_some());
+
+        let hy = well.bottom() + 16.0;
+        section(&p, Rect::from_min_size(pos2(x0, hy), vec2(w, 18.0)), "SIGNAL ENVOYÉ PAR CANAL", "");
+        let rf = FontId::new(12.0, strong());
+        p.text(pos2(x1 - 2.0, hy + 9.0), Align2::RIGHT_CENTER, fit(&p, "Sorties de la carte, après les volumes", &rf, w * 0.55), rf, SEC_INK);
+        let well2 = well.translate(vec2(0.0, wh + BETWEEN));
+        channel_well(&p, well2, &self.card_out, stopped, running.is_some());
+        p.galley(pos2(x0, well2.bottom() + 14.0), note, SEC_INK);
+        y + 2.0 * WELL_MIN + BETWEEN + foot
     }
 
     // -----------------------------------------------------------------------
