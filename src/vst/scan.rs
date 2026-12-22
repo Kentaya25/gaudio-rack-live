@@ -74,6 +74,13 @@ pub fn search_paths(extra: &[PathBuf]) -> Vec<PathBuf> {
             v.push(PathBuf::from(local).join("Programs").join("Common").join("VST3"));
         }
     }
+    #[cfg(target_os = "macos")]
+    {
+        v.push(PathBuf::from("/Library/Audio/Plug-Ins/VST3"));
+        if let Some(h) = dirs::home_dir() {
+            v.push(h.join("Library/Audio/Plug-Ins/VST3"));
+        }
+    }
     #[cfg(target_os = "linux")]
     {
         if let Some(h) = dirs::home_dir() {

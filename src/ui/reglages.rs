@@ -722,9 +722,8 @@ impl App {
             match std::fs::write(&path, &report) {
                 Ok(()) => {
                     self.rack.info(format!("Diagnostic enregistré : {}", path.display()));
-                    // Ouvre l'explorateur sur le fichier, prêt à être glissé.
-                    #[cfg(windows)]
-                    let _ = std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn();
+                    // Dossier ouvert sur le fichier, prêt à être glissé.
+                    show_file(&path);
                 }
                 Err(e) => self.rack.info(format!("Enregistrement impossible : {e}")),
             }
@@ -736,8 +735,7 @@ impl App {
         let mb = Rect::from_min_size(pos2(cb.left() - 10.0 - 160.0, y), vec2(160.0, 28.0));
         p.text(pos2(x0 + 2.0, y + 14.0), Align2::LEFT_CENTER, "JOURNAL · JOURNAL.TXT", caps(12.0), SEC_INK);
         if dark_button(ui, mb, egui::Id::unique("reg_log_show"), "MONTRER LE FICHIER", true, 11.0).hint("Ouvrir le dossier de journal.txt").clicked() {
-            #[cfg(windows)]
-            let _ = std::process::Command::new("explorer").arg(format!("/select,{}", config_dir().join("journal.txt").display())).spawn();
+            show_file(&config_dir().join("journal.txt"));
         }
         if dark_button(ui, cb, egui::Id::unique("reg_log_copy"), "COPIER", true, 11.0).hint("Copier tout le journal").clicked() {
             let text: String = self.rack.journal.iter().map(|(t, m)| format!("{t}  {m}\n")).collect();
@@ -768,6 +766,14 @@ impl App {
             });
         });
     }
+}
+
+/// Montre un fichier dans l'Explorateur de Windows ou le Finder du Mac.
+fn show_file(path: &std::path::Path) {
+    #[cfg(windows)]
+    let _ = std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn();
+    #[cfg(not(windows))]
+    let _ = std::process::Command::new("open").arg("-R").arg(path).spawn();
 }
 
 #[cfg(test)]

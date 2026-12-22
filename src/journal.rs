@@ -27,9 +27,17 @@ pub fn now() -> (String, String) {
     }
     #[cfg(not(windows))]
     {
-        let s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let (days, rem) = (s / 86_400, s % 86_400);
-        (format!("jour {days} (UTC)"), format!("{:02}:{:02}:{:02}", rem / 3600, rem / 60 % 60, rem % 60))
+        // SAFETY : `localtime_r` remplit la structure donnée, sans rien garder.
+        let t = unsafe {
+            let mut t: libc::tm = std::mem::zeroed();
+            let s = libc::time(std::ptr::null_mut());
+            libc::localtime_r(&s, &mut t);
+            t
+        };
+        (
+            format!("{:04}-{:02}-{:02}", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday),
+            format!("{:02}:{:02}:{:02}", t.tm_hour, t.tm_min, t.tm_sec),
+        )
     }
 }
 

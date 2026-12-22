@@ -106,7 +106,8 @@ fn exit_library(lib: &'static libloading::Library) {
 #[cfg(unix)]
 fn exit_library(lib: &'static libloading::Library) {
     unsafe {
-        if let Ok(exit) = lib.get::<unsafe extern "C" fn() -> bool>(b"ModuleExit\0") {
+        let name: &[u8] = if cfg!(target_os = "macos") { b"bundleExit\0" } else { b"ModuleExit\0" };
+        if let Ok(exit) = lib.get::<unsafe extern "C" fn() -> bool>(name) {
             exit();
         }
     }
@@ -118,13 +119,19 @@ pub fn binary_path(bundle: &Path) -> Result<PathBuf> {
         // Ancien format Windows : le .vst3 est directement la DLL.
         return Ok(bundle.to_path_buf());
     }
+    #[cfg(target_os = "macos")]
+    return super::bundle::executable(bundle);
     #[cfg(windows)]
     let (arch_dirs, ext): (&[&str], &str) = (&["x86_64-win"], "vst3");
     #[cfg(target_os = "linux")]
     let (arch_dirs, ext): (&[&str], &str) = (&["x86_64-linux"], "so");
-    #[cfg(not(any(windows, target_os = "linux")))]
-    let (arch_dirs, ext): (&[&str], &str) = (&[], "");
 
+    #[cfg(not(target_os = "macos"))]
+    named_after(bundle, arch_dirs, ext)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn named_after(bundle: &Path, arch_dirs: &[&str], ext: &str) -> Result<PathBuf> {
     let stem = bundle
         .file_stem()
         .ok_or_else(|| anyhow!("nom de bundle invalide"))?
@@ -151,7 +158,7 @@ pub fn binary_path(bundle: &Path) -> Result<PathBuf> {
 
 fn load_uncached(bundle: &Path) -> Result<Module> {
     let bin = binary_path(bundle)?;
-    let lib = open_library(&bin).with_context(|| format!("chargement de {}", bin.display()))?;
+    let lib = open_library(bundle, &bin).with_context(|| format!("chargement de {}", bin.display()))?;
     let lib: &'static libloading::Library = Box::leak(Box::new(lib));
 
     unsafe {
@@ -170,12 +177,14 @@ fn load_uncached(bundle: &Path) -> Result<Module> {
             crate::gardien::update(|d| d.modules.push((base, bundle.to_path_buf())));
             crate::gardien::set_last_words();
         }
+        #[cfg(target_os = "macos")]
+        super::garde::put_back();
         Ok(Module { path: bundle.to_path_buf(), factory, _lib: lib })
     }
 }
 
 #[cfg(windows)]
-fn open_library(bin: &Path) -> Result<libloading::Library> {
+fn open_library(_bundle: &Path, bin: &Path) -> Result<libloading::Library> {
     let lib = unsafe { libloading::Library::new(bin)? };
     unsafe {
         if let Ok(init) = lib.get::<unsafe extern "C" fn() -> bool>(b"InitDll\0") {
@@ -187,8 +196,13 @@ fn open_library(bin: &Path) -> Result<libloading::Library> {
     Ok(lib)
 }
 
-#[cfg(unix)]
-fn open_library(bin: &Path) -> Result<libloading::Library> {
+#[cfg(target_os = "macos")]
+fn open_library(bundle: &Path, bin: &Path) -> Result<libloading::Library> {
+    super::bundle::open(bundle, bin)
+}
+
+#[cfg(target_os = "linux")]
+fn open_library(_bundle: &Path, bin: &Path) -> Result<libloading::Library> {
     use libloading::os::unix::{Library, RTLD_LOCAL, RTLD_NOW};
     let lib = unsafe { Library::open(Some(bin), RTLD_NOW | RTLD_LOCAL)? };
     let handle = lib.into_raw();

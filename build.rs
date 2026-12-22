@@ -1,4 +1,4 @@
-//! Exe Windows : garde-fou en C autour des plugins, puis icône et informations de version
+//! Garde-fou en C autour des plugins (Windows et Mac), puis icône et version de l'exe Windows
 //! (`assets/app.rc`, compilé avec rc.exe du Windows SDK).
 
 use std::path::PathBuf;
@@ -17,7 +17,12 @@ fn rc_exe() -> Option<PathBuf> {
 fn main() {
     println!("cargo:rerun-if-changed=assets/app.rc");
     println!("cargo:rerun-if-changed=assets/gaudio.ico");
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+    let system = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    if system == "macos" {
+        println!("cargo:rerun-if-changed=src/vst/garde_mac.cpp");
+        cc::Build::new().cpp(true).std("c++17").file("src/vst/garde_mac.cpp").compile("grl_garde");
+    }
+    if system != "windows" {
         return;
     }
     // Garde-fou autour des plugins : rattraper un plantage demande un peu de C (__try / __except).

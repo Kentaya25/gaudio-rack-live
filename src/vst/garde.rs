@@ -1,19 +1,20 @@
-//! Garde-fou : exécute un appel de plugin et rattrape son plantage (Windows, voir garde.c).
+//! Garde-fou : exécute un appel de plugin et rattrape son plantage (garde.c sous Windows,
+//! garde_mac.cpp sur Mac).
 //!
 //! Règle d'emploi : **un seul appel de plugin par garde**, avec uniquement des pointeurs et des
 //! nombres dans la fermeture. Rien ne doit rester à libérer entre le plugin et le garde-fou,
 //! puisqu'un plantage saute directement à la sortie.
 //!
-//! Ailleurs que sous Windows, l'appel est direct : c'est le gardien (`gardien.rs`) qui relance.
+//! Ailleurs, l'appel est direct.
 
-/// Plantage rattrapé : code Windows et adresse de l'instruction fautive.
+/// Plantage rattrapé : code (celui de Windows, sur Mac aussi) et adresse de l'instruction fautive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Crash {
     pub code: u32,
     pub addr: u64,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub fn run<R: Copy, F: FnOnce() -> R>(f: F) -> Result<R, Crash> {
     use std::ffi::c_void;
 
@@ -42,9 +43,19 @@ pub fn run<R: Copy, F: FnOnce() -> R>(f: F) -> Result<R, Crash> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn run<R: Copy, F: FnOnce() -> R>(f: F) -> Result<R, Crash> {
     Ok(f())
+}
+
+/// Remet le garde-fou en place après le chargement d'un plugin, qui a pu poser le sien.
+#[cfg(target_os = "macos")]
+pub fn put_back() {
+    extern "C" {
+        fn grl_garde_poser();
+    }
+    // SAFETY : sans argument ; ne fait que poser nos traitements de signaux.
+    unsafe { grl_garde_poser() }
 }
 
 /// Le plantage en clair, pour le journal.
@@ -62,7 +73,7 @@ pub fn describe(code: u32) -> String {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests {
     use super::*;
 
@@ -79,5 +90,35 @@ mod tests {
         assert_ne!(c.addr, 0);
         assert_eq!(describe(c.code), "accès mémoire interdit");
         assert_eq!(run(|| 7), Ok(7));
+    }
+
+    /// Mac : une erreur C++ sortie d'un plugin, une pile débordée, puis un autre fil.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_errors_are_caught_on_any_thread() {
+        use std::ffi::c_void;
+        extern "C" {
+            static _ZTIi: c_void;
+            fn __cxa_allocate_exception(size: usize) -> *mut c_void;
+        }
+        extern "C-unwind" {
+            fn __cxa_throw(what: *mut c_void, kind: *const c_void, drop: *const c_void) -> !;
+        }
+        #[inline(never)]
+        #[allow(unconditional_recursion)]
+        fn deeper(n: u64) -> u64 {
+            let x = std::hint::black_box([n; 512]);
+            deeper(n + 1).wrapping_add(x[(n % 512) as usize])
+        }
+        let all = || {
+            let r = run(|| -> u8 { unsafe { __cxa_throw(__cxa_allocate_exception(4), &raw const _ZTIi, std::ptr::null()) } });
+            assert_eq!(r.unwrap_err().code, 0xE06D_7363);
+            assert_eq!(run(|| deeper(0)).unwrap_err().code, 0xC000_00FD);
+            // Un garde dans un garde : seul l'appel du dedans tombe.
+            assert_eq!(run(|| run(|| unsafe { std::ptr::read_volatile(std::hint::black_box(16usize) as *const u8) }).is_err()), Ok(true));
+            assert_eq!(run(|| 7), Ok(7));
+        };
+        all();
+        std::thread::spawn(all).join().unwrap();
     }
 }

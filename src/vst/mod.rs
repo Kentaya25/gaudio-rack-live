@@ -1,5 +1,7 @@
 //! Hébergement VST3 : chargement des modules, objets côté hôte, instances de plugins.
 
+#[cfg(target_os = "macos")]
+mod bundle;
 #[cfg(test)]
 pub mod essai;
 pub mod garde;
