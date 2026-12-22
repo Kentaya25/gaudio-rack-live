@@ -61,8 +61,10 @@ pub fn run() -> Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Gaudio Rack Live")
-            .with_inner_size([1180.0, 720.0])
-            .with_min_inner_size([860.0, 520.0])
+            // Ouverte en grand ; jamais plus petite que ce qu'il faut pour lire la Console.
+            .with_inner_size([1440.0, 900.0])
+            .with_maximized(true)
+            .with_min_inner_size([1200.0, 640.0])
             .with_icon(egui::IconData { rgba: include_bytes!("../assets/gaudio-64.rgba").to_vec(), width: 64, height: 64 }),
         ..Default::default()
     };
@@ -183,6 +185,14 @@ struct App {
     confirm_remove_rack: Option<usize>,
     /// Faire défiler la barre des onglets jusqu'au rack choisi.
     scroll_to_tab: bool,
+    /// Console : décalage des tranches de racks (image précédente), et décalage voulu (banque, barre).
+    ua_x_off: f32,
+    ua_scroll_to: Option<f32>,
+    /// Clic sur un plugin de la Console (rack, plugin, heure) : il contourne le plugin seulement
+    /// si aucun second clic (double-clic : interface) ne suit.
+    pub(crate) slot_click: Option<(u64, u64, f64)>,
+    /// Scène dont la suppression attend confirmation.
+    confirm_scene_delete: Option<usize>,
     micro: micros::EtatPage,
     /// Unité choisie dans la page Racks (identifiant du plugin).
     unit_sel: Option<u64>,
@@ -297,6 +307,10 @@ impl App {
             renaming_rack: None,
             confirm_remove_rack: None,
             scroll_to_tab: false,
+            ua_x_off: 0.0,
+            ua_scroll_to: None,
+            slot_click: None,
+            confirm_scene_delete: None,
             micro: Default::default(),
             unit_sel: None,
             lib_by_vendor: false,

@@ -34,7 +34,10 @@ const FOOT_H: f32 = 10.0 + 26.0 + 9.0 + 28.0 + 10.0;
 /// Avec le fader : les écarts et l'afficheur du volume.
 const FADER_EXTRA: f32 = 9.0 + 9.0 + 24.0;
 /// Le menu de gauche ne se replie pas en dessous.
-const NAV_MIN_H: f32 = 600.0;
+/// Hauteur de la barre de défilement des racks, sous les tranches.
+const SB_H: f32 = 16.0;
+/// Racks par banque (menu de gauche de la Console).
+const BANK: usize = 8;
 /// Éclairage neutre (page affichée, Mono, Atténuer, Alignée).
 pub(super) const LIT: Color32 = hex(0xF4F5F6);
 pub(super) const LIT_INK: Color32 = hex(0x101113);
@@ -344,61 +347,139 @@ impl App {
         let band = Rect::from_min_size(area.min, vec2(area.width(), band_h));
         let body = Rect::from_min_max(pos2(area.left(), band.bottom()), area.max);
         let l0 = self.layout(body.height());
-        let need = (l0.fixed() + if l0.show[3] { MIN_FADER } else { 0.0 }).max(NAV_MIN_H).max(master_fixed(with_scene) + MIN_FADER);
-        let h = body.height().max(need).floor();
-        let l = self.layout(h);
+        let need = (l0.fixed() + if l0.show[3] { MIN_FADER } else { 0.0 }).max(master_fixed(with_scene) + MIN_FADER);
 
         let n = self.rack.chains.len();
         let outs = self.used_outputs();
         let mid_w = (body.width() - NAV_W - MASTER_W).max(0.0);
         let racks_w = n as f32 * STRIP_W + ADD_W;
-        let outs_w = outs.len() as f32 * OUT_W;
-        // Les sorties restent collées au maître, comme sur une console.
-        let gap = (mid_w - racks_w - outs_w).max(0.0);
+        // Les sorties restent fixes, collées au maître, comme sur une console ; les racks défilent
+        // à gauche (au moins deux tranches visibles : au-delà, les sorties défilent entre elles).
+        let outs_all = outs.len() as f32 * OUT_W;
+        let outs_w = outs_all.min((mid_w - 2.0 * STRIP_W).max(OUT_W).min(mid_w));
+        let view_w = (mid_w - outs_w).max(0.0);
+        let sb = if racks_w > view_w + 0.5 { SB_H } else { 0.0 };
+        // La barre de défilement des racks reste en bas de la fenêtre, même quand la page défile.
+        let h = (body.height() - sb).max(need).floor();
+        let hs = h;
+        let l = self.layout(hs);
         let mut cols: Vec<(Col, f32, f32)> = (0..n).map(|k| (Col::Rack(k), k as f32 * STRIP_W, STRIP_W)).collect();
         cols.push((Col::Add, n as f32 * STRIP_W, ADD_W));
-        for (j, o) in outs.iter().enumerate() {
-            cols.push((Col::Out(*o), racks_w + gap + j as f32 * OUT_W, OUT_W));
-        }
-        let content_w = racks_w + gap + outs_w;
+        let out_cols: Vec<(Col, f32, f32)> = outs.iter().enumerate().map(|(j, o)| (Col::Out(*o), j as f32 * OUT_W, OUT_W)).collect();
+        let max_off = (racks_w - view_w).max(0.0);
+        let want = self.ua_scroll_to.take().map(|x| x.clamp(0.0, max_off));
 
         let mut x_off = 0.0;
-        ui.scope_builder(UiBuilder::new().max_rect(body), |ui| {
+        let mut o_off = 0.0;
+        // Le menu de gauche reste en place ; les tranches défilent quand la fenêtre est basse.
+        let nav_r = Rect::from_min_size(body.min, vec2(NAV_W, body.height()));
+        self.ua_nav(ui, nav_r, actions, true);
+        let content = Rect::from_min_max(pos2(nav_r.right(), body.top()), body.max);
+        let strips = Rect::from_min_max(content.min, pos2(content.right(), content.bottom() - sb));
+        ui.scope_builder(UiBuilder::new().max_rect(strips), |ui| {
             egui::ScrollArea::vertical().id_salt("ua_v").auto_shrink([false, false]).show(ui, |ui| {
-                let (full, _) = ui.allocate_exact_size(vec2(body.width(), h), Sense::hover());
-                let nav_r = Rect::from_min_size(full.min, vec2(NAV_W, h));
-                let master_r = Rect::from_min_max(pos2(full.right() - MASTER_W, full.top()), full.max);
-                let mid = Rect::from_min_max(pos2(nav_r.right(), full.top()), pos2(master_r.left(), full.bottom()));
-                self.ua_nav(ui, nav_r, actions, true);
+                let (full, _) = ui.allocate_exact_size(vec2(content.width(), h), Sense::hover());
+                let master_r = Rect::from_min_max(pos2(full.right() - MASTER_W, full.top()), pos2(full.right(), full.top() + hs));
+                let view = Rect::from_min_size(full.min, vec2(view_w, hs));
+                let outs_r = Rect::from_min_max(pos2(view.right(), full.top()), pos2(master_r.left(), full.top() + hs));
                 self.ua_master(ui, master_r, &l, with_scene, actions);
                 x_off = ui
-                    .scope_builder(UiBuilder::new().max_rect(mid), |ui| {
-                        egui::ScrollArea::horizontal()
+                    .scope_builder(UiBuilder::new().max_rect(view), |ui| {
+                        let mut sa = egui::ScrollArea::horizontal()
                             .id_salt("ua_h")
                             .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                let (cr, _) = ui.allocate_exact_size(vec2(content_w.max(mid.width()), h), Sense::hover());
-                                for (col, x, w) in &cols {
-                                    let r = Rect::from_min_size(pos2(cr.left() + x, cr.top()), vec2(*w, h));
-                                    match *col {
-                                        Col::Rack(k) => self.ua_strip(ui, k, r, &l, actions),
-                                        Col::Add => self.ua_add_col(ui, r, actions),
-                                        Col::Out(o) => self.ua_out_strip(ui, o, r, &l, actions),
-                                    }
+                            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+                        if let Some(x) = want {
+                            sa = sa.horizontal_scroll_offset(x);
+                        }
+                        sa.show(ui, |ui| {
+                            let (cr, _) = ui.allocate_exact_size(vec2(racks_w.max(view.width()), hs), Sense::hover());
+                            for (col, x, w) in &cols {
+                                let r = Rect::from_min_size(pos2(cr.left() + x, cr.top()), vec2(*w, hs));
+                                match *col {
+                                    Col::Rack(k) => self.ua_strip(ui, k, r, &l, actions),
+                                    Col::Add => self.ua_add_col(ui, r, actions),
+                                    Col::Out(_) => {}
                                 }
-                            })
-                            .state
-                            .clamped_offset()
-                            .x
+                            }
+                        })
+                        .state
+                        .clamped_offset()
+                        .x
                     })
                     .inner;
+                if outs_w > 0.0 {
+                    o_off = ui
+                        .scope_builder(UiBuilder::new().max_rect(outs_r), |ui| {
+                            egui::ScrollArea::horizontal()
+                                .id_salt("ua_outs")
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    let (cr, _) = ui.allocate_exact_size(vec2(outs_all.max(outs_r.width()), hs), Sense::hover());
+                                    for (col, x, w) in &out_cols {
+                                        if let Col::Out(o) = *col {
+                                            self.ua_out_strip(ui, o, Rect::from_min_size(pos2(cr.left() + x, cr.top()), vec2(*w, hs)), &l, actions);
+                                        }
+                                    }
+                                })
+                                .state
+                                .clamped_offset()
+                                .x
+                        })
+                        .inner;
+                }
             });
         });
+        // Sous les tranches : la barre de défilement des racks, et un fond sombre ailleurs.
+        if sb > 0.0 {
+            let row = Rect::from_min_max(pos2(content.left(), strips.bottom()), content.max);
+            ui.painter().rect_filled(row, 0.0, hex(0x0E0F10));
+            let bar = Rect::from_min_max(row.min, pos2(row.left() + view_w, row.bottom()));
+            if let Some(x) = self.ua_scrollbar(ui, bar, x_off, racks_w, view_w) {
+                self.ua_scroll_to = Some(x);
+            }
+        }
+        self.ua_x_off = x_off;
         if top == ConsoleTop::Scenes {
             self.ua_cues(ui, band, actions);
         } else if band_h > 0.0 {
-            self.ua_band(ui, band, x_off, &cols);
+            self.ua_band(ui, band, x_off, &cols, view_w, o_off, &out_cols);
         }
+    }
+
+    /// Barre de défilement des racks, sous les tranches : rend le décalage voulu si on la touche.
+    fn ua_scrollbar(&mut self, ui: &mut egui::Ui, bar: Rect, off: f32, content: f32, view: f32) -> Option<f32> {
+        let p = ui.painter().clone();
+        let track = bar.shrink2(vec2(6.0, 3.0));
+        p.rect_filled(track, 4.0, hex(0x1B1C1E));
+        p.rect_stroke(track, 4.0, Stroke::new(1.0, hex(0x2A2C30)), egui::StrokeKind::Inside);
+        let max_off = (content - view).max(1.0);
+        let hw = (track.width() * view / content).max(48.0).min(track.width());
+        let room = (track.width() - hw).max(1.0);
+        let hx = track.left() + room * (off / max_off).clamp(0.0, 1.0);
+        let handle = Rect::from_min_size(pos2(hx, track.top()), vec2(hw, track.height()));
+        let resp = ui.interact(bar, egui::Id::unique("ua_hbar"), Sense::click_and_drag());
+        let on_handle = resp.interact_pointer_pos().or(resp.hover_pos()).is_some_and(|q| handle.expand2(vec2(0.0, 4.0)).contains(q));
+        let lit = resp.dragged() || (resp.hovered() && on_handle);
+        ua::vgrad_rounded(&p, handle, if lit { hex(0x8C9096) } else { hex(0x6A6D72) }, if lit { hex(0x6A6D72) } else { hex(0x4A4D52) });
+        let first = (off / STRIP_W).round() as usize + 1;
+        let last = (((off + view) / STRIP_W).floor() as usize).min(self.rack.chains.len()).max(first);
+        let resp = resp.hint(format!("Racks {first} à {last} sur {} · glisse pour voir les autres, ou choisis une banque à gauche", self.rack.chains.len()));
+        if resp.dragged() {
+            let dx = resp.drag_delta().x;
+            if dx != 0.0 {
+                return Some((off + dx * max_off / room).clamp(0.0, max_off));
+            }
+        } else if resp.clicked() {
+            if let Some(q) = resp.interact_pointer_pos() {
+                if q.x < handle.left() {
+                    return Some((off - view).max(0.0));
+                } else if q.x > handle.right() {
+                    return Some((off + view).min(max_off));
+                }
+            }
+        }
+        None
     }
 
     // -----------------------------------------------------------------------
@@ -520,20 +601,23 @@ impl App {
     // -----------------------------------------------------------------------
     // Bande d'état (C)
     // -----------------------------------------------------------------------
-    fn ua_band(&mut self, ui: &mut egui::Ui, band: Rect, x_off: f32, cols: &[(Col, f32, f32)]) {
+    #[allow(clippy::too_many_arguments)]
+    fn ua_band(&mut self, ui: &mut egui::Ui, band: Rect, x_off: f32, cols: &[(Col, f32, f32)], view_w: f32, o_off: f32, out_cols: &[(Col, f32, f32)]) {
         let p = ui.painter().clone();
         p.rect_filled(band, 0.0, ua::BAR_BG);
         p.line_segment([band.left_bottom(), band.right_bottom()], Stroke::new(1.0, Color32::BLACK));
         let er = Rect::from_min_size(band.min, vec2(NAV_W, band.height()));
         p.text(er.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, "ÉTAT", caps(12.0), hex(0x8C9096));
         p.line_segment([er.right_top(), er.right_bottom()], Stroke::new(1.0, hex(0x1E1F22)));
-        let midr = Rect::from_min_max(pos2(band.left() + NAV_W, band.top()), pos2(band.right() - MASTER_W, band.bottom()));
-        let pc = p.with_clip_rect(midr);
+        let racks_r = Rect::from_min_size(pos2(band.left() + NAV_W, band.top()), vec2(view_w, band.height()));
+        let outs_r = Rect::from_min_max(pos2(racks_r.right(), band.top()), pos2(band.right() - MASTER_W, band.bottom()));
         let rate = self.card_rate();
         let m = &self.rack.engine.meters;
         let drops = m.underruns.load(Ordering::Relaxed) + m.xruns.load(Ordering::Relaxed);
-        for (col, x, w) in cols {
-            let cr = Rect::from_min_size(pos2(midr.left() + x - x_off, band.top()), vec2(*w, band.height()));
+        let placed = cols.iter().map(|c| (c, racks_r, x_off)).chain(out_cols.iter().map(|c| (c, outs_r, o_off)));
+        for ((col, x, w), midr, off) in placed {
+            let pc = p.with_clip_rect(midr);
+            let cr = Rect::from_min_size(pos2(midr.left() + x - off, band.top()), vec2(*w, band.height()));
             if !cr.intersects(midr) {
                 continue;
             }
@@ -609,6 +693,40 @@ impl App {
     // -----------------------------------------------------------------------
     /// Menu de gauche : sur la Console, ce qu'on affiche et les racks ; partout, les pages en bas.
     pub(super) fn ua_nav(&mut self, ui: &mut egui::Ui, r: Rect, actions: &mut Vec<Action>, console: bool) {
+        // Hauteur du menu : le haut (Console : afficher, racks, banques), puis les pages en bas.
+        let top_end = if !console {
+            10.0
+        } else if self.rack.chains.len() > BANK {
+            333.0 + (self.rack.chains.len().div_ceil(BANK).div_ceil(2) - 1) as f32 * 34.0
+        } else {
+            270.0
+        };
+        let need = top_end + 16.0 + 29.0 + 7.0 * 38.0 - 6.0 + 10.0;
+        if need <= r.height() + 0.5 {
+            self.ua_nav_in(ui, r, actions, console);
+            return;
+        }
+        // Fenêtre trop basse : le menu défile, rien ne passe sous un autre bouton.
+        ui.painter().rect_filled(r, 0.0, hex(0x222326));
+        let out = ui.scope_builder(UiBuilder::new().max_rect(r), |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt(("ua_nav_v", console))
+                .auto_shrink([false, false])
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(ui, |ui| {
+                    let (rr, _) = ui.allocate_exact_size(vec2(r.width(), need), Sense::hover());
+                    self.ua_nav_in(ui, rr, actions, console);
+                })
+        });
+        // Repère toujours visible à droite : on voit tout de suite que le menu continue.
+        let (off, view_h) = (out.inner.state.clamped_offset().y, out.inner.inner_rect.height());
+        let track = Rect::from_min_max(pos2(r.right() - 6.0, r.top() + 3.0), pos2(r.right() - 3.0, r.bottom() - 3.0));
+        let hh = (track.height() * view_h / need).clamp(24.0, track.height());
+        let y = track.top() + (track.height() - hh) * (off / (need - view_h).max(1.0)).clamp(0.0, 1.0);
+        ui.painter().rect_filled(Rect::from_min_size(pos2(track.left(), y), vec2(3.0, hh)), 2.0, hex(0x8C9096));
+    }
+
+    fn ua_nav_in(&mut self, ui: &mut egui::Ui, r: Rect, actions: &mut Vec<Action>, console: bool) {
         let p = ui.painter().clone();
         ua::hgrad(&p, r, &[(0.0, hex(0x1E1F22)), (1.0, hex(0x26282B))]);
         p.line_segment([r.right_top(), r.right_bottom()], Stroke::new(1.0, Color32::BLACK));
@@ -659,6 +777,28 @@ impl App {
                 .clicked()
             {
                 actions.push(Action::DuplicateRack(cur));
+            }
+        }
+        // Banques de 8 racks : un clic les amène à gauche de la Console.
+        let n = self.rack.chains.len();
+        if n > BANK {
+            y += 36.0;
+            head(y, "BANQUES");
+            y += 29.0;
+            let banks = n.div_ceil(BANK);
+            let bw = (w - 6.0) / 2.0;
+            let first = (self.ua_x_off / STRIP_W).round() as usize;
+            for b in 0..banks {
+                let br = Rect::from_min_size(pos2(x0 + (b % 2) as f32 * (bw + 6.0), y + (b / 2) as f32 * 34.0), vec2(bw, 28.0));
+                let (a, z) = (b * BANK + 1, ((b + 1) * BANK).min(n));
+                let t = format!("{a}-{z}");
+                let on = first / BANK == b;
+                if ua::button(ui, br, egui::Id::unique(("ua_bank", b)), Label::Text(&t), on.then_some(LIT), LIT_INK, true, 12.0)
+                    .hint(format!("Montrer les racks {a} à {z}"))
+                    .clicked()
+                {
+                    self.ua_scroll_to = Some((b * BANK) as f32 * STRIP_W);
+                }
             }
         }
         }
