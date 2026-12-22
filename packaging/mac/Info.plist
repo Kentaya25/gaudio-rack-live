@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>Gaudio Rack Live</string>
+	<key>CFBundleDisplayName</key>
+	<string>Gaudio Rack Live</string>
+	<key>CFBundleIdentifier</key>
+	<string>pro.gaudio.rack-live</string>
+	<key>CFBundleExecutable</key>
+	<string>Gaudio Rack Live</string>
+	<key>CFBundleIconFile</key>
+	<string>gaudio</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@VERSION@</string>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>fr</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>11.0</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.music</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>Gaudio, GPL-3.0</string>
+	<!-- Sans cette phrase, macOS ne donne que du silence à la place du micro. -->
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Rack Live fait passer le son de ta carte dans tes plugins.</string>
+</dict>
+</plist>

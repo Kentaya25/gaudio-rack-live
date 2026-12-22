@@ -23,6 +23,10 @@ jobs:
         macos: [macos-15, macos-26]
     runs-on: ${{ matrix.macos }}
     timeout-minutes: 45
+    # Les mêmes réglages pour l'appli et pour les essais : tout n'est compilé qu'une fois.
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      RUSTFLAGS: "--remap-path-prefix=/Users/runner=~"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/cache/restore@v6
@@ -34,8 +38,9 @@ jobs:
           key: ${{ matrix.macos }}-${{ hashFiles('Cargo.lock') }}
       - name: Rust
         run: rustup toolchain install stable --profile minimal --no-self-update && rustup default stable
-      - name: Compiler Rack Live
-        run: cargo build --release --locked
+      - name: Construire l'appli
+        id: appli
+        run: bash packaging/mac/construire.sh
       # Gardé même si un essai échoue ensuite : le tour suivant va plus vite.
       - uses: actions/cache/save@v6
         continue-on-error: true
@@ -47,6 +52,17 @@ jobs:
           key: ${{ matrix.macos }}-${{ hashFiles('Cargo.lock') }}
       - name: Tous les essais
         run: cargo test --release --workspace --locked
+      - name: Ouvrir l'appli, la faire planter, la fermer
+        if: ${{ !cancelled() && steps.appli.outcome == 'success' }}
+        timeout-minutes: 4
+        run: bash packaging/mac/essai.sh "$RUNNER_TEMP/ecran.png"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        continue-on-error: true
+        with:
+          name: ecran-${{ matrix.macos }}
+          path: ${{ runner.temp }}/ecran.png
+          retention-days: 1
       # Un essai qui arrête tout ne dit pas pourquoi : on le rejoue seul, puis sous le débogueur.
       - name: Relevé de plantage
         if: failure()
