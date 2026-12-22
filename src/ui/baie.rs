@@ -163,29 +163,9 @@ impl App {
             right = p.text(pos2(right, y1), Align2::RIGHT_CENTER, st, caps(11.0), stc).left() - 8.0;
         }
         let name_x = x + 16.0;
-        let renaming = matches!(&self.renaming_rack, Some((rk, _)) if *rk == k);
-        if renaming {
-            let er = Rect::from_min_max(pos2(name_x, y1 - 11.0), pos2(right, y1 + 11.0));
-            let mut done = false;
-            if let Some((_, text)) = &mut self.renaming_rack {
-                ui.scope_builder(UiBuilder::new().max_rect(er), |ui| {
-                    let te = ui.add(egui::TextEdit::singleline(text).desired_width(er.width()).font(FontId::new(14.0, strong())));
-                    if te.lost_focus() || ui.input(|x| x.key_pressed(egui::Key::Enter)) {
-                        done = true;
-                    } else {
-                        te.request_focus();
-                    }
-                });
-            }
-            if done {
-                if let Some((_, t)) = self.renaming_rack.take() {
-                    self.rack.rename_rack(k, &t);
-                }
-            }
-        } else {
-            let nf = FontId::new(15.0, strong());
-            p.text(pos2(name_x, y1), Align2::LEFT_CENTER, fit(&p, &cfg.name, &nf, right - name_x), nf, if cfg.on { LIT } else { SEC_INK });
-        }
+        // Le nom se modifie dans l'en-tête du rack (un seul champ de saisie à la fois).
+        let nf = FontId::new(15.0, strong());
+        p.text(pos2(name_x, y1), Align2::LEFT_CENTER, fit(&p, &cfg.name, &nf, right - name_x), nf, if cfg.on { LIT } else { SEC_INK });
         let y2 = r.top() + 42.0;
         let cnt = format!("{n_plug} plugin{}", if n_plug > 1 { "s" } else { "" });
         let cr = p.text(pos2(r.right() - 10.0, y2), Align2::RIGHT_CENTER, cnt, FontId::new(12.0, strong()), SEC_INK);
@@ -195,6 +175,9 @@ impl App {
         let resp = resp.hint(format!("{} · {} · clic : l'afficher · double-clic : renommer · clic droit : couleur, copie, MIDI, retrait", cfg.name, self.route_text(k)));
         if resp.double_clicked() {
             self.renaming_rack = Some((k, cfg.name.clone()));
+            if !sel {
+                actions.push(Action::SelectRack(k));
+            }
         } else if resp.clicked() && !sel {
             actions.push(Action::SelectRack(k));
         }
@@ -458,17 +441,22 @@ impl App {
         let renaming = matches!(&self.renaming_rack, Some((rk, _)) if *rk == k);
         if renaming {
             let mut done = false;
+            let mut cancel = false;
             if let Some((_, text)) = &mut self.renaming_rack {
                 ui.scope_builder(UiBuilder::new().max_rect(name_r), |ui| {
                     let te = ui.add(egui::TextEdit::singleline(text).desired_width(name_r.width().min(360.0)).font(FontId::new(20.0, strong())));
-                    if te.lost_focus() || ui.input(|x| x.key_pressed(egui::Key::Enter)) {
+                    if ui.input(|x| x.key_pressed(egui::Key::Escape)) {
+                        cancel = true;
+                    } else if te.lost_focus() || ui.input(|x| x.key_pressed(egui::Key::Enter)) {
                         done = true;
                     } else {
                         te.request_focus();
                     }
                 });
             }
-            if done {
+            if cancel {
+                self.renaming_rack = None;
+            } else if done {
                 if let Some((_, t)) = self.renaming_rack.take() {
                     self.rack.rename_rack(k, &t);
                 }
@@ -541,7 +529,7 @@ impl App {
         let tone = self.rack.engine.controls.test_tone.load(Ordering::Relaxed);
         let tr = Rect::from_min_size(pos2(x, cy - 14.0), vec2(60.0, 28.0));
         if ua::button(ui, tr, egui::Id::unique("baie_tone"), Label::Text("TEST"), tone.then_some(LIT), LIT_INK, true, 12.0)
-            .hint("Signal de test 440 Hz à la place de l'entrée, pour vérifier la chaîne sans micro")
+            .hint("Signal de test 440 Hz à la place des entrées, dans tous les racks à la fois : pour vérifier les chaînes sans micro")
             .clicked()
         {
             self.rack.engine.controls.test_tone.store(!tone, Ordering::Relaxed);
@@ -677,7 +665,7 @@ impl App {
         let pwr = ua::button(ui, pw, egui::Id::unique(("baie_pw", uid)), Label::Power, lit, ink, false, 12.0).hint(pw_hint);
         if !self.learn_spot(&pwr, Target::Bypass(uid), actions) && pwr.clicked() {
             if faulted || nans > 0 {
-                actions.push(Action::ResetFault(i));
+                actions.push(Action::ResetFault(k, i));
             } else {
                 actions.push(Action::Bypass(k, i, !bypass));
             }
@@ -759,7 +747,7 @@ impl App {
         }
         if let Some(from) = resp.dnd_release_payload::<UnitDrag>() {
             if from.0 != i {
-                actions.push(Action::Move(from.0, i));
+                actions.push(Action::Move(k, from.0, i));
             }
         }
         let dosage = if mix < 0.995 { format!(" · dosé à {} %", (mix * 100.0).round() as i32) } else { String::new() };
@@ -918,7 +906,7 @@ impl App {
             .clicked()
         {
             if faulted {
-                actions.push(Action::ResetFault(i));
+                actions.push(Action::ResetFault(k, i));
             } else {
                 actions.push(Action::Bypass(k, i, !bypass));
             }
@@ -1018,7 +1006,8 @@ impl App {
             let active_scene = self.rack.session.active_snapshot;
             let lr = Rect::from_min_size(pos2(x0, y), vec2(w, list_h));
             ui.scope_builder(UiBuilder::new().max_rect(lr), |ui| {
-                egui::ScrollArea::vertical().id_salt("baie_insp_scenes").auto_shrink([false, false]).show(ui, |ui| {
+                // Hauteur imposée : par défaut, egui ne descend pas sous 64 px et déborderait sur la suite.
+                egui::ScrollArea::vertical().id_salt("baie_insp_scenes").auto_shrink([false, false]).min_scrolled_height(list_h).max_height(list_h).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     for (s, (sname, e)) in snaps.iter().enumerate() {
                         let (rr, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
@@ -1074,36 +1063,22 @@ impl App {
         let rr = Rect::from_min_size(pos2(x0, inner.bottom() - 34.0), vec2(w, 34.0));
         let mv = Rect::from_min_size(pos2(x0, rr.top() - 8.0 - 30.0), vec2(w, 30.0));
         let half = (w - 6.0) / 2.0;
-        if self.confirm_remove == Some(i) {
-            p.text(mv.left_center(), Align2::LEFT_CENTER, "Ses réglages seront perdus.", regular(13.0), ua::INK_D2);
-            let a = Rect::from_min_size(rr.min, vec2(half, 34.0));
-            let b = Rect::from_min_size(pos2(a.right() + 6.0, rr.top()), vec2(half, 34.0));
-            if ua::button(ui, a, egui::Id::unique(("baie_rm_ok", uid)), Label::Text("RETIRER"), Some(ua::RED), Color32::WHITE, true, 12.0).hint("Retirer ce plugin du rack").clicked() {
-                actions.push(Action::Remove(i));
-                self.confirm_remove = None;
-                self.unit_sel = None;
-            }
-            if dark_button(ui, b, egui::Id::unique(("baie_rm_no", uid)), "ANNULER", true, 12.0).clicked() {
-                self.confirm_remove = None;
-            }
-        } else {
-            let up = Rect::from_min_size(mv.min, vec2(half, 30.0));
-            let down = Rect::from_min_size(pos2(up.right() + 6.0, mv.top()), vec2(half, 30.0));
-            if dark_button(ui, up, egui::Id::unique(("baie_up", uid)), "MONTER", i > 0, 12.0).hint("Monter ce plugin d'un cran dans la chaîne").clicked() && i > 0 {
-                actions.push(Action::Move(i, i - 1));
-            }
-            if dark_button(ui, down, egui::Id::unique(("baie_down", uid)), "DESCENDRE", i + 1 < n, 12.0).hint("Descendre ce plugin d'un cran dans la chaîne").clicked() && i + 1 < n {
-                actions.push(Action::Move(i, i + 1));
-            }
-            let resp = ui.interact(rr, egui::Id::unique(("baie_rm", uid)), Sense::click());
-            if resp.hovered() {
-                p.rect_filled(rr, 5.0, ua::RED.gamma_multiply(0.12));
-            }
-            p.rect_stroke(rr, 5.0, Stroke::new(2.0, ua::RED), egui::StrokeKind::Inside);
-            p.text(rr.center(), Align2::CENTER_CENTER, "RETIRER DU RACK", caps(12.0), ua::RED_INK);
-            if resp.hint("Retirer ce plugin du rack (une confirmation est demandée)").clicked() {
-                self.confirm_remove = Some(i);
-            }
+        let up = Rect::from_min_size(mv.min, vec2(half, 30.0));
+        let down = Rect::from_min_size(pos2(up.right() + 6.0, mv.top()), vec2(half, 30.0));
+        if dark_button(ui, up, egui::Id::unique(("baie_up", uid)), "MONTER", i > 0, 12.0).hint("Monter ce plugin d'un cran dans la chaîne").clicked() && i > 0 {
+            actions.push(Action::Move(k, i, i - 1));
+        }
+        if dark_button(ui, down, egui::Id::unique(("baie_down", uid)), "DESCENDRE", i + 1 < n, 12.0).hint("Descendre ce plugin d'un cran dans la chaîne").clicked() && i + 1 < n {
+            actions.push(Action::Move(k, i, i + 1));
+        }
+        let resp = ui.interact(rr, egui::Id::unique(("baie_rm", uid)), Sense::click());
+        if resp.hovered() {
+            p.rect_filled(rr, 5.0, ua::RED.gamma_multiply(0.12));
+        }
+        p.rect_stroke(rr, 5.0, Stroke::new(2.0, ua::RED), egui::StrokeKind::Inside);
+        p.text(rr.center(), Align2::CENTER_CENTER, "RETIRER DU RACK", caps(12.0), ua::RED_INK);
+        if resp.hint("Retirer ce plugin du rack (une confirmation est demandée)").clicked() {
+            self.confirm_remove = Some((self.rack.chains[k].id, uid));
         }
     }
 }

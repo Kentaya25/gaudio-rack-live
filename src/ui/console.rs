@@ -1082,23 +1082,28 @@ impl App {
         let hint = if pl.faulted {
             format!("{name} : en erreur · clic : réessayer")
         } else if pl.bypass {
-            format!("{name} : contourné · clic : rallumer · double-clic : interface · clic droit : menu")
+            format!("{name} : contourné · clic : rallumer · double-clic : interface · clic droit : menu (retirer, monter…)")
         } else {
-            format!("{name}{dosage} · clic : contourner · double-clic : interface · clic droit : dosage, menu")
+            format!("{name}{dosage} · clic : contourner · double-clic : interface · clic droit : dosage, retirer, monter…")
         };
         let resp = resp.hint(hint);
         if self.learn_spot(&resp, Target::Bypass(pl.uid), actions) {
-        } else if resp.double_clicked() && pl.editor {
-            actions.push(Action::Editor(k, i));
+        } else if resp.double_clicked() {
+            // Le premier clic n'a encore rien changé : il attendait de savoir s'il y en aurait un second.
+            if self.slot_click.take().is_some() && pl.editor {
+                actions.push(Action::Editor(k, i));
+            }
         } else if resp.clicked() {
             if pl.faulted {
-                actions.push(Action::SelectRack(k));
-                actions.push(Action::ResetFault(i));
+                actions.push(Action::ResetFault(k, i));
+            } else if pl.editor {
+                self.slot_click = Some((self.rack.chains[k].id, pl.uid, ui.input(|x| x.time)));
             } else {
                 actions.push(Action::Bypass(k, i, !pl.bypass));
             }
         }
         let (uid, bypass, editor, mix) = (pl.uid, pl.bypass, pl.editor, pl.mix);
+        let (rid, n) = (self.rack.chains[k].id, self.rack.chains[k].plugins.len());
         resp.context_menu(|ui| {
             if editor && ui.button("Ouvrir l'interface").clicked() {
                 actions.push(Action::Editor(k, i));
@@ -1117,8 +1122,21 @@ impl App {
                 }
             });
             ui.separator();
+            if ui.add_enabled(i > 0, egui::Button::new("Monter")).clicked() {
+                actions.push(Action::Move(k, i, i - 1));
+                ui.close();
+            }
+            if ui.add_enabled(i + 1 < n, egui::Button::new("Descendre")).clicked() {
+                actions.push(Action::Move(k, i, i + 1));
+                ui.close();
+            }
             if ui.button("Voir dans le rack").clicked() {
                 actions.push(Action::SelectRack(k));
+                ui.close();
+            }
+            ui.separator();
+            if ui.button(egui::RichText::new("Retirer du rack…").color(ua::RED_INK)).clicked() {
+                self.confirm_remove = Some((rid, uid));
                 ui.close();
             }
         });
@@ -1329,7 +1347,8 @@ impl App {
         }
         let cresp = cresp.hint(if muted { "Sortie coupée : clic pour rétablir le son" } else { "Coupe immédiatement tout le son de sortie" });
         if !self.learn_spot(&cresp, Target::Mute, actions) && cresp.clicked() {
-            ctl.mute.store(!muted, Ordering::Relaxed);
+            // Même chemin que la pédale : écrit aussi « Sortie coupée / rétablie » au journal.
+            actions.push(Action::Run(Target::Mute));
         }
         y += 52.0 + 12.0;
 

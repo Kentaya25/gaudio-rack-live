@@ -207,10 +207,9 @@ impl App {
             }
         }
 
-        let resp = resp.hint("Clic : rappeler · double-clic : renommer · clic droit : modifier, MIDI, déplacer, supprimer");
+        // Pas de double-clic ici : son premier clic rappellerait la scène avant de la renommer.
+        let resp = resp.hint("Clic : rappeler · clic droit : renommer, modifier, MIDI, déplacer, supprimer");
         if self.learn_spot(&resp, Target::Scene(i), actions) {
-        } else if resp.double_clicked() {
-            self.renaming = Some((i, s.name.clone()));
         } else if resp.clicked() && !renaming {
             actions.push(Action::SnapRecall(i));
         }
@@ -245,8 +244,8 @@ impl App {
                 ui.close();
             }
             ui.separator();
-            if ui.button(RichText::new("Supprimer").color(ua::RED_INK)).clicked() {
-                actions.push(Action::SnapDelete(i));
+            if ui.button(RichText::new("Supprimer…").color(ua::RED_INK)).clicked() {
+                self.confirm_scene_delete = Some(i);
                 ui.close();
             }
         });
@@ -511,7 +510,7 @@ impl App {
         }
         let resp = resp.hint(if muted { "Sortie coupée : clic pour rétablir le son" } else { "Coupe immédiatement tout le son de sortie" });
         if !self.learn_spot(&resp, Target::Mute, actions) && resp.clicked() {
-            ctl.mute.store(!muted, Ordering::Relaxed);
+            actions.push(Action::Run(Target::Mute));
         }
     }
 

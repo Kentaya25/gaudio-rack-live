@@ -574,7 +574,10 @@ impl App {
             }
             if on {
                 let title = format!("{} › {oname}", cfg.name);
-                resp.context_menu(|ui| self.send_level_menu(ui, k, cfg.id, *o, &title));
+                // Le menu reste ouvert pendant qu'on règle (double-clic, glisser) : il se ferme en cliquant ailleurs.
+                egui::Popup::context_menu(&resp)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| self.send_level_menu(ui, k, cfg.id, *o, &title));
             }
             x += out_w;
         }

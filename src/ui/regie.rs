@@ -415,7 +415,11 @@ impl App {
 
     /// Menu d'une unité (clic droit).
     pub(super) fn unit_menu(&mut self, ui: &mut egui::Ui, k: usize, i: usize, n: usize, actions: &mut Vec<Action>) {
-        let plug = &self.rack.plugins()[i];
+        // Le plugin du rack k (pas forcément le rack choisi : la Console ouvre ce menu sur n'importe quelle tranche).
+        let Some(plug) = self.rack.chains.get(k).and_then(|c| c.plugins.get(i)) else {
+            ui.close();
+            return;
+        };
         let uid = plug.uid;
         let bypass = plug.flags.bypass.load(Ordering::Relaxed);
         let has_editor = plug.has_editor();
@@ -439,17 +443,16 @@ impl App {
         }
         ui.separator();
         if ui.add_enabled(i > 0, egui::Button::new("Monter")).clicked() {
-            actions.push(Action::Move(i, i - 1));
+            actions.push(Action::Move(k, i, i - 1));
             ui.close();
         }
         if ui.add_enabled(i + 1 < n, egui::Button::new("Descendre")).clicked() {
-            actions.push(Action::Move(i, i + 1));
+            actions.push(Action::Move(k, i, i + 1));
             ui.close();
         }
         ui.separator();
-        if ui.button(RichText::new("Retirer du rack").color(LED_RED)).clicked() {
-            self.unit_sel = Some(uid);
-            self.confirm_remove = Some(i);
+        if ui.button(RichText::new("Retirer du rack…").color(LED_RED)).clicked() {
+            self.confirm_remove = Some((self.rack.chains[k].id, uid));
             ui.close();
         }
     }

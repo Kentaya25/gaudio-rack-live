@@ -52,6 +52,9 @@ use crate::ui::widgets::{self, Hint, MeterState};
 
 const MUTED: Color32 = theme::INK_DIM;
 
+/// Délai d'un double-clic (celui d'egui).
+const DOUBLE_CLICK: f64 = 0.3;
+
 pub fn run() -> Result<()> {
     // Beaucoup de plugins Windows utilisent COM sur le thread de l'interface.
     #[cfg(windows)]
@@ -74,17 +77,16 @@ pub fn run() -> Result<()> {
 
 enum Action {
     Add(ClassEntry),
-    /// Actions sur un plugin du rack affiché (position).
-    Remove(usize),
-    Move(usize, usize),
-    ResetFault(usize),
-    /// Nombre de racks de base du projet (Réglages).
-    SetBaseRacks(usize),
     /// Actions sur un plugin de n'importe quel rack (rack, position).
+    Remove(usize, usize),
+    Move(usize, usize, usize),
+    ResetFault(usize, usize),
     Bypass(usize, usize, bool),
     Editor(usize, usize),
     // Racks
     AddRack,
+    /// Nombre de racks de base du projet (Réglages).
+    SetBaseRacks(usize),
     DuplicateRack(usize),
     RemoveRack(usize),
     MoveRack(usize, usize),
@@ -168,7 +170,8 @@ struct App {
     meter_states: [MeterState; 4],
     owner: Option<isize>,
     renaming: Option<(usize, String)>,
-    confirm_remove: Option<usize>,
+    /// Plugin à retirer, en attente de confirmation : (identifiant du rack, identifiant du plugin).
+    confirm_remove: Option<(u64, u64)>,
     new_path: String,
     ctx: egui::Context,
     pending_autostart: bool,
@@ -353,25 +356,19 @@ impl App {
                         self.rack.info(format!("Impossible d'ajouter {} : {err:#}", e.name));
                     }
                 }
-                Action::Remove(i) => {
-                    let k = self.rack.cur();
-                    self.rack.remove_plugin(k, i)
+                Action::Remove(k, i) => {
+                    self.rack.remove_plugin(k, i);
+                    self.confirm_remove = None;
                 }
-                Action::Move(a, b) => {
-                    let k = self.rack.cur();
-                    self.rack.move_plugin(k, a, b)
-                }
+                Action::Move(k, a, b) => self.rack.move_plugin(k, a, b),
+                Action::ResetFault(k, i) => self.rack.reset_fault(k, i),
+                Action::Bypass(k, i, b) => self.rack.set_bypass(k, i, b),
+                Action::Editor(k, i) => self.rack.toggle_editor(k, i, self.owner),
                 Action::SetBaseRacks(n) => {
                     self.rack.set_base_racks(n);
                     self.confirm_remove = None;
                     self.unit_sel = None;
                 }
-                Action::ResetFault(i) => {
-                    let k = self.rack.cur();
-                    self.rack.reset_fault(k, i)
-                }
-                Action::Bypass(k, i, b) => self.rack.set_bypass(k, i, b),
-                Action::Editor(k, i) => self.rack.toggle_editor(k, i, self.owner),
                 Action::AddRack => match self.rack.add_rack() {
                     Ok(_) => {
                         self.view = View::Rack;
@@ -544,6 +541,11 @@ impl App {
         if ctx.egui_wants_keyboard_input() {
             return;
         }
+        // Une confirmation, un menu ou la fenêtre d'une scène est ouvert : les touches de jeu
+        // ne partent pas en douce derrière (Espace ne lance pas GO).
+        if ctx.memory(|m| m.top_modal_layer()).is_some() || ctx.any_popup_open() || self.editing_scene.is_some() {
+            return;
+        }
         self.midi_keys(ctx);
         // Mode MIDI : les touches de jeu ne jouent pas, on est en train d'assigner.
         if self.learn_all {
@@ -603,6 +605,19 @@ impl eframe::App for App {
 
         let mut actions: Vec<Action> = Vec::new();
 
+        // Simple clic sur un plugin de la Console, sans second clic : contourner / rallumer.
+        if let Some((rid, uid, t0)) = self.slot_click {
+            if ctx.input(|i| i.time) - t0 > DOUBLE_CLICK {
+                self.slot_click = None;
+                if let Some(k) = self.rack.rack_index(rid) {
+                    if let Some(i) = self.rack.chains[k].plugins.iter().position(|p| p.uid == uid) {
+                        let b = self.rack.chains[k].plugins[i].flags.bypass.load(std::sync::atomic::Ordering::Relaxed);
+                        actions.push(Action::Bypass(k, i, !b));
+                    }
+                }
+            }
+        }
+
         // Raccourcis : 1 à 9 rappellent les scènes, Espace = GO.
         self.shortcuts(&ctx, &mut actions);
 
@@ -627,30 +642,29 @@ impl eframe::App for App {
         }
 
         if self.stage {
+            // Mode scène : la fenêtre « Modifier la scène » et l'apprentissage MIDI restent visibles.
             self.stage_ui(ui, &mut actions);
-            self.apply(actions);
-            return;
-        }
-        self.page_keys(&ctx);
-        self.confirm_rack_removal(ui.ctx(), &mut actions);
-        if self.show_settings {
-            // Les anciens boutons « Réglages audio » mènent à la page Réglages.
-            self.show_settings = false;
-            self.open_settings();
-        }
-        if matches!(self.view, View::Overview | View::Rack | View::Show | View::Routing | View::Midi | View::Settings) {
-            // Pages façon UA : leur propre barre de titre, leur menu et leur barre d'infos.
-            self.ua_page(ui, &mut actions);
         } else {
-            self.nav_rail(ui);
-            self.regie_bar(ui, &mut actions);
-            self.status_bar(ui);
-        }
-        match self.view {
-            View::Rack | View::Overview | View::Show | View::Routing | View::Midi | View::Settings => {}
-        }
-        if self.show_diag {
-            self.diag_window(&ctx);
+            self.page_keys(&ctx);
+            self.confirm_rack_removal(ui.ctx(), &mut actions);
+            self.confirm_plugin_removal(ui.ctx(), &mut actions);
+            self.confirm_scene_removal(ui.ctx(), &mut actions);
+            if self.show_settings {
+                // Les anciens boutons « Réglages audio » mènent à la page Réglages.
+                self.show_settings = false;
+                self.open_settings();
+            }
+            if matches!(self.view, View::Overview | View::Rack | View::Show | View::Routing | View::Midi | View::Settings) {
+                // Pages façon UA : leur propre barre de titre, leur menu et leur barre d'infos.
+                self.ua_page(ui, &mut actions);
+            } else {
+                self.nav_rail(ui);
+                self.regie_bar(ui, &mut actions);
+                self.status_bar(ui);
+            }
+            if self.show_diag {
+                self.diag_window(&ctx);
+            }
         }
         if self.editing_scene.is_some() {
             self.scene_window(&ctx, &mut actions);
