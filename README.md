@@ -227,8 +227,12 @@ d'état est vérifiée. Les plugins en échec sont signalés.
 
 ## Tests
 
-`cargo test --release`, avec `RACKLIVE_TEST_PLUGIN` pointant vers un plugin VST3,
-lance notamment :
+`cargo test --release --workspace` lance tous les essais, sans carte son ni plugin installé
+(un faux plugin VST3, qui plante sur commande, est fourni avec les essais). Notamment :
+- un plugin qui plante pendant le concert, au chargement ou à la sauvegarde ;
+- une carte son débranchée, une sauvegarde impossible, un fichier abîmé par une coupure de courant ;
+- une longue séance simulée, sans trou ni demande de mémoire dans le son
+  (`RACKLIVE_ENDURANCE_HEURES=12` pour douze heures, environ deux minutes de calcul) ;
 - le routage et les formats d'échantillons ;
 - les scènes, la sauvegarde et le rechargement de session ;
 - la simulation des rythmes WASAPI et ASIO, avec dérive d'horloge ;
