@@ -1,264 +1,213 @@
 # Gaudio Rack Live
 
-## ⬇️ [Télécharger pour Windows](https://github.com/Kentaya25/gaudio-rack-live/releases/download/v0.7.1/Installer-Gaudio-Rack-Live-0.7.1.exe)
+**Tes plugins VST3 en direct, pour la scène et le stream.** Chaque micro ou instrument passe dans son
+rack de plugins, puis ressort sur ta carte son ou, sous Windows, dans Discord et OBS. Tout se règle depuis une
+console, et tes scènes s'enchaînent d'un GO.
 
-Un clic sur ce lien télécharge l'installateur (version 0.7.1). Ouvre ensuite le fichier, c'est tout.
-Si Windows affiche « Windows a protégé votre ordinateur » : **Informations complémentaires**,
-puis **Exécuter quand même**. Le bouton vert **Code › Download ZIP** ne donne que le code
-source, sans installateur.
+## ⬇️ Télécharger : [Windows](https://github.com/Kentaya25/gaudio-rack-live/releases/latest/download/Gaudio-Rack-Live-Windows.exe) · [Mac](https://github.com/Kentaya25/gaudio-rack-live/releases/latest/download/Gaudio-Rack-Live-Mac.zip)
 
-Hôte de plugins VST3 léger pour le live et le stream, sous Windows.
-Un ou plusieurs racks (une entrée → une chaîne de plugins → une ou plusieurs sorties),
-vers la carte son ou vers Discord, OBS et les jeux comme un micro, avec des scènes rappelables
-à la souris, au clavier (1 à 9, Espace pour GO) ou au pédalier MIDI.
-Pilotes audio : **WASAPI** (toutes les cartes son) et **ASIO** (latence minimale).
+Ces liens donnent toujours la dernière version. Gratuit, code ouvert, sans compte ni publicité.
+Le Mac est en **version d'essai** (puce Apple, M1 ou plus récent) : elle n'a pas encore joué avec une vraie
+carte son. [Installer et ouvrir la première fois](#installer) · [Nouveautés](NOUVEAUTES.md)
 
-![Fenêtre principale](docs/capture.png)
+![Console de Gaudio Rack Live : une tranche par rack, les sorties, le maître et le bouton GO](docs/console.png)
 
-## Pas de son, ou les plugins n'ont pas d'effet ?
+## Ce que ça fait
 
-Au survol, la petite ligne en bas de la fenêtre dit à quoi sert chaque élément.
+- **Autant de racks que tu veux** : chacun a son entrée, sa chaîne de plugins, ses sorties, son fader.
+- **Toutes les entrées et sorties de ta carte**, en mono ou en stéréo.
+- **Des scènes** rappelées à la souris, au clavier, à la pédale MIDI ou par le bouton **GO**.
+- **Des projets** : un concert entier dans un fichier, à emmener sur un autre ordinateur.
+- **Une Sortie Windows** : Discord, OBS et les jeux reçoivent ton son traité comme un micro.
+- **Un plugin qui plante ne coupe pas le son** : il est contourné, le reste continue.
 
-1. Clique sur **Démarrer**, puis parle ou joue dans ton micro.
-2. Lis la bannière orange sous le vu-mètre ENTRÉE, si elle apparaît. Elle dit
-   précisément ce qui manque : aucune entrée ouverte, rien ne vient du pilote,
-   ou silence absolu. Un signal sur un autre canal n'est pas signalé : tu sais ce
-   que tu as branché.
-3. **Réglages audio** affiche le signal reçu sur **chaque canal** de la carte son :
-   repère celui qui bouge quand tu parles.
-4. Sous chaque plugin, la ligne « niveau A > B dBFS » montre le niveau à son
-   entrée et à sa sortie. Si les deux bougent, le plugin traite bien le son.
-   Si tu n'entends pourtant pas l'effet, tu écoutes sans doute le signal direct :
-   coupe le monitoring direct de ta carte son, et écoute la sortie choisie dans
-   Gaudio Rack Live.
-5. Toujours bloqué : bouton **Diagnostic**, puis **Copier le diagnostic**, et
-   colle le texte dans la conversation d'assistance.
+Pilotes : **ASIO** (latence minimale) et **WASAPI** (toutes les cartes) sous Windows, **Core Audio** sur Mac.
 
-En ligne de commande, `racklive.exe --list-devices` liste les pilotes et les
-périphériques, avec leurs noms exacts et leurs nombres de canaux.
+## Installer
 
-## Installation
+### Windows
 
-1. [Télécharge l'installateur](https://github.com/Kentaya25/gaudio-rack-live/releases/download/v0.7.1/Installer-Gaudio-Rack-Live-0.7.1.exe).
-   Toutes les versions sont dans les [Releases](https://github.com/Kentaya25/gaudio-rack-live/releases).
-2. Double-clic. Comme l'exe n'est pas signé, Windows SmartScreen peut afficher
-   « Windows a protégé votre ordinateur » : clique sur **Informations complémentaires**
-   puis **Exécuter quand même**.
-3. L'appli s'installe pour ton compte Windows, sans droits administrateur
-   (`%LOCALAPPDATA%\Programs\Gaudio Rack Live`), avec un raccourci dans le menu Démarrer.
+1. [Télécharge l'installateur](https://github.com/Kentaya25/gaudio-rack-live/releases/latest/download/Gaudio-Rack-Live-Windows.exe) et ouvre-le.
+2. L'installateur n'est pas signé. Si « Windows a protégé votre ordinateur » s'affiche, clique sur
+   **Informations complémentaires**, puis **Exécuter quand même**.
 
-Pour la retirer : Paramètres Windows › Applications › Applications installées ›
-**Gaudio Rack Live** › Désinstaller. Ta session et tes projets sont gardés.
+L'appli s'installe pour ton compte, sans droits administrateur, avec un raccourci dans le menu Démarrer.
+Une version précédente est remplacée, tes réglages et tes scènes sont gardés. Pour la retirer :
+Paramètres › Applications › Applications installées. Ta session et tes projets restent.
 
-Pour vérifier le fichier téléchargé : `Get-FileHash Installer-Gaudio-Rack-Live-<version>.exe`
-doit donner la même empreinte SHA-256 que le fichier `.sha256` publié à côté.
+### Mac (version d'essai)
 
-Les réglages sont enregistrés dans
-`%APPDATA%\Gaudio Rack Live\` (`session.json`, plus une copie de secours `session.json.bak`).
+1. [Télécharge l'appli](https://github.com/Kentaya25/gaudio-rack-live/releases/latest/download/Gaudio-Rack-Live-Mac.zip), décompresse-la et glisse-la dans **Applications**.
+2. Ouvre-la. macOS la bloque la première fois, parce qu'elle n'est pas signée par un compte Apple payant :
+   va dans Réglages Système › **Confidentialité et sécurité**, puis **Ouvrir quand même**.
+3. Accepte l'accès au micro (sans lui, l'entrée reste silencieuse) et au dossier Documents (tes projets).
+
+Il faut une puce Apple (M1 ou plus récent) et macOS 11 au minimum ; elle est essayée automatiquement sur
+macOS 26 et macOS 15. Tes plugins doivent exister pour puce Apple. La Sortie Windows n'existe pas sur Mac.
+
+### Vérifier le fichier
+
+L'empreinte SHA-256 est écrite dans la page de [chaque version](https://github.com/Kentaya25/gaudio-rack-live/releases).
+Sous Windows : `Get-FileHash Gaudio-Rack-Live-Windows.exe`. Sur Mac : `shasum -a 256 Gaudio-Rack-Live-Mac.zip`.
 
 ## Premier lancement
 
-1. La fenêtre **Réglages audio** s'ouvre :
-   - **Pilote** : WASAPI (fonctionne avec toutes les cartes son), ou ASIO si ta
-     carte en fournit un. En ASIO, choisis ton pilote, puis coche « Utiliser les
-     entrées » : un seul pilote ASIO peut être actif à la fois, donc l'entrée et
-     la sortie viennent du même.
-   - **Entrée** : ton interface audio. Le canal du micro se choisit ensuite dans la page
-     **Routage** (un canal en mono, ou une paire en stéréo).
-   - **Sortie** : ce qui part vers OBS (la sortie de ton interface).
-   - **Fréquence** : « Auto » convient presque toujours (celle du périphérique, avec
-     conversion si l'entrée en utilise une autre).
-   - **Tampon** : 256, c'est un bon début. Monte à 512 si tu entends des craquements.
-2. **Appliquer et démarrer**.
-3. Gaudio Rack Live analyse tes plugins VST3 en arrière-plan, et ils apparaissent au fur
-   et à mesure. Le shell Waves reste le plus long à charger la première fois. Un
-   plugin qui dépasse 60 s est mis de côté, puis réessayé seul à la fin avec un
-   délai plus long. Ensuite, seuls les plugins nouveaux ou modifiés sont réanalysés.
+1. La page **RÉGLAGES** s'ouvre. Choisis le pilote, l'entrée et la sortie. En ASIO, coche aussi
+   « Utiliser les entrées du pilote ASIO choisi en sortie ».
+2. Tampon : 256 pour commencer. Monte à 512 si tu entends des craquements.
+3. **APPLIQUER ET DÉMARRER**. Parle ou joue : la page montre le signal reçu sur chaque canal de la carte.
+4. Tes plugins sont analysés en arrière-plan et apparaissent au fur et à mesure. La première fois est la
+   plus longue ; ensuite, seuls les nouveaux le sont.
 
-## Utilisation
+Au survol, la ligne en bas de la fenêtre dit à quoi sert chaque élément.
 
-- **Ajouter un plugin** : double-clic dans la liste de gauche (groupée par éditeur,
-  avec une recherche).
-- **Interface** : ouvre la fenêtre du plugin.
-- **Actif / Bypass** : contourne le plugin sans le retirer.
-- **Flèches** : changent l'ordre de la chaîne. **Croix** : retire le plugin
-  (avec confirmation).
-- **Couper** (en haut à droite) : coupe instantanément toute la sortie.
-- Les vu-mètres affichent l'entrée et la sortie en dBFS. Le trait marque -18 dBFS.
+## Les pages
 
-### Plusieurs racks
+Le menu est à gauche ; les touches **F1** à **F5** ouvrent les cinq premières pages.
 
-- **+ Rack** ajoute un rack vide (sur la première entrée libre). Chaque rack a son nom, sa
-  couleur, sa chaîne de plugins, son gain d'entrée et son volume. Clic sur un onglet : ce rack ;
-  double-clic : renommer ; clic droit : couleur, dupliquer, déplacer, retirer, commandes MIDI.
-- **ON** éteint le traitement (le signal passe tel quel), **COUPER** coupe le rack, **SOLO**
-  ne laisse sonner que les racks en solo.
-- **Routage** : pour chaque rack, une entrée (un canal en mono ou une paire en stéréo) et une ou
-  plusieurs sorties. Une même entrée peut nourrir plusieurs racks ; plusieurs racks sur une même
-  sortie s'additionnent.
-- **Aligner les sorties** (coché par défaut) : sur une même sortie, les racks rapides sont
-  retardés pour attendre le plus lent, sinon le mélange sonne « creux » (filtre en peigne). Le
-  retard ajouté s'affiche dans Routage. Décoche-la si chaque rack part vers une sortie à part et
-  que tu veux la latence la plus basse partout (retours de scène).
-- **Vue d'ensemble** : tous les racks côte à côte, avec leurs niveaux et leurs plugins.
+### Console (F1)
+
+Une tranche par rack, qui se lit de haut en bas comme le son : entrée et trim, chaîne de plugins, départs,
+sorties, **S** et **M**, fader. À droite, une tranche par sortie de la carte et le maître, avec MONO,
+ATTÉNUER et **COUPER TOUT**. Un clic sur un plugin le contourne, un double-clic ouvre son interface.
+En haut : la charge, le retard et les alertes de chaque rack.
+
+### Rack (F2)
+
+![Page Rack : la chaîne de plugins du rack Voix lead, la bibliothèque et la fiche du plugin choisi](docs/rack.png)
+
+La chaîne du rack choisi. Double-clique un plugin dans la bibliothèque ou glisse-le dans le rack ; elle se
+range par type ou par marque. À droite, la fiche du plugin : son interface, son **mélange** (de 0 à 100 %
+traité), sa latence, sa charge, et ce que les scènes ont le droit d'y changer. **PROTÉGÉ** : aucune scène
+n'y touche, pratique pour un limiteur de sortie.
+
+### Scènes (F3) et mode Jouer (F11)
+
+![Mode Jouer : la scène en cours, la suivante, ce qui va changer et le bouton GO](docs/jouer.png)
+
+- **+ CAPTURER UNE SCÈNE** garde les réglages de tous les plugins de tous les racks.
+- **GO**, **Espace** ou **Page suivante** : scène suivante. **Page précédente** : retour. **1** à **9** : une
+  scène précise. Une télécommande de présentation fait une pédale à petit prix.
+- La page montre ce qui va changer au prochain GO, et le pense-bête de chaque scène.
+- Clic droit sur une scène : renommer, modifier, commande MIDI, déplacer, supprimer.
+- Les scènes suivent les plugins, pas leur place : tu peux réordonner la chaîne sans les casser. Un plugin
+  déjà réglé comme il faut n'est pas rechargé.
+
+**JOUER** passe en plein écran. **Verrouiller** bloque Échap, F11 et la fermeture pendant le concert ; les
+scènes, GO et la coupure restent actifs. Pour déverrouiller, maintiens le bouton 1,5 seconde.
+
+### Routing (F4)
+
+![Page Routing : une ligne par rack, une case par entrée et par sortie](docs/routing.png)
+
+En grille ou en câbles, au choix. Un rack écoute une entrée et sort où tu veux, avec un niveau par sortie.
+Une entrée peut nourrir plusieurs racks, et plusieurs racks peuvent sortir au même endroit.
+
+**Aligner les sorties** fait attendre les racks rapides pour que tout arrive ensemble, sans effet de peigne.
+Éteins-le pour des retours de scène où chaque rack a sa propre sortie.
+
+### MIDI (F5)
+
+**MODE MIDI · APPRENDRE PARTOUT** : l'appli passe en ambre, clique ce que tu veux piloter, touche ta
+pédale. C'est assigné. Plusieurs appareils à la fois, et les lettres du clavier marchent aussi. Un Program
+Change 0 rappelle la scène 1, un Program Change 1 la scène 2, et ainsi de suite.
 
 ### Projets
 
-- Un **projet** garde tout dans un fichier `.racklive` : racks, plugins et leurs réglages, routing,
-  MIDI et scènes. Il s'enregistre tout seul, dans Documents › Gaudio Rack Live.
-- Clique sur son nom en haut de la fenêtre, ou va dans la page **PROJETS** : nouveau, ouvrir,
-  enregistrer sous, exporter une copie, retirer (corbeille), revenir à l'ouverture.
-- La carte son reste propre à chaque ordinateur. Un plugin absent garde sa place et ses réglages.
+![Panneau du projet ouvert et liste des projets](docs/projets.png)
 
-### Scènes
+Un projet garde tout dans un fichier `.racklive` : racks, plugins et leurs réglages, routing, MIDI, scènes.
+Il s'enregistre tout seul, dans Documents › Gaudio Rack Live. Clique sur son nom en haut de la fenêtre, ou va
+dans la page **PROJETS**, pour en créer un, en ouvrir un autre, l'exporter ou revenir à l'ouverture.
 
-- **Capturer une scène** : enregistre les réglages de tous les plugins
-  ainsi que leur bypass.
-- **Rappeler** : clic sur le nom, ou touches **1 à 9** du clavier.
-- **GO** : **Espace**, **Page suivante** ou flèche droite passe à la scène suivante ;
-  **Page précédente** ou flèche gauche revient en arrière. Une télécommande de
-  présentation (qui envoie Page suivante / précédente) fait une pédale à petit prix.
-  GO ne revient jamais tout seul au début de la liste.
-- Clic droit sur une scène : renommer, **modifier**, apprendre une commande MIDI,
-  remplacer par les réglages actuels, déplacer, supprimer.
-- **Modifier une scène** : une note (pense-bête affiché en mode scène) et, pour chaque
-  plugin, ce que la scène change : *réglages et bypass*, *bypass seulement* ou
-  *ne pas toucher*.
-- **Protéger un plugin** (clic droit sur le module) : aucune scène ne le modifie.
-  Pratique pour un limiteur de sortie.
-- **Rappel léger** : un plugin déjà réglé comme dans la scène n'est pas rechargé,
-  seul son bypass change. Le rappel est alors instantané et inaudible.
-- Double-clic sur un nom pour le renommer.
+La carte son reste propre à chaque ordinateur. Un plugin absent garde sa place et ses réglages.
 
-Les scènes suivent les plugins, pas leur position : tu peux réordonner la chaîne
-sans casser tes scènes.
+## Discord, OBS et les jeux
 
-### Commandes MIDI
+**Sortie Windows** (facultatif, sous Windows). Un rack sort dans une entrée Windows, que les applis choisissent
+comme un micro. Ni câble virtuel, ni pilote à installer.
 
-Choisis ton contrôleur dans **Réglages audio**, puis ouvre **Commandes MIDI** :
-clique sur « Apprendre » en face d'une commande (scène suivante, précédente,
-couper la sortie, une scène, le bypass d'un plugin), puis appuie sur ta pédale ou ta
-touche. Une note, ou un CC à 64 et plus, déclenche la commande. Un Program Change 0
-rappelle toujours la scène 1, un Program Change 1 la scène 2, et ainsi de suite.
-
-### Mode scène
-
-**F11** passe en plein écran pour jouer : scène en cours avec sa note, scène suivante
-et gros bouton **GO**, tuiles de scènes, état de la chaîne, gros vu-mètres et
-bouton **Couper la sortie**. Rien ne s'y modifie par erreur. **Échap** ou **F11** pour
-revenir aux réglages.
-
-**Verrouiller** bloque Échap, F11 et la fermeture de la fenêtre (Alt+F4, croix) pendant
-le concert ; les scènes, GO et la coupure restent actifs. Pour déverrouiller,
-maintiens le bouton 1,5 seconde.
-
-### Journal
-
-**Diagnostic › Journal** liste ce qui s'est passé depuis le lancement : scènes
-rappelées (avec leur durée), coupures audio, pannes de carte, commandes MIDI.
-Tout est aussi gardé dans `journal.txt`, dans le dossier des réglages. Si la séance
-précédente s'est arrêtée brutalement (plantage, coupure de courant), Gaudio Rack Live
-le signale au lancement suivant.
-
-### Micro Windows pour Discord, OBS et les jeux (facultatif)
-
-Un rack peut sortir dans une **entrée Windows** : les applis la choisissent
-comme un micro et reçoivent le son traité. C'est au choix, rack par rack, en plus ou à la place des
-sorties de la carte, qui ne sont pas retardées. Tant que tu ne l'actives pas, rien n'est installé dans Windows.
-
-1. Page **Routage**, en bas : **+ Micro Windows**.
-2. Choisis l'entrée : une entrée de ta carte dont tu ne te sers pas (elle prend le nom
-   « Gaudio Rack Live »), ou ton seul micro s'il est unique. Dans ce cas il garde son nom, et Rack Live
-   continue de recevoir le son brut.
-3. Windows demande ton accord, puis son audio se coupe environ une seconde.
+1. Page **ROUTING**, en bas à droite : **+ SORTIE WINDOWS**.
+2. Choisis une entrée de ta carte dont tu ne te sers pas, ou ton seul micro s'il est unique : Rack Live
+   continue alors de recevoir le son brut.
+3. Windows demande ton accord, puis son audio se coupe environ une seconde. Ne le fais pas pendant un direct.
 4. Dans Discord, choisis ce micro et coupe la suppression de bruit.
 
-**Couper** envoie du silence. Rack Live fermé, les applis entendent le micro brut, ou rien : au choix.
-**Retirer…** rend l'entrée à Windows comme avant ; la désinstallation de Rack Live le fait aussi.
-Une mise à jour du pilote peut effacer le module : la page Routage le signale et propose **Réparer**.
-Les applis qui ouvrent le micro en ASIO ou en mode exclusif ne passent pas par lui.
+Rack Live fermé, les applis entendent le micro brut, ou du silence si tu préfères. **RETIRER…** rend l'entrée comme
+avant, la désinstallation aussi. Si une mise à jour efface le module, la page propose **RÉPARER**. Les applis
+qui ouvrent le micro en ASIO ou en mode exclusif ne passent pas par lui.
 
-### Envoyer le son vers OBS
+**OBS** peut aussi capturer directement la sortie de ta carte (capture de sortie audio).
 
-Dans OBS, ajoute la **sortie** choisie dans Gaudio Rack Live comme
-source audio (capture de sortie audio).
+## Pas de son, ou les plugins n'ont pas d'effet ?
 
-## Avant un live : tester un plugin
+1. En haut à droite, vérifie que l'audio est en marche.
+2. Page **RACK** : une bannière orange dit ce qui manque (aucune entrée ouverte, rien ne vient du pilote,
+   silence absolu).
+3. Page **RÉGLAGES** : repère le canal qui bouge quand tu parles, puis choisis-le comme entrée du rack.
+4. Tu n'entends pas l'effet ? Tu écoutes sans doute le son direct : coupe le monitoring direct de ta carte.
+5. Toujours bloqué : page **RÉGLAGES**, **COPIER LE DIAGNOSTIC**, et colle-le dans une
+   [*issue*](https://github.com/Kentaya25/gaudio-rack-live/issues). Relis-le avant : il contient les noms
+   de ta carte et de tes plugins.
 
-Depuis l'invite de commandes :
+## Pensé pour ne pas te lâcher
 
-```
-racklive.exe --selftest "C:\Program Files\Common Files\VST3\WaveShell1-VST3 15.0_x64.vst3"
-```
-
-Chaque plugin du fichier est chargé, traite une seconde de son, et sa sauvegarde
-d'état est vérifiée. Les plugins en échec sont signalés.
-
-## Sécurités intégrées
-
-- Le traitement audio ne fait aucune allocation de mémoire et ne prend aucun verrou.
-- Un plugin qui produit des valeurs invalides (NaN) est contourné automatiquement.
-  Même chose s'il renvoie des erreurs en continu : il est marqué **EN ERREUR** et
-  un clic le réactive.
-- La sortie est limitée à +12 dBFS au maximum pour protéger le matériel.
-- Si l'interface audio est débranchée, Gaudio Rack Live réessaie de redémarrer toutes les
-  3 secondes.
-- La session est enregistrée automatiquement (toutes les 5 secondes en cas de
-  changement, et à la fermeture).
-- L'analyse des plugins se fait dans un processus séparé : un plugin qui plante
-  pendant l'analyse est simplement ignoré.
+- **Un plugin plante** : il est contourné aussitôt et passe en rouge. **RÉESSAYER** le recharge avec ses
+  derniers réglages.
+- **Rack Live tombe quand même** : il se relance tout seul, recharge ta session et redémarre le son.
+- **La carte est débranchée** : il attend son retour, sans basculer sur les haut-parleurs de l'ordinateur.
+- **Coupure de courant, disque plein** : la session est écrite jusque sur le disque, avec une copie de
+  secours.
+- **Aucune demande de mémoire dans le traitement du son**, et la sortie est limitée à +12 dBFS.
+- **Un journal** note les scènes, les coupures, les pannes de carte et le plugin responsable d'un plantage.
 
 ## Limites à connaître
 
-- **VST3 uniquement** : pas de VST2 ni de CLAP. Waves est en VST3, pas de souci.
-- **Un plugin qui plante pendant l'utilisation fait planter Gaudio Rack Live.** Les plugins
-  tournent dans le même processus que l'application, comme dans la plupart des
-  hôtes. Teste-les avec `--selftest` et en conditions réelles avant un live.
-- **WASAPI partagé** ajoute environ 10 à 20 ms de latence. Pour le stream, c'est
-  sans importance. Pour un retour casque, utilise ASIO : en ASIO, Gaudio Rack Live
-  n'ajoute aucune latence en plus de celle du pilote.
-- Pas encore de MIDI vers les plugins (le MIDI sert aux
-  scènes, au GO, à la coupure et aux bypass).
+- **VST3 seulement** : ni VST2, ni CLAP, ni Audio Unit.
+- Les plugins tournent dans Rack Live, comme dans la plupart des hôtes. Un plugin vraiment abîmé peut encore
+  le faire tomber : essaie toute ta chaîne avant un concert.
+- WASAPI ajoute environ 10 à 20 ms de latence : sans importance pour le stream. Pour un retour casque,
+  utilise ASIO.
+- Pas encore de MIDI vers les plugins : il pilote les scènes, les racks et les contournements.
+- Rack Live est jeune et n'a servi en direct que sur une seule machine. Tes retours comptent.
 
-## Compiler soi-même (optionnel)
+Pour essayer un plugin avant un live, sous Windows, dans l'invite de commandes :
 
-1. Installe Rust depuis https://rustup.rs, puis les « Build Tools for Visual Studio »
-   (option C++).
-2. Dans le dossier du projet :
-   - version normale : `cargo build --release`
-   - version ASIO (celle fournie) : installe d'abord LLVM (`winget install LLVM.LLVM`),
-     puis `cargo build --release --features asio` (le SDK ASIO de Steinberg est
-     téléchargé automatiquement).
-3. L'exe se trouve dans `target\release\racklive.exe`.
-4. Pour construire l'installateur : `powershell -File packaging\construire.ps1`,
-   qui produit `dist\Installer-Gaudio-Rack-Live-<version>.exe` et son empreinte.
+```
+"%LOCALAPPDATA%\Programs\Gaudio Rack Live\Gaudio Rack Live.exe" --selftest "C:\Program Files\Common Files\VST3\MonPlugin.vst3"
+```
 
-## Tests
+Il est chargé, traite une seconde de son, et sa sauvegarde est vérifiée. Avec `--list-devices` à la place, tu
+obtiens la liste des pilotes et des cartes.
 
-`cargo test --release --workspace` lance tous les essais, sans carte son ni plugin installé
-(un faux plugin VST3, qui plante sur commande, est fourni avec les essais). Notamment :
-- un plugin qui plante pendant le concert, au chargement ou à la sauvegarde ;
-- une carte son débranchée, une sauvegarde impossible, un fichier abîmé par une coupure de courant ;
-- une longue séance simulée, sans trou ni demande de mémoire dans le son
-  (`RACKLIVE_ENDURANCE_HEURES=12` pour douze heures, environ deux minutes de calcul) ;
-- le routage et les formats d'échantillons ;
-- les scènes, la sauvegarde et le rechargement de session ;
-- la simulation des rythmes WASAPI et ASIO, avec dérive d'horloge ;
-- un test d'endurance : opérations aléatoires pendant que le thread audio tourne
-  (`RACKLIVE_STRESS_OPS`, `RACKLIVE_STRESS_SEED`).
+## Compiler soi-même
+
+**Windows** : [Rust](https://rustup.rs), les « Build Tools for Visual Studio » (option C++) et LLVM
+(`winget install LLVM.LLVM`).
+
+- Appli avec ASIO : `cargo build --release --features asio` (le SDK ASIO de Steinberg est téléchargé
+  automatiquement). Sans ASIO ni LLVM : `cargo build --release`.
+- Installateur : `powershell -File packaging\construire.ps1`, dans `dist`.
+
+**Mac** : Rust et les outils de ligne de commande Xcode, puis `bash packaging/mac/construire.sh`.
+
+**Essais** : `cargo test --release --workspace`, sans carte son ni plugin installé. Un faux plugin qui plante
+sur commande est fourni. Ils couvrent les plantages, la carte débranchée, les coupures de courant, les
+scènes, les projets, le routing et une longue séance simulée (`RACKLIVE_ENDURANCE_HEURES=12` pour douze heures).
 
 ## Soutenir
 
-L'outil est gratuit et le restera. S'il te sert, tu peux soutenir son développement :
-[paypal.me/GAmoureux](https://paypal.me/GAmoureux). Les retours (bugs, cartes son testées) aident tout autant :
-ouvre une *issue* sur ce dépôt.
+Rack Live est gratuit et le restera. S'il te sert, tu peux soutenir son développement :
+[paypal.me/GAmoureux](https://paypal.me/GAmoureux). Un retour (bug, carte son essayée) aide tout autant :
+ouvre une [*issue*](https://github.com/Kentaya25/gaudio-rack-live/issues).
 
 ## Licence
 
-[GPL-3.0](LICENSE) ou ultérieure. Tu peux l'utiliser librement, y compris dans ton travail. Si tu le redistribues,
-modifié ou non, tu dois fournir le code source sous la même licence.
+[GPL-3.0](LICENSE) ou ultérieure. Tu peux l'utiliser librement, y compris dans ton travail. Si tu le
+redistribues, modifié ou non, tu dois fournir le code source sous la même licence.
 
-Polices Inter Tight et JetBrains Mono : licence SIL OFL 1.1 (`assets/fonts/`). La version ASIO intègre le SDK ASIO
-de Steinberg, utilisé sous sa licence GPLv3. VST et ASIO sont des marques de Steinberg Media Technologies GmbH.
+Polices Inter Tight et JetBrains Mono : licence SIL OFL 1.1 (`assets/fonts/`). La version ASIO intègre le SDK
+ASIO de Steinberg, utilisé sous sa licence GPLv3. VST et ASIO sont des marques de Steinberg Media Technologies
+GmbH. Les plugins visibles sur les captures appartiennent à leurs éditeurs et ne sont pas fournis.
 
 Un outil [Gaudio](https://gaudio.pro).
