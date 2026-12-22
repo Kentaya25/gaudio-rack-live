@@ -328,6 +328,12 @@ pub struct Session {
     /// Nombre de racks de base du projet (8 par défaut) : le projet est complété par des racks vides.
     #[serde(default = "eight")]
     pub base_racks: usize,
+    /// Cet ordinateur : un nombre au hasard, pour reconnaître un projet fait ailleurs (0 : pas encore tiré).
+    #[serde(default)]
+    pub poste: u64,
+    /// Le projet ouvert (`None` : session d'avant les projets).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projet: Option<crate::projet::Pointeur>,
 }
 
 /// Un appareil MIDI et ses réglages. Il n'est écouté que s'il est allumé : sous Windows,
@@ -389,6 +395,8 @@ impl Default for Session {
             midi_devices: Vec::new(),
             keys_on: true,
             base_racks: 8,
+            poste: 0,
+            projet: None,
         }
     }
 }

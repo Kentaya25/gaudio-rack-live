@@ -60,7 +60,7 @@ fn dropdown(ui: &mut egui::Ui, r: Rect, id: egui::Id, text: &str) -> egui::Respo
 }
 
 /// Fond d'une carte et son titre ; rend le haut du contenu.
-fn card(p: &Painter, r: Rect, title: &str, right: &str, pad_top: f32) -> f32 {
+pub(super) fn card(p: &Painter, r: Rect, title: &str, right: &str, pad_top: f32) -> f32 {
     ua::dark_panel(p, r);
     let ty = r.top() + pad_top + 12.0;
     let t = p.text(pos2(r.left() + 18.0, ty), Align2::LEFT_CENTER, title, FontId::new(20.0, strong()), LIT);
@@ -773,8 +773,19 @@ impl App {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static MONTRE: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
 /// Montre un fichier dans l'Explorateur de Windows ou le Finder du Mac.
-fn show_file(path: &std::path::Path) {
+pub(super) fn show_file(path: &std::path::Path) {
+    // Essais : l'explorateur ne s'ouvre pas, on note seulement ce qui aurait été montré.
+    #[cfg(test)]
+    MONTRE.with(|m| *m.borrow_mut() = Some(path.to_path_buf()));
+    if cfg!(test) {
+        return;
+    }
     #[cfg(windows)]
     let _ = std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn();
     #[cfg(not(windows))]

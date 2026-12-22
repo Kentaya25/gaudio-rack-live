@@ -359,6 +359,7 @@ impl App {
             View::Show => self.scenes_body(ui, actions, false),
             View::Routing => self.routing(ui, actions),
             View::Midi => self.midi_page(ui, actions),
+            View::Projects => self.projets_page(ui, actions),
             View::Settings => self.settings_page(ui, actions),
             _ => self.ua_body(ui, actions),
         });
@@ -373,7 +374,8 @@ impl App {
         for (d, col) in [(vec2(-3.5, -2.0), ua::CYAN), (vec2(3.5, -2.0), ua::MAGENTA), (vec2(0.0, 3.5), ua::YELLOW)] {
             p.circle_filled(c + d, 7.0, col.gamma_multiply(0.85));
         }
-        p.text(pos2(r.left() + 42.0, r.center().y), Align2::LEFT_CENTER, "Rack Live", FontId::new(14.0, strong()), ua::LCD);
+        let marque = p.text(pos2(r.left() + 42.0, r.center().y), Align2::LEFT_CENTER, "Rack Live", FontId::new(14.0, strong()), ua::LCD);
+        self.projet_barre(ui, (marque.right() + 14.0).max(r.left() + 114.0), actions);
 
         let running = self.rack.engine.running.is_some();
         let txt = if running { "AUDIO EN MARCHE" } else { "AUDIO ARRÊTÉ" };
@@ -806,7 +808,7 @@ impl App {
         } else {
             306.0
         };
-        let need = top_end + 16.0 + 29.0 + 7.0 * 38.0 - 6.0 + 10.0;
+        let need = top_end + 16.0 + 29.0 + 8.0 * 38.0 - 6.0 + 10.0;
         if need <= r.height() + 0.5 {
             self.ua_nav_in(ui, r, actions, console);
             return;
@@ -919,12 +921,13 @@ impl App {
         }
 
         // Pages, en bas.
-        let pages: [(Option<View>, &str, &str); 7] = [
+        let pages: [(Option<View>, &str, &str); 8] = [
             (Some(View::Overview), "CONSOLE", "Tous les racks en tranches (F1)"),
             (Some(View::Rack), "RACK", "Le rack choisi en détail, et la bibliothèque de plugins (F2)"),
             (Some(View::Show), "SCÈNES", "Conducteur des scènes, GO, ce qui change (F3)"),
             (Some(View::Routing), "ROUTING", "Qui entre où, qui sort où, sortie Windows, alignement (F4)"),
             (Some(View::Midi), "MIDI", "Assignations : pédalier, GO, scènes, racks, plugins (F5)"),
+            (Some(View::Projects), "PROJETS", "Le projet ouvert, tes autres projets : nouveau, ouvrir, exporter"),
             (Some(View::Settings), "RÉGLAGES", "Carte son, affichage, plugins, diagnostic"),
             (None, "JOUER", "Plein écran pour le concert, verrouillable (F11)"),
         ];

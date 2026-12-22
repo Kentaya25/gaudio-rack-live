@@ -45,6 +45,8 @@ impl App {
                     ui.label(RichText::new("Gaudio Rack Live").font(FontId::new(15.0, egui::FontFamily::Proportional)).color(INK_FAINT));
                     ui.add_space(8.0);
                     ui.label(RichText::new("Scène").font(FontId::new(26.0, strong())).color(INK));
+                    ui.add_space(12.0);
+                    self.projet_verrouille(ui);
                     ui.add_space(24.0);
                     let running = self.rack.engine.running.clone();
                     let (rect, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());

@@ -33,5 +33,8 @@
 	<!-- Sans cette phrase, macOS ne donne que du silence à la place du micro. -->
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Rack Live fait passer le son de ta carte dans tes plugins.</string>
+	<!-- macOS demande l'accès au dossier Documents : sans lui, les projets n'y sont pas écrits. -->
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Rack Live range tes projets dans Documents, dossier Gaudio Rack Live.</string>
 </dict>
 </plist>

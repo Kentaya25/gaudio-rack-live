@@ -17,6 +17,8 @@ use gaudio_micro::lien::{Emetteur, Lien};
 use std::sync::atomic::Ordering;
 use vst3::Steinberg::Vst::RestartFlags_;
 
+mod projets;
+
 /// Nombre de couleurs de rack (palette dans `ui::theme`).
 pub const RACK_COLORS: usize = 8;
 
@@ -81,6 +83,10 @@ pub struct Rack {
     pub micros: Vec<MicroLive>,
     /// Tranches de sortie au dernier passage (voir `sync_outputs`).
     strips: Vec<OutPair>,
+    /// Fichier du projet ouvert (voir `rack/projets.rs`).
+    pub projet: projets::EtatProjet,
+    /// Un autre projet a été ouvert depuis le lancement.
+    projet_change: bool,
 }
 
 /// Un Micro Windows installé et son lien avec le moteur.
@@ -156,15 +162,10 @@ pub fn pair_label(l: usize, r: usize) -> String {
 }
 
 impl Rack {
-    pub fn new(mut session: Session) -> Rack {
-        session.adopt_single_chain();
-        session.fill_base_racks();
-        session.dedup_bindings();
-        session.current_rack = session.current_rack.min(session.racks.len() - 1);
-        let chains = session.racks.iter().map(|r| Chain::new(r.id)).collect();
+    pub fn new(session: Session) -> Rack {
         let mut r = Rack {
             engine: Engine::new(),
-            chains,
+            chains: Vec::new(),
             session,
             log: Vec::new(),
             journal: Default::default(),
@@ -183,13 +184,29 @@ impl Rack {
             restore_total: 0,
             micros: Vec::new(),
             strips: Vec::new(),
+            projet: Default::default(),
+            projet_change: false,
         };
-        r.strips = r.session.strips();
+        r.preparer();
         r.relire_micros();
-        for k in 0..r.chains.len() {
-            r.apply_rack_controls(k);
-        }
+        // Projet neuf, ou travail pas encore dans son fichier : à enregistrer dès le chargement fini.
+        r.dirty = !r.projet_a_jour();
+        r.projet.enregistre = r.session.projet.as_ref().filter(|p| p.confirmee.is_some()).map(|p| crate::projet::instant(p.ecrit_le));
         r
+    }
+
+    /// Met la session en ordre et prépare un rack vide de plugins pour chacun des siens.
+    fn preparer(&mut self) {
+        let s = &mut self.session;
+        s.adopt_single_chain();
+        s.fill_base_racks();
+        s.dedup_bindings();
+        s.current_rack = s.current_rack.min(s.racks.len() - 1);
+        self.chains = s.racks.iter().map(|r| Chain::new(r.id)).collect();
+        self.strips = self.session.strips();
+        for k in 0..self.chains.len() {
+            self.apply_rack_controls(k);
+        }
     }
 
     /// Message affiché en bas de l'écran et noté dans le journal.
@@ -323,9 +340,13 @@ impl Rack {
         if let Some((rack_id, sc)) = self.restore_queue.pop_front() {
             // Rack retiré pendant le chargement : ses plugins partent avec lui.
             let rack = self.rack_index(rack_id);
-            let aside = crate::gardien::previous().is_some_and(|r| r.sets_aside(sc.uid, &sc.entry.path));
+            // Les identifiants de la séance interrompue sont ceux de son projet, pas d'un autre.
+            let uid = if self.projet_change { u64::MAX } else { sc.uid };
+            let aside = crate::gardien::previous().is_some_and(|r| r.sets_aside(uid, &sc.entry.path));
             crate::gardien::update(|d| d.plugin = Some(sc.uid));
-            let loaded = rack.map(|k| (k, if aside { None } else { Some(PluginInstance::load(&sc.entry, sc.uid)) }));
+            let absent = sc.entry.path.as_os_str().is_empty();
+            let load = || if absent { Err(anyhow!("absent de cet ordinateur")) } else { PluginInstance::load(&sc.entry, sc.uid) };
+            let loaded = rack.map(|k| (k, if aside { None } else { Some(load()) }));
             match loaded {
                 None => {}
                 Some((k, None)) => {
@@ -337,6 +358,10 @@ impl Rack {
                     inst.set_mix(sc.mix);
                     inst.set_states(&unb64(&sc.comp), &unb64(&sc.ctrl));
                     self.chains[k].plugins.push(inst);
+                }
+                Some((k, Some(Err(_)))) if absent => {
+                    self.info(format!("{} absent de cet ordinateur : sa place et ses réglages sont gardés", sc.entry.name));
+                    self.set_aside(k, sc);
                 }
                 Some((k, Some(Err(e)))) => {
                     self.info(format!("{} introuvable ({e:#}) : gardé dans la session", sc.entry.name));
@@ -394,6 +419,7 @@ impl Rack {
             }
         }
         self.session.slots.clear();
+        self.etablir_projet();
         // Échec (disque plein…) : l'ancienne session reste, et on réessaie toutes les 5 secondes.
         let failed = session::write_json(&session::session_path(), &self.session).err();
         self.dirty = failed.is_some();
@@ -404,6 +430,7 @@ impl Rack {
         }
         self.save_failed = self.dirty;
         self.last_autosave = Instant::now();
+        self.suivre_projet();
     }
 
     // -----------------------------------------------------------------------
@@ -1550,6 +1577,7 @@ impl Rack {
         if self.dirty && (still && since > Duration::from_secs(5) || since > Duration::from_secs(60)) {
             self.save();
         }
+        self.suivre_projet();
     }
 
     pub fn schedule_restart(&mut self) {
@@ -1622,6 +1650,10 @@ impl Rack {
             }
         }
         self.stop_audio();
+        // Le fichier du projet sur une clé lente : on l'attend, mais pas indéfiniment.
+        if !self.attendre_projet(Duration::from_secs(8)) {
+            self.info(format!("« {} » n'était pas enregistré dans son fichier : il le sera au prochain lancement", self.nom_projet()));
+        }
         self.info(crate::journal::CLOSED);
     }
 }
@@ -1850,7 +1882,7 @@ mod stress {
     }
 
     impl Rack {
-        fn start_fake(&mut self) {
+        pub(super) fn start_fake(&mut self) {
             let mut dsps = Vec::new();
             for k in 0..self.chains.len() {
                 let route = self.route_of(k);

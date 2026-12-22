@@ -10,6 +10,7 @@ mod gardien;
 mod input_stage;
 mod journal;
 mod midi;
+mod projet;
 mod rack;
 mod selftest;
 mod session;

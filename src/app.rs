@@ -46,6 +46,8 @@ mod baie;
 mod scenes;
 #[path = "ui/reglages.rs"]
 mod reglages;
+#[path = "ui/projets.rs"]
+mod projets;
 
 use crate::ui::theme;
 use crate::ui::widgets::{self, Hint, MeterState};
@@ -113,6 +115,7 @@ enum Action {
     StopAudio,
     ApplySettings(AudioSettings),
     Rescan(bool),
+    Projet(projets::Geste),
 }
 
 struct App {
@@ -214,6 +217,7 @@ struct App {
     /// Début du concert : premier rappel de scène de cette séance.
     show_start: Option<std::time::Instant>,
     show_seen: Option<Option<usize>>,
+    projets: projets::EtatProjets,
 }
 
 /// Pages du mode réglages.
@@ -229,6 +233,8 @@ enum View {
     Show,
     /// Assignations MIDI : qui déclenche quoi.
     Midi,
+    /// Projet ouvert, et les autres (`ui/projets.rs`).
+    Projects,
     /// Carte son, affichage, plugins, diagnostic.
     Settings,
 }
@@ -248,6 +254,9 @@ impl App {
         let first_launch = saved.is_none();
         let mut sess = saved.unwrap_or_default();
         sess.migrate_midi();
+        let cache: PluginCache = session::read_json(&session::plugin_cache_path()).unwrap_or_default();
+        let classes = cache.all_classes();
+        let (sess, notes) = crate::projet::au_lancement(sess, &classes, crate::gardien::resumed().is_some());
         let mut rack = Rack::new(sess);
         let abrupt = crate::journal::previous_run_ended_abruptly();
         rack.info(format!("Démarrage de Gaudio Rack Live {}", env!("CARGO_PKG_VERSION")));
@@ -259,10 +268,11 @@ impl App {
                 None => rack.info("La séance précédente s'est arrêtée sans fermeture normale (fin de tâche ou coupure de courant)"),
             }
         }
+        for n in notes {
+            rack.info(n);
+        }
         rack.begin_restore();
 
-        let cache: PluginCache = session::read_json(&session::plugin_cache_path()).unwrap_or_default();
-        let classes = cache.all_classes();
         let (midi_tx, midi_rx) = channel();
         let draft = rack.session.audio.clone();
 
@@ -337,6 +347,7 @@ impl App {
             card_channels: (0, 0),
             show_start: None,
             show_seen: None,
+            projets: Default::default(),
         };
         app.start_scan(false);
         app.midi_sync(true);
@@ -451,6 +462,7 @@ impl App {
                     Err(e) => self.rack.info(format!("Réglages refusés : {e:#}")),
                 },
                 Action::Rescan(force) => self.start_scan(force),
+                Action::Projet(g) => self.geste_projet(g),
             }
         }
     }
@@ -488,6 +500,7 @@ impl App {
                 self.classes = self.cache.all_classes();
                 let fails = self.cache.failures().len();
                 let _ = session::write_json(&session::plugin_cache_path(), &self.cache);
+                self.rack.retrouver(&self.classes);
                 let n = self.classes.len();
                 if n == 0 {
                     self.rack.info("Aucun plugin VST3 trouvé : la liste de gauche montre les dossiers parcourus");
@@ -593,7 +606,7 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // Rechargement progressif : la fenêtre reste réactive pendant le chargement.
         if self.rack.is_restoring() {
             let left = self.rack.restore_step();
@@ -621,6 +634,7 @@ impl eframe::App for App {
         self.track_show();
 
         let mut actions: Vec<Action> = Vec::new();
+        self.suivre_projets(frame, &mut actions);
 
         // Simple clic sur un plugin de la Console, sans second clic : contourner / rallumer.
         if let Some((rid, uid, t0)) = self.slot_click {
@@ -666,12 +680,13 @@ impl eframe::App for App {
             self.confirm_rack_removal(ui.ctx(), &mut actions);
             self.confirm_plugin_removal(ui.ctx(), &mut actions);
             self.confirm_scene_removal(ui.ctx(), &mut actions);
+            self.projet_fenetres(ui.ctx(), &mut actions);
             if self.show_settings {
                 // Les anciens boutons « Réglages audio » mènent à la page Réglages.
                 self.show_settings = false;
                 self.open_settings();
             }
-            if matches!(self.view, View::Overview | View::Rack | View::Show | View::Routing | View::Midi | View::Settings) {
+            if matches!(self.view, View::Overview | View::Rack | View::Show | View::Routing | View::Midi | View::Projects | View::Settings) {
                 // Pages façon UA : leur propre barre de titre, leur menu et leur barre d'infos.
                 self.ua_page(ui, &mut actions);
             } else {
