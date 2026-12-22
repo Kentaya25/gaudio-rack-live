@@ -1,6 +1,6 @@
 # Nouveautés
 
-## Prochaine version : les projets
+## Version 0.9.4 : les projets
 
 - **Un projet garde tout ton travail dans un fichier** : racks, plugins et leurs réglages, volumes,
   routing, MIDI et toutes les scènes. Ils sont rangés dans Documents › Gaudio Rack Live.
@@ -14,6 +14,9 @@
   et les sorties qui manquent. Un plugin absent garde sa place et ses réglages. La carte son reste
   celle de l'ordinateur.
 - **Clé USB retirée, fichier abîmé** : le travail reste sur l'ordinateur, et Rack Live le dit.
+- **Rack Live sur Mac, en version d'essai** : puce Apple (M1 ou plus récent). Il s'ouvre et passe tous
+  les essais automatiques ; il n'a pas encore joué avec une vraie carte son.
+- Sécurité : installer ou retirer la Sortie Windows ne se fie plus qu'aux vrais dossiers de Windows.
 - **Un menu ouvert bloque les touches de jeu** : Espace ne lance plus GO derrière lui.
 
 ## Version 0.9.3 : solide sur scène

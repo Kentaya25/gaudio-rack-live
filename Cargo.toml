@@ -1,6 +1,6 @@
 [package]
 name = "racklive"
-version = "0.9.3"
+version = "0.9.4"
 build = "build.rs"
 exclude = ["packaging"]
 edition = "2021"
