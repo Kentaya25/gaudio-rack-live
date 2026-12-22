@@ -160,6 +160,8 @@ pub struct Meters {
     pub in_channels: AtomicU32,
     /// Crête de chaque canal de sortie après son volume et celui du maître (voir `bus_slot`).
     pub bus_peak: [AtomicU32; BUS_SLOTS],
+    /// Erreur interne dans le fil audio : il joue du silence jusqu'au redémarrage du son.
+    pub broken: AtomicBool,
 }
 
 impl Default for Meters {
@@ -177,6 +179,7 @@ impl Default for Meters {
             in_callbacks: AtomicU64::new(0),
             in_channels: AtomicU32::new(0),
             bus_peak: std::array::from_fn(|_| AtomicU32::new(0)),
+            broken: AtomicBool::new(false),
         }
     }
 }
@@ -295,6 +298,8 @@ pub struct Engine {
     pub running: Option<Negotiated>,
     /// N'ouvrir que les canaux demandés par les racks (le pilote a refusé de tous les ouvrir).
     pub few_channels: bool,
+    /// Redémarrage automatique : seulement la carte choisie, jamais une autre à sa place.
+    pub exact_device: bool,
     /// Le dernier accord ouvre plus de canaux que les racks n'en demandent.
     pub extra_channels: bool,
     /// Thread de rendu de test (remplace la carte son dans les tests).
@@ -365,7 +370,7 @@ fn norm(s: &str) -> String {
 /// Trouve un périphérique par son nom, avec tolérance : nom exact, puis sans
 /// tenir compte de la casse et de la ponctuation (Windows renumérote parfois
 /// « 2- USB Audio »), puis le périphérique par défaut du pilote.
-fn find_device(host: &cpal::Host, name: Option<&str>, input: bool, notes: &mut Vec<String>) -> Result<cpal::Device> {
+fn find_device(host: &cpal::Host, name: Option<&str>, input: bool, exact: bool, notes: &mut Vec<String>) -> Result<cpal::Device> {
     let kind = if input { "entrée" } else { "sortie" };
     let kind_cap = if input { "Entrée" } else { "Sortie" };
     let list: Vec<cpal::Device> = if input { host.input_devices()?.collect() } else { host.output_devices()?.collect() };
@@ -382,6 +387,9 @@ fn find_device(host: &cpal::Host, name: Option<&str>, input: bool, notes: &mut V
         if let Some(d) = close {
             notes.push(format!("{kind_cap} « {want} » retrouvée sous le nom « {} »", device_name(d)));
             return Ok(d.clone());
+        }
+        if exact {
+            bail!("{kind} « {want} » absente : Rack Live attend son retour");
         }
         if let Some(d) = default.clone().or_else(|| list.first().cloned()) {
             notes.push(format!("{kind_cap} « {want} » absente avec ce pilote : « {} » utilisée à la place", device_name(&d)));
@@ -440,6 +448,7 @@ impl Engine {
             error: Arc::new(Mutex::new(None)),
             running: None,
             few_channels: false,
+            exact_device: false,
             extra_channels: false,
             #[cfg(test)]
             fake: None,
@@ -533,7 +542,7 @@ impl Engine {
         self.extra_channels = false;
         let host = host_by_name(&s.host)?;
         let mut notes = Vec::new();
-        let out = find_device(&host, s.output.as_deref(), false, &mut notes)?;
+        let out = find_device(&host, s.output.as_deref(), false, self.exact_device, &mut notes)?;
         let need_out = need_out.max(1);
         let out_ranges: Vec<_> = out.supported_output_configs()?.collect();
 
@@ -568,7 +577,7 @@ impl Engine {
             let d = if host.id().name().eq_ignore_ascii_case("asio") {
                 out.clone()
             } else {
-                find_device(&host, s.input.as_deref(), true, &mut notes)?
+                find_device(&host, s.input.as_deref(), true, self.exact_device, &mut notes)?
             };
             let ranges: Vec<_> = d.supported_input_configs()?.collect();
             let need_in = need_in.max(1);
@@ -729,6 +738,7 @@ impl Engine {
     pub fn stop(&mut self) {
         // Détruire les flux arrête les callbacks ; les racks sont libérés avec eux.
         self.streams.clear();
+        self.meters.broken.store(false, Ordering::Release);
         self.cmd_tx = None;
         self.garbage_rx = None;
         self.running = None;
@@ -1118,15 +1128,21 @@ impl Processor {
         }
     }
 
+    /// Rend quelque chose à l'interface, qui le libérera. File pleine (ne devrait jamais
+    /// arriver) : on l'oublie, car libérer de la mémoire ici pourrait faire craquer le son.
+    fn discard(&mut self, g: Garbage) {
+        if let Err(rtrb::PushError::Full(g)) = self.garbage_tx.push(g) {
+            std::mem::forget(g);
+        }
+    }
+
     fn handle_commands(&mut self) {
         while let Ok(cmd) = self.cmd_rx.pop() {
             match cmd {
                 Command::Insert(id, slot) => {
                     match self.racks.iter_mut().find(|r| r.id == id) {
                         Some(r) if r.chain.len() < r.chain.capacity() => r.chain.push(slot),
-                        _ => {
-                            let _ = self.garbage_tx.push(Garbage::Slot(slot));
-                        }
+                        _ => self.discard(Garbage::Slot(slot)),
                     }
                 }
                 Command::Remove(uid) => {
@@ -1159,7 +1175,7 @@ impl Processor {
                     if self.racks.len() < self.racks.capacity() {
                         self.racks.push(r);
                     } else {
-                        let _ = self.garbage_tx.push(Garbage::Rack(r));
+                        self.discard(Garbage::Rack(r));
                     }
                 }
                 Command::RemoveRack(id) => {
@@ -1184,10 +1200,7 @@ impl Processor {
                 Command::Micro(k, m) => {
                     let Some(slot) = self.micros.get_mut(k) else { continue };
                     if let Some(old) = std::mem::replace(slot, m) {
-                        // File pleine (ne devrait jamais arriver) : on l'oublie plutôt que de libérer ici.
-                        if let Err(rtrb::PushError::Full(g)) = self.garbage_tx.push(Garbage::Micro(old)) {
-                            std::mem::forget(g);
-                        }
+                        self.discard(Garbage::Micro(old));
                     }
                 }
             }
@@ -1220,8 +1233,21 @@ impl Processor {
         }
     }
 
-    /// Tout le travail d'un callback de sortie (aussi utilisé tel quel par les tests).
+    /// Un callback de sortie (aussi utilisé tel quel par les tests). Une erreur de notre code
+    /// donne du silence et prévient l'interface, qui relance le son : elle n'arrête pas l'appli.
     fn callback<T: SizedSample + FromSample<f32>>(&mut self, out: &mut [T], total: usize) {
+        let broken = self.meters.clone();
+        if !broken.broken.load(Ordering::Relaxed) {
+            let work = std::panic::AssertUnwindSafe(|| self.work(out, total));
+            if std::panic::catch_unwind(work).is_ok() {
+                return;
+            }
+            broken.broken.store(true, Ordering::Release);
+        }
+        out.fill(T::EQUILIBRIUM);
+    }
+
+    fn work<T: SizedSample + FromSample<f32>>(&mut self, out: &mut [T], total: usize) {
         denormals_off();
         let t0 = Instant::now();
         self.handle_commands();
@@ -1382,13 +1408,8 @@ pub fn rack_cpu(c: &RackControls) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vst::module;
+    use crate::vst::essai;
     use crate::vst::plugin::PluginInstance;
-
-    fn test_plugin() -> Option<crate::vst::module::ClassEntry> {
-        let p = std::env::var("RACKLIVE_TEST_PLUGIN").ok()?;
-        module::load(std::path::Path::new(&p)).ok()?.classes().into_iter().next()
-    }
 
     /// Un moteur sans carte son : `in_ch` canaux d'entrée entrelacés dans `rx`, `out_ch` sorties.
     fn processor(
@@ -1657,12 +1678,181 @@ mod tests {
         assert_eq!(pos, 105, "retard d'alignement");
     }
 
+    /// Un plugin plante en plein concert : il est contourné, les autres continuent, le son aussi.
+    #[test]
+    fn crashing_plugin_is_bypassed_and_the_others_go_on() {
+        for kind in [essai::NULL_READ, essai::CPP_THROW, essai::DIVIDE, essai::STACK] {
+            let entry = essai::gain();
+            let (mut tx, rx) = rtrb::RingBuffer::<f32>::new(16384);
+            let rack = RackDsp::new(1, Arc::new(RackControls::default()), Route::new(0, 1, &[(0, 1)]), vec![], 1024);
+            let (mut p, mut cmd, mut garbage) = processor(vec![rack], Some(rx), 2, 2);
+            let mut good = PluginInstance::load(&entry, 10).unwrap();
+            let mut bad = PluginInstance::load(&entry, 20).unwrap();
+            for i in [&mut good, &mut bad] {
+                let _ = i.shared.pending.lock().push((0, 0.5));
+                assert!(cmd.push(Command::Insert(1, Box::new(i.activate(48_000.0, 1024).unwrap()))).is_ok());
+            }
+            let mut turn = || {
+                feed(&mut tx, 256, &[0.8, -0.8]);
+                let mut out = vec![9.0f32; 2 * 256];
+                p.callback(&mut out, 256);
+                out[2 * 200]
+            };
+            assert!((turn() - 0.2).abs() < 1e-6, "les deux plugins travaillent");
+            let _ = bad.shared.to_audio.lock().push((essai::TRAP_PARAM, essai::trap_value(kind)));
+            assert!((turn() - 0.4).abs() < 1e-6, "le bloc du plantage sort sans le plugin fautif, mais il sort");
+            assert!((turn() - 0.4).abs() < 1e-6, "et le son continue");
+            assert!(bad.flags.faulted.load(Ordering::Relaxed), "signalé en erreur");
+            assert!(!good.flags.faulted.load(Ordering::Relaxed), "l'autre n'y est pour rien");
+            // On le retire et on le libère sans jamais le rappeler.
+            assert!(cmd.push(Command::Remove(20)).is_ok());
+            assert!((turn() - 0.4).abs() < 1e-6);
+            drop(garbage.pop());
+            drop(bad);
+            assert_eq!(essai::calls_after_crash(), 0, "un plugin qui a planté n'est plus jamais appelé (plantage {kind})");
+            drop(p);
+            good.deactivate();
+        }
+    }
+
+    /// Redémarrage automatique : jamais sur une autre carte (le micro partirait dans les
+    /// haut-parleurs de l'ordinateur), on attend le retour de la bonne.
+    #[test]
+    fn automatic_restart_waits_for_the_right_card() {
+        let host = host_names().into_iter().find(|h| !h.eq_ignore_ascii_case("asio")).unwrap();
+        let s = AudioSettings { host, output: Some("Carte de tournée 9000".into()), input: None, ..Default::default() };
+        let mut e = Engine::new();
+        e.exact_device = true;
+        let err = e.negotiate(&s, 0, 2).err().expect("refusé").to_string();
+        assert!(err.contains("Carte de tournée 9000") && err.contains("attend"), "{err}");
+    }
+
+    /// Compte ce que chaque fil demande ou rend à la mémoire de l'ordinateur : dans le son,
+    /// ce doit être zéro (une demande peut attendre un autre programme, et le son craque).
+    mod memory {
+        use std::alloc::{GlobalAlloc, Layout, System};
+        use std::cell::Cell;
+        thread_local!(static CALLS: Cell<u64> = const { Cell::new(0) });
+        struct Counting;
+        fn count() {
+            let _ = CALLS.try_with(|c| c.set(c.get() + 1));
+        }
+        unsafe impl GlobalAlloc for Counting {
+            unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+                count();
+                System.alloc(l)
+            }
+            unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+                count();
+                System.dealloc(p, l)
+            }
+        }
+        #[global_allocator]
+        static A: Counting = Counting;
+        /// Nombre d'appels faits par `f` sur ce fil.
+        pub fn used(f: impl FnOnce()) -> u64 {
+            let before = CALLS.with(|c| c.get());
+            f();
+            CALLS.with(|c| c.get()) - before
+        }
+    }
+
+    /// Une erreur de Rack Live lui-même dans le fil audio : du silence et un redémarrage
+    /// du son, pas la fin du programme.
+    #[test]
+    fn an_internal_error_in_the_sound_gives_silence_and_a_restart() {
+        let mut route = Route::new(0, 1, &[(0, 1)]);
+        route.n_outs = MAX_OUTS + 1; // impossible en vrai : provoque l'erreur
+        let rack = RackDsp::new(1, Arc::new(RackControls::default()), route, vec![], 1024);
+        let (mut tx, rx) = rtrb::RingBuffer::<f32>::new(16384);
+        let (mut p, _cmd, _garbage) = processor(vec![rack], Some(rx), 2, 2);
+        for _ in 0..3 {
+            feed(&mut tx, 128, &[0.5, 0.5]);
+            let mut out = vec![9.0f32; 256];
+            p.callback(&mut out, 128);
+            assert!(out.iter().all(|v| *v == 0.0), "silence");
+        }
+        assert!(p.meters.broken.load(Ordering::Relaxed), "l'interface est prévenue");
+    }
+
+    /// File de retour pleine (interface figée) : rien n'est libéré dans le fil audio.
+    #[test]
+    fn a_full_return_queue_never_frees_memory_in_the_sound() {
+        let entry = essai::gain();
+        let rack = RackDsp::new(1, Arc::new(RackControls::default()), Route::new(0, 1, &[(0, 1)]), vec![], 1024);
+        let (mut p, mut cmd, garbage) = processor(vec![rack], None, 0, 2);
+        while p.garbage_tx.push(Garbage::Rack(RackDsp::new(9, Default::default(), Route::new(0, 1, &[]), vec![], 1024))).is_ok() {}
+        let mut inst = PluginInstance::load(&entry, 5).unwrap();
+        // Rack inconnu : le plugin doit repartir, mais la file est pleine.
+        assert!(cmd.push(Command::Insert(404, Box::new(inst.activate(48_000.0, 1024).unwrap()))).is_ok());
+        let extra = RackDsp::new(2, Default::default(), Route::new(0, 1, &[]), vec![], 1024);
+        while p.racks.len() < p.racks.capacity() {
+            p.racks.push(RackDsp::new(3, Default::default(), Route::new(0, 1, &[]), vec![], 1024));
+        }
+        assert!(cmd.push(Command::AddRack(extra)).is_ok());
+        assert!(cmd.push(Command::RemoveRack(1)).is_ok());
+        let mut out = vec![0f32; 256];
+        assert_eq!(memory::used(|| p.callback(&mut out, 128)), 0);
+        drop(garbage);
+    }
+
+    /// Longue séance simulée, plus vite que le temps réel : micro et carte sur deux horloges qui
+    /// dérivent, plugins, réglages qui bougent. Ni trou, ni valeur folle, ni mémoire demandée.
+    /// Dix minutes par défaut ; RACKLIVE_ENDURANCE_HEURES=12 pour une journée de festival.
+    #[test]
+    fn endurance() {
+        let hours: f64 = std::env::var("RACKLIVE_ENDURANCE_HEURES").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0 / 6.0);
+        let entry = essai::gain();
+        let (mut tx, rx) = rtrb::RingBuffer::<f32>::new(1 << 15);
+        let racks = (1..=2).map(|id| RackDsp::new(id, Default::default(), Route::new(0, 1, &[(0, 1)]), vec![], 1024)).collect();
+        let (mut p, mut cmd, _garbage) = processor(racks, Some(rx), 2, 2);
+        // Micro à 44,1 kHz qui avance de 60 millionièmes, carte à 48 kHz.
+        p.stage = crate::input_stage::InputStage::new(44_100, 48_000, false, 2);
+        p.in_chunk.store(448, Ordering::Relaxed);
+        let mut insts: Vec<PluginInstance> = (0..4).map(|k| PluginInstance::load(&entry, 10 + k).unwrap()).collect();
+        for (k, i) in insts.iter_mut().enumerate() {
+            assert!(cmd.push(Command::Insert(1 + k as u64 % 2, Box::new(i.activate(48_000.0, 1024).unwrap()))).is_ok());
+        }
+        const BLOCK: usize = 128;
+        let blocks = (hours * 3600.0 * 48_000.0 / BLOCK as f64) as u64;
+        let mut out = vec![0f32; 2 * BLOCK];
+        let (mut owed, mut mem, mut worst, mut quiet) = (0f64, 0u64, 0f32, 0u64);
+        let mut settled = 0;
+        for b in 0..blocks {
+            owed += BLOCK as f64 * 44_100.0 / 48_000.0 * 1.000_06;
+            while owed >= 448.0 {
+                owed -= 448.0;
+                if tx.slots() >= 2 * 448 {
+                    feed(&mut tx, 448, &[0.25, 0.25]);
+                }
+            }
+            if b % 5_000 == 0 {
+                // Un bouton tourne, une scène change le gain d'un rack.
+                let v = 0.5 + 0.5 * ((b / 5_000 % 10) as f64 / 10.0);
+                let _ = insts[(b / 5_000 % 4) as usize].shared.to_audio.lock().push((0, v));
+            }
+            mem += memory::used(|| p.callback(&mut out, BLOCK));
+            for v in &out {
+                worst = worst.max(if v.is_finite() { v.abs() } else { f32::INFINITY });
+            }
+            if b == 2_000 {
+                settled = p.meters.underruns.load(Ordering::Relaxed);
+            }
+            if b > 2_000 && out[0].abs() < 0.01 {
+                quiet += 1;
+            }
+        }
+        let holes = p.meters.underruns.load(Ordering::Relaxed) - settled;
+        eprintln!("endurance : {hours:.2} h simulées, {blocks} blocs, {holes} trou, {quiet} bloc muet, crête {worst:.3}, mémoire {mem}");
+        assert_eq!((holes, quiet, mem), (0, 0, 0));
+        assert!(worst > 0.1 && worst < 0.6, "crête {worst}");
+        drop(p);
+        insts.iter_mut().for_each(|i| i.deactivate());
+    }
+
     #[test]
     fn plugins_in_a_rack() {
-        let Some(entry) = test_plugin() else {
-            eprintln!("RACKLIVE_TEST_PLUGIN non défini : test ignoré");
-            return;
-        };
+        let entry = essai::gain();
         let (mut tx, rx) = rtrb::RingBuffer::<f32>::new(16384);
         let rack = RackDsp::new(1, Arc::new(RackControls::default()), Route::new(0, 1, &[(2, 3)]), vec![], 1024);
         let (mut p, mut cmd, mut garbage) = processor(vec![rack], Some(rx), 2, 4);

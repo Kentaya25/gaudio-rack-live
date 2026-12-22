@@ -1,7 +1,8 @@
 //! Une instance de plugin VST3 : côté interface (`PluginInstance`) et côté
 //! thread audio (`AudioSlot`).
 
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::mem::ManuallyDrop;
 use std::sync::Arc;
 
 use anyhow::{anyhow, bail, Result};
@@ -10,6 +11,7 @@ use vst3::Steinberg::Vst::*;
 use vst3::Steinberg::*;
 use vst3::{ComPtr, ComWrapper};
 
+use super::garde;
 use super::host_objects::*;
 use super::module::{self, ClassEntry, Module};
 use super::hex_to_tuid;
@@ -26,16 +28,53 @@ pub struct SlotFlags {
     pub suspend_req: AtomicBool,
     pub suspend_ack: AtomicBool,
     pub faulted: AtomicBool,
+    /// Code du plantage rattrapé (0 : aucun) et adresse de l'instruction fautive.
+    /// Un plugin qui a planté n'est plus jamais appelé, même pour le libérer.
+    pub crash_code: AtomicU32,
+    pub crash_addr: AtomicU64,
     pub processing_started: AtomicBool,
     pub nan_events: AtomicU32,
     /// Nombre d'appels process() en échec.
     pub proc_errors: AtomicU32,
     /// Diagnostic : nombre d'appels process() réussis, crêtes avant/après le plugin.
-    pub process_calls: std::sync::atomic::AtomicU64,
+    pub process_calls: AtomicU64,
     pub peak_in: AtomicU32,
     pub peak_out: AtomicU32,
     /// Charge moyenne du plugin (f32, part du temps disponible pour un bloc).
     pub cpu: AtomicU32,
+}
+
+impl SlotFlags {
+    pub fn crashed(&self) -> bool {
+        self.crash_code.load(Ordering::Acquire) != 0
+    }
+
+    /// Appelle le plugin sous garde-fou. `None` : il a planté, maintenant ou avant.
+    /// Un seul appel de plugin dans `f`, sans rien à libérer (voir `garde`).
+    pub fn call<R: Copy>(&self, f: impl FnOnce() -> R) -> Option<R> {
+        if self.crashed() {
+            return None;
+        }
+        match garde::run(f) {
+            Ok(r) => Some(r),
+            Err(c) => {
+                self.crash_addr.store(c.addr, Ordering::Relaxed);
+                self.crash_code.store(c.code, Ordering::Release);
+                self.faulted.store(true, Ordering::Release);
+                None
+            }
+        }
+    }
+
+    /// Même chose pour les appels qui répondent par un code VST3.
+    pub fn ok(&self, f: impl FnOnce() -> tresult) -> bool {
+        self.call(f) == Some(vst3::Steinberg::kResultOk)
+    }
+
+    /// Le plantage en clair (« accès mémoire interdit »…).
+    pub fn crash_reason(&self) -> String {
+        garde::describe(self.crash_code.load(Ordering::Acquire))
+    }
 }
 
 fn store_peak(a: &AtomicU32, x: &[f32]) {
@@ -56,8 +95,8 @@ pub struct PluginInstance {
     _module: Arc<Module>,
     _host: ComWrapper<HostApp>,
     handler: ComWrapper<ComponentHandler>,
-    component: ComPtr<IComponent>,
-    processor: ComPtr<IAudioProcessor>,
+    component: ManuallyDrop<ComPtr<IComponent>>,
+    processor: ManuallyDrop<ComPtr<IAudioProcessor>>,
     controller: Option<ComPtr<IEditController>>,
     separate_controller: bool,
     connections: Option<(ComPtr<IConnectionPoint>, ComPtr<IConnectionPoint>)>,
@@ -65,6 +104,12 @@ pub struct PluginInstance {
     in_arrs: Vec<SpeakerArrangement>,
     out_arrs: Vec<SpeakerArrangement>,
     active: bool,
+    /// Derniers réglages connus : ceux qu'on garde si le plugin plante.
+    last_states: Mutex<(Vec<u8>, Vec<u8>)>,
+    /// Plantage déjà signalé à l'utilisateur.
+    pub crash_told: bool,
+    /// Modifications faites dans sa fenêtre, déjà vues (voir `new_edits`).
+    edits_seen: usize,
     pub editor: Option<crate::editor::EditorWindow>,
 }
 
@@ -77,18 +122,30 @@ impl PluginInstance {
     pub fn load(entry: &ClassEntry, uid: u64) -> Result<PluginInstance> {
         let module = module::load(&entry.path)?;
         let cid = hex_to_tuid(&entry.cid).ok_or_else(|| anyhow!("identifiant de classe invalide"))?;
-        let component: ComPtr<IComponent> = module
-            .create(&cid)
-            .or_else(|| module.create(&super::com_swapped(&cid)))
-            .ok_or_else(|| anyhow!("le plugin refuse de s'instancier"))?;
+        let flags = Arc::new(SlotFlags::default());
+        let crashed = |f: &SlotFlags| anyhow!("le plugin plante au chargement : {}", f.crash_reason());
+        let component: Option<ComPtr<IComponent>> =
+            module.create(&flags, &cid).or_else(|| module.create(&flags, &super::com_swapped(&cid)));
+        // Tant que le chargement n'est pas fini, un plantage laisse tout en place : `ManuallyDrop`.
+        let component = match component {
+            Some(c) => ManuallyDrop::new(c),
+            None if flags.crashed() => {
+                std::mem::forget(module);
+                return Err(crashed(&flags));
+            }
+            None => bail!("le plugin refuse de s'instancier"),
+        };
 
         let host = ComWrapper::new(HostApp);
         let host_ptr = host.as_com_ref::<IHostApplication>().unwrap().as_ptr() as *mut FUnknown;
 
-        unsafe {
-            if component.initialize(host_ptr) != vst3::Steinberg::kResultOk {
-                bail!("échec de l'initialisation du plugin");
+        if !flags.ok(|| unsafe { component.initialize(host_ptr) }) {
+            if flags.crashed() {
+                std::mem::forget((module, host));
+                return Err(crashed(&flags));
             }
+            drop(ManuallyDrop::into_inner(component));
+            bail!("échec de l'initialisation du plugin");
         }
 
         let (dummy_tx, _) = rtrb::RingBuffer::new(1);
@@ -104,19 +161,19 @@ impl PluginInstance {
         // Contrôleur d'édition : séparé (cas général) ou intégré au composant.
         let mut separate_controller = false;
         let mut controller: Option<ComPtr<IEditController>> = None;
-        unsafe {
-            let mut ccid: TUID = [0; 16];
-            if component.getControllerClassId(&mut ccid) == vst3::Steinberg::kResultOk && ccid.iter().any(|&b| b != 0) {
-                if let Some(c) = module.create::<IEditController>(&ccid) {
-                    if c.initialize(host_ptr) == vst3::Steinberg::kResultOk {
-                        controller = Some(c);
-                        separate_controller = true;
-                    }
+        let mut ccid: TUID = [0; 16];
+        if flags.ok(|| unsafe { component.getControllerClassId(&mut ccid) }) && ccid.iter().any(|&b| b != 0) {
+            if let Some(c) = module.create::<IEditController>(&flags, &ccid) {
+                if flags.ok(|| unsafe { c.initialize(host_ptr) }) {
+                    controller = Some(c);
+                    separate_controller = true;
+                } else if flags.crashed() {
+                    std::mem::forget(c);
                 }
             }
-            if controller.is_none() {
-                controller = component.cast::<IEditController>();
-            }
+        }
+        if controller.is_none() && !flags.crashed() {
+            controller = component.cast::<IEditController>();
         }
 
         // Connexion directe processeur <-> contrôleur.
@@ -124,37 +181,40 @@ impl PluginInstance {
         if separate_controller {
             if let Some(ctrl) = &controller {
                 if let (Some(a), Some(b)) = (component.cast::<IConnectionPoint>(), ctrl.cast::<IConnectionPoint>()) {
-                    unsafe {
-                        a.connect(b.as_ptr());
-                        b.connect(a.as_ptr());
-                    }
+                    flags.call(|| unsafe { a.connect(b.as_ptr()) });
+                    flags.call(|| unsafe { b.connect(a.as_ptr()) });
                     connections = Some((a, b));
                 }
             }
         }
 
         if let Some(ctrl) = &controller {
-            unsafe {
-                let h = handler.as_com_ref::<IComponentHandler>().unwrap().as_ptr();
-                ctrl.setComponentHandler(h);
-                // Synchronise le contrôleur avec l'état initial du processeur.
-                let s = MemoryStream::empty();
-                let sp = s.as_com_ref::<IBStream>().unwrap().as_ptr();
-                if component.getState(sp) == vst3::Steinberg::kResultOk {
-                    s.rewind();
-                    ctrl.setComponentState(sp);
-                }
+            let h = handler.as_com_ref::<IComponentHandler>().unwrap().as_ptr();
+            flags.call(|| unsafe { ctrl.setComponentHandler(h) });
+            // Synchronise le contrôleur avec l'état initial du processeur.
+            let s = MemoryStream::empty();
+            let sp = s.as_com_ref::<IBStream>().unwrap().as_ptr();
+            if flags.ok(|| unsafe { component.getState(sp) }) {
+                s.rewind();
+                flags.call(|| unsafe { ctrl.setComponentState(sp) });
             }
         }
 
-        let processor = component
-            .cast::<IAudioProcessor>()
-            .ok_or_else(|| anyhow!("ce plugin n'est pas un processeur audio"))?;
+        let processor = if flags.crashed() { None } else { component.cast::<IAudioProcessor>() };
+        let Some(processor) = processor else {
+            if flags.crashed() {
+                std::mem::forget((module, host, handler, controller, connections));
+                return Err(crashed(&flags));
+            }
+            drop((connections, controller));
+            drop(ManuallyDrop::into_inner(component));
+            bail!("ce plugin n'est pas un processeur audio");
+        };
 
         let mut inst = PluginInstance {
             entry: entry.clone(),
             uid,
-            flags: Arc::new(SlotFlags::default()),
+            flags,
             shared,
             latency: 0,
             in_channels: 0,
@@ -163,7 +223,7 @@ impl PluginInstance {
             _host: host,
             handler,
             component,
-            processor,
+            processor: ManuallyDrop::new(processor),
             controller,
             separate_controller,
             connections,
@@ -171,64 +231,69 @@ impl PluginInstance {
             in_arrs: Vec::new(),
             out_arrs: Vec::new(),
             active: false,
+            last_states: Default::default(),
+            crash_told: false,
+            edits_seen: 0,
             editor: None,
         };
         inst.configure_buses();
+        if inst.flags.crashed() {
+            return Err(crashed(&inst.flags));
+        }
         Ok(inst)
     }
 
     /// Négocie une configuration stéréo (ou mono) sur le bus principal.
     fn configure_buses(&mut self) {
-        unsafe {
-            let c = &self.component;
-            let n_in = c.getBusCount(MediaTypes_::kAudio as MediaType, BusDirections_::kInput as BusDirection).max(0) as usize;
-            let n_out = c.getBusCount(MediaTypes_::kAudio as MediaType, BusDirections_::kOutput as BusDirection).max(0) as usize;
-
-            let current = |dir: BusDirection, n: usize| -> Vec<SpeakerArrangement> {
-                (0..n)
-                    .map(|i| {
-                        let mut a: SpeakerArrangement = 0;
-                        self.processor.getBusArrangement(dir, i as int32, &mut a);
-                        a
-                    })
-                    .collect()
-            };
-            let mut ins = current(BusDirections_::kInput as BusDirection, n_in);
-            let mut outs = current(BusDirections_::kOutput as BusDirection, n_out);
-
-            for main in [STEREO, MONO] {
-                let mut ti = ins.clone();
-                let mut to = outs.clone();
-                if let Some(f) = ti.first_mut() {
-                    *f = main;
-                }
-                if let Some(f) = to.first_mut() {
-                    *f = main;
-                }
-                let r = self.processor.setBusArrangements(
-                    ti.as_mut_ptr(),
-                    ti.len() as int32,
-                    to.as_mut_ptr(),
-                    to.len() as int32,
-                );
-                if r == vst3::Steinberg::kResultOk {
-                    break;
-                }
+        const AUDIO: MediaType = MediaTypes_::kAudio as MediaType;
+        const IN: BusDirection = BusDirections_::kInput as BusDirection;
+        const OUT: BusDirection = BusDirections_::kOutput as BusDirection;
+        let (f, c, p) = (&*self.flags, &self.component, &self.processor);
+        let count = |dir| f.call(|| unsafe { c.getBusCount(AUDIO, dir) }).unwrap_or(0).max(0) as usize;
+        let (n_in, n_out) = (count(IN), count(OUT));
+        let current = |dir: BusDirection, n: usize| -> Vec<SpeakerArrangement> {
+            (0..n)
+                .map(|i| {
+                    let mut a: SpeakerArrangement = 0;
+                    f.call(|| unsafe { p.getBusArrangement(dir, i as int32, &mut a) });
+                    a
+                })
+                .collect()
+        };
+        let (ins, outs) = (current(IN, n_in), current(OUT, n_out));
+        for main in [STEREO, MONO] {
+            let (mut ti, mut to) = (ins.clone(), outs.clone());
+            if let Some(a) = ti.first_mut() {
+                *a = main;
             }
-            // Relit ce que le plugin a réellement accepté.
-            ins = current(BusDirections_::kInput as BusDirection, n_in);
-            outs = current(BusDirections_::kOutput as BusDirection, n_out);
+            if let Some(a) = to.first_mut() {
+                *a = main;
+            }
+            let (pi, ni, po, no) = (ti.as_mut_ptr(), ti.len() as int32, to.as_mut_ptr(), to.len() as int32);
+            if f.ok(|| unsafe { p.setBusArrangements(pi, ni, po, no) }) {
+                break;
+            }
+        }
+        // Relit ce que le plugin a réellement accepté.
+        let (ins, outs) = (current(IN, n_in), current(OUT, n_out));
+        if n_in > 0 {
+            f.call(|| unsafe { c.activateBus(AUDIO, IN, 0, 1) });
+        }
+        if n_out > 0 {
+            f.call(|| unsafe { c.activateBus(AUDIO, OUT, 0, 1) });
+        }
+        self.in_channels = ins.first().map(|&a| channel_count(a)).unwrap_or(0);
+        self.out_channels = outs.first().map(|&a| channel_count(a)).unwrap_or(0);
+        self.in_arrs = ins;
+        self.out_arrs = outs;
+    }
 
-            if n_in > 0 {
-                c.activateBus(MediaTypes_::kAudio as MediaType, BusDirections_::kInput as BusDirection, 0, 1);
-            }
-            if n_out > 0 {
-                c.activateBus(MediaTypes_::kAudio as MediaType, BusDirections_::kOutput as BusDirection, 0, 1);
-            }
-            self.in_channels = ins.first().map(|&a| channel_count(a)).unwrap_or(0);
-            self.out_channels = outs.first().map(|&a| channel_count(a)).unwrap_or(0);
-            self.in_arrs = ins;
-            self.out_arrs = outs;
+    /// Pourquoi le plugin n'a pas voulu : il a planté, ou il a refusé (`msg`).
+    fn refusal(&self, msg: String) -> anyhow::Error {
+        if self.flags.crashed() {
+            anyhow!("le plugin a planté : {}", self.flags.crash_reason())
+        } else {
+            anyhow!(msg)
         }
     }
 
@@ -241,24 +306,23 @@ impl PluginInstance {
         if self.active {
             self.deactivate();
         }
-        unsafe {
-            if self.processor.canProcessSampleSize(SymbolicSampleSizes_::kSample32 as int32) != vst3::Steinberg::kResultOk {
-                bail!("le plugin ne gère pas l'audio 32 bits flottant");
-            }
-            let mut setup = ProcessSetup {
-                processMode: ProcessModes_::kRealtime as int32,
-                symbolicSampleSize: SymbolicSampleSizes_::kSample32 as int32,
-                maxSamplesPerBlock: max_block as int32,
-                sampleRate: sample_rate,
-            };
-            if self.processor.setupProcessing(&mut setup) != vst3::Steinberg::kResultOk {
-                bail!("le plugin refuse la configuration {sample_rate} Hz / {max_block} échantillons");
-            }
-            if self.component.setActive(1) != vst3::Steinberg::kResultOk {
-                bail!("le plugin refuse de s'activer");
-            }
-            self.latency = self.processor.getLatencySamples();
+        let (f, p, c) = (self.flags.clone(), &self.processor, &self.component);
+        if !f.ok(|| unsafe { p.canProcessSampleSize(SymbolicSampleSizes_::kSample32 as int32) }) {
+            return Err(self.refusal("le plugin ne gère pas l'audio 32 bits flottant".into()));
         }
+        let mut setup = ProcessSetup {
+            processMode: ProcessModes_::kRealtime as int32,
+            symbolicSampleSize: SymbolicSampleSizes_::kSample32 as int32,
+            maxSamplesPerBlock: max_block as int32,
+            sampleRate: sample_rate,
+        };
+        if !f.ok(|| unsafe { p.setupProcessing(&mut setup) }) {
+            return Err(self.refusal(format!("le plugin refuse la configuration {sample_rate} Hz / {max_block} échantillons")));
+        }
+        if !f.ok(|| unsafe { c.setActive(1) }) {
+            return Err(self.refusal("le plugin refuse de s'activer".into()));
+        }
+        self.refresh_latency();
         self.active = true;
         self.flags.processing_started.store(false, Ordering::SeqCst);
         self.flags.faulted.store(false, Ordering::SeqCst);
@@ -275,7 +339,7 @@ impl PluginInstance {
         Ok(AudioSlot::new(
             self.uid,
             self._module.clone(),
-            self.processor.clone(),
+            ManuallyDrop::new((*self.processor).clone()),
             self.flags.clone(),
             rx,
             otx,
@@ -293,54 +357,80 @@ impl PluginInstance {
             return;
         }
         self.shared.active.store(false, Ordering::Release);
-        unsafe {
-            if self.flags.processing_started.swap(false, Ordering::SeqCst) {
-                self.processor.setProcessing(0);
-            }
-            self.component.setActive(0);
+        let (f, p, c) = (&*self.flags, &self.processor, &self.component);
+        if f.processing_started.swap(false, Ordering::SeqCst) {
+            f.call(|| unsafe { p.setProcessing(0) });
         }
+        f.call(|| unsafe { c.setActive(0) });
         self.active = false;
     }
 
     /// Lit les états (processeur, contrôleur) pour la sauvegarde.
+    /// Plugin planté : ses derniers réglages connus.
     pub fn get_states(&self) -> (Vec<u8>, Vec<u8>) {
-        unsafe {
-            let s = MemoryStream::empty();
-            let sp = s.as_com_ref::<IBStream>().unwrap().as_ptr();
-            let comp = if self.component.getState(sp) == vst3::Steinberg::kResultOk { s.data() } else { Vec::new() };
-            let mut ctrl = Vec::new();
-            if self.separate_controller {
-                if let Some(c) = &self.controller {
-                    let s2 = MemoryStream::empty();
-                    let sp2 = s2.as_com_ref::<IBStream>().unwrap().as_ptr();
-                    if c.getState(sp2) == vst3::Steinberg::kResultOk {
-                        ctrl = s2.data();
-                    }
-                }
+        let f = &*self.flags;
+        let s = MemoryStream::empty();
+        let sp = s.as_com_ref::<IBStream>().unwrap().as_ptr();
+        let c = &self.component;
+        let comp = if f.ok(|| unsafe { c.getState(sp) }) { s.data() } else { Vec::new() };
+        let mut ctrl = Vec::new();
+        let s2 = MemoryStream::empty();
+        if let (true, Some(c)) = (self.separate_controller, &self.controller) {
+            let sp2 = s2.as_com_ref::<IBStream>().unwrap().as_ptr();
+            if f.ok(|| unsafe { c.getState(sp2) }) {
+                ctrl = s2.data();
             }
-            (comp, ctrl)
         }
+        let mut last = self.last_states.lock();
+        if f.crashed() {
+            // Le plugin tient peut-être encore ces objets : on les lui laisse.
+            std::mem::forget((s, s2));
+            return last.clone();
+        }
+        *last = (comp, ctrl);
+        last.clone()
     }
 
     /// Restaure les états. L'appelant doit avoir suspendu le slot audio.
+    /// Plugin planté : ils attendent son rechargement.
     pub fn set_states(&self, comp: &[u8], ctrl: &[u8]) {
-        unsafe {
+        let f = &*self.flags;
+        let keep = || {
+            let mut last = self.last_states.lock();
             if !comp.is_empty() {
-                let s = MemoryStream::with_data(comp.to_vec());
-                let sp = s.as_com_ref::<IBStream>().unwrap().as_ptr();
-                self.component.setState(sp);
-                if let Some(c) = &self.controller {
-                    s.rewind();
-                    c.setComponentState(sp);
-                }
+                last.0 = comp.to_vec();
             }
-            if !ctrl.is_empty() && self.separate_controller {
-                if let Some(c) = &self.controller {
-                    let s = MemoryStream::with_data(ctrl.to_vec());
-                    let sp = s.as_com_ref::<IBStream>().unwrap().as_ptr();
-                    c.setState(sp);
-                }
+            if !ctrl.is_empty() {
+                last.1 = ctrl.to_vec();
             }
+        };
+        // Un plugin qui plante en les recevant ne doit pas les faire perdre à la session.
+        if f.crashed() || self.last_states.lock().0.is_empty() {
+            keep();
+        }
+        if !comp.is_empty() {
+            let s = MemoryStream::with_data(comp.to_vec());
+            let sp = s.as_com_ref::<IBStream>().unwrap().as_ptr();
+            let c = &self.component;
+            f.call(|| unsafe { c.setState(sp) });
+            if let Some(c) = &self.controller {
+                s.rewind();
+                f.call(|| unsafe { c.setComponentState(sp) });
+            }
+            if f.crashed() {
+                std::mem::forget(s);
+            }
+        }
+        if let (false, true, Some(c)) = (ctrl.is_empty(), self.separate_controller, &self.controller) {
+            let s = MemoryStream::with_data(ctrl.to_vec());
+            let sp = s.as_com_ref::<IBStream>().unwrap().as_ptr();
+            f.call(|| unsafe { c.setState(sp) });
+            if f.crashed() {
+                std::mem::forget(s);
+            }
+        }
+        if !f.crashed() {
+            keep();
         }
     }
 
@@ -358,12 +448,16 @@ impl PluginInstance {
     pub fn poll(&mut self) -> i32 {
         if let (Some(rx), Some(ctrl)) = (self.from_audio.as_mut(), self.controller.as_ref()) {
             while let Ok((id, v)) = rx.pop() {
-                unsafe {
-                    ctrl.setParamNormalized(id, v);
-                }
+                self.flags.call(|| unsafe { ctrl.setParamNormalized(id, v) });
             }
         }
         self.shared.restart_flags.swap(0, Ordering::AcqRel)
+    }
+
+    /// Vrai si un réglage a bougé dans la fenêtre du plugin depuis le dernier appel.
+    pub fn new_edits(&mut self) -> bool {
+        let n = self.shared.edits.load(Ordering::Relaxed);
+        std::mem::replace(&mut self.edits_seen, n) != n
     }
 
     /// Dosage : 1 = tout traité, 0 = son direct.
@@ -376,8 +470,9 @@ impl PluginInstance {
     }
 
     pub fn refresh_latency(&mut self) {
-        unsafe {
-            self.latency = self.processor.getLatencySamples();
+        let p = &self.processor;
+        if let Some(l) = self.flags.call(|| unsafe { p.getLatencySamples() }) {
+            self.latency = l;
         }
     }
 }
@@ -387,19 +482,32 @@ impl Drop for PluginInstance {
         // Ordre important : fermer l'éditeur, désactiver, déconnecter, terminer.
         self.editor = None;
         self.deactivate();
-        unsafe {
-            if let Some((a, b)) = self.connections.take() {
-                a.disconnect(b.as_ptr());
-                b.disconnect(a.as_ptr());
+        let f = self.flags.clone();
+        if let Some((a, b)) = &self.connections {
+            f.call(|| unsafe { a.disconnect(b.as_ptr()) });
+            f.call(|| unsafe { b.disconnect(a.as_ptr()) });
+        }
+        if let Some(c) = &self.controller {
+            f.call(|| unsafe { c.setComponentHandler(std::ptr::null_mut()) });
+            if self.separate_controller {
+                f.call(|| unsafe { c.terminate() });
             }
-            if let Some(c) = &self.controller {
-                c.setComponentHandler(std::ptr::null_mut());
-                if self.separate_controller {
-                    c.terminate();
-                }
-            }
+        }
+        if !f.crashed() {
+            self.connections = None;
             self.controller = None;
-            self.component.terminate();
+        }
+        let c = &self.component;
+        f.call(|| unsafe { c.terminate() });
+        let c = &mut self.component;
+        f.call(|| unsafe { ManuallyDrop::drop(c) });
+        let p = &mut self.processor;
+        f.call(|| unsafe { ManuallyDrop::drop(p) });
+        if f.crashed() {
+            // Il a planté : le libérer le ferait planter encore. On l'abandonne en mémoire,
+            // avec tout ce qu'il peut encore tenir (son module ne sera pas refermé non plus).
+            std::mem::forget((self.connections.take(), self.controller.take()));
+            std::mem::forget((self._module.clone(), self._host.clone(), self.handler.clone()));
         }
         let _ = &self.handler;
     }
@@ -427,7 +535,7 @@ pub struct AudioSlot {
     pub flags: Arc<SlotFlags>,
     /// Garde le module chargé tant que le processeur vit (voir `module::exit_all`).
     _module: Arc<Module>,
-    processor: ComPtr<IAudioProcessor>,
+    processor: ManuallyDrop<ComPtr<IAudioProcessor>>,
     param_rx: rtrb::Consumer<(ParamID, f64)>,
     param_out: rtrb::Producer<(ParamID, f64)>,
     in_changes: ComWrapper<ParamChanges>,
@@ -452,12 +560,20 @@ pub struct AudioSlot {
 // toutes les autres données sont propres à ce slot.
 unsafe impl Send for AudioSlot {}
 
+impl Drop for AudioSlot {
+    fn drop(&mut self) {
+        // Un plugin qui a planté n'est pas rappelé, même pour être libéré.
+        let p = &mut self.processor;
+        self.flags.call(|| unsafe { ManuallyDrop::drop(p) });
+    }
+}
+
 impl AudioSlot {
     #[allow(clippy::too_many_arguments)]
     fn new(
         uid: u64,
         module: Arc<Module>,
-        processor: ComPtr<IAudioProcessor>,
+        processor: ManuallyDrop<ComPtr<IAudioProcessor>>,
         flags: Arc<SlotFlags>,
         param_rx: rtrb::Consumer<(ParamID, f64)>,
         param_out: rtrb::Producer<(ParamID, f64)>,
@@ -554,9 +670,10 @@ impl AudioSlot {
             self.dry_l[k] = l[i];
             self.dry_r[k] = r[i];
         }
+        let p = &self.processor;
         unsafe {
             if !f.processing_started.load(Ordering::Relaxed) {
-                self.processor.setProcessing(1);
+                f.call(|| p.setProcessing(1));
                 f.processing_started.store(true, Ordering::Release);
             }
 
@@ -611,7 +728,11 @@ impl AudioSlot {
                 processContext: &mut self.ctx,
             };
 
-            let res = self.processor.process(&mut data);
+            // Plantage : `l` et `r` n'ont pas bougé, ce bloc sort donc sans ce plugin.
+            crate::gardien::enter(self.uid);
+            let res = f.call(|| p.process(&mut data));
+            crate::gardien::leave();
+            let Some(res) = res else { return };
             self.ctx.continousTimeSamples += n as i64;
             self.ctx.projectTimeSamples += n as i64;
 

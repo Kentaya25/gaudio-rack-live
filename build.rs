@@ -1,4 +1,5 @@
-//! Icône et informations de version de l'exe Windows : compile `assets/app.rc` avec rc.exe (Windows SDK).
+//! Exe Windows : garde-fou en C autour des plugins, puis icône et informations de version
+//! (`assets/app.rc`, compilé avec rc.exe du Windows SDK).
 
 use std::path::PathBuf;
 
@@ -19,6 +20,9 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
+    // Garde-fou autour des plugins : rattraper un plantage demande un peu de C (__try / __except).
+    println!("cargo:rerun-if-changed=src/vst/garde.c");
+    cc::Build::new().file("src/vst/garde.c").compile("grl_garde");
     let Some(rc) = rc_exe() else {
         println!("cargo:warning=rc.exe introuvable : exe sans icône");
         return;

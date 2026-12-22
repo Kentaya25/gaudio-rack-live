@@ -37,6 +37,9 @@ pub fn run(path: &Path) -> i32 {
         }
     }
     println!("Terminé : {} OK, {} échec(s)", classes.len() - failures, failures);
+    // Comme l'appli à sa fermeture : sans cela, certains plugins plantent à la fin du programme.
+    drop(m);
+    module::exit_all();
     if failures > 0 {
         1
     } else {
@@ -74,6 +77,9 @@ fn test_one(c: &crate::vst::module::ClassEntry) -> anyhow::Result<String> {
         }
     }
     let proc_time = tp.elapsed();
+    if inst.flags.crashed() {
+        anyhow::bail!("plantage pendant le traitement : {}", inst.flags.crash_reason());
+    }
     if inst.flags.faulted.load(Ordering::Relaxed) {
         anyhow::bail!("process() renvoie des erreurs en continu");
     }
@@ -106,7 +112,11 @@ fn test_one(c: &crate::vst::module::ClassEntry) -> anyhow::Result<String> {
 
     drop(slot);
     inst.deactivate();
+    let flags = inst.flags.clone();
     drop(inst);
+    if flags.crashed() {
+        anyhow::bail!("plantage : {}", flags.crash_reason());
+    }
 
     let cpu = proc_time.as_secs_f64() * 100.0; // % d'une seconde de son
     Ok(format!(

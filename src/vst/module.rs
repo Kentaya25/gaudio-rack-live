@@ -64,7 +64,18 @@ pub fn load(bundle: &Path) -> Result<Arc<Module>> {
     Ok(m)
 }
 
-/// Trouve le binaire à l'intérieur d'un bundle .vst3.
+/// Range un module fabriqué par les essais, comme s'il avait été chargé depuis `path`.
+#[cfg(test)]
+pub fn register_for_tests(path: PathBuf, factory: ComPtr<IPluginFactory>) -> Arc<Module> {
+    #[cfg(windows)]
+    let this = libloading::os::windows::Library::this().unwrap();
+    #[cfg(unix)]
+    let this = libloading::os::unix::Library::this();
+    let m = Arc::new(Module { path: path.clone(), factory, _lib: Box::leak(Box::new(this.into())) });
+    MODULES.get_or_init(|| Mutex::new(HashMap::new())).lock().insert(path, m.clone());
+    m
+}
+
 /// À la fermeture de l'appli, une fois tous les plugins détruits : relâche chaque fabrique puis
 /// appelle `ExitDll`, comme le demande la norme VST3. Sans cela, certains plugins (Raum, Waves…)
 /// plantent quand Windows les décharge en fin de processus. Un module dont un plugin vit encore
@@ -101,6 +112,7 @@ fn exit_library(lib: &'static libloading::Library) {
     }
 }
 
+/// Trouve le binaire à l'intérieur d'un bundle .vst3.
 pub fn binary_path(bundle: &Path) -> Result<PathBuf> {
     if bundle.is_file() {
         // Ancien format Windows : le .vst3 est directement la DLL.
@@ -151,6 +163,12 @@ fn load_uncached(bundle: &Path) -> Result<Module> {
         // Certains plugins veulent connaître l'hôte dès la fabrique (IPluginFactory3).
         if let Some(f3) = factory.cast::<IPluginFactory3>() {
             f3.setHostContext(host_context());
+        }
+        #[cfg(windows)]
+        {
+            let base = crate::gardien::module_base(*get as usize);
+            crate::gardien::update(|d| d.modules.push((base, bundle.to_path_buf())));
+            crate::gardien::set_last_words();
         }
         Ok(Module { path: bundle.to_path_buf(), factory, _lib: lib })
     }
@@ -238,18 +256,13 @@ impl Module {
     }
 
     /// Crée une instance d'une classe avec l'interface `I` demandée.
-    pub fn create<I: vst3::Interface>(&self, cid: &TUID) -> Option<ComPtr<I>> {
-        unsafe {
-            let mut obj: *mut c_void = std::ptr::null_mut();
-            let r = self.factory.createInstance(
-                cid.as_ptr(),
-                I::IID.as_ptr() as *const _,
-                &mut obj,
-            );
-            if r != vst3::Steinberg::kResultOk || obj.is_null() {
-                return None;
-            }
-            ComPtr::from_raw(obj as *mut I)
+    pub fn create<I: vst3::Interface>(&self, flags: &super::plugin::SlotFlags, cid: &TUID) -> Option<ComPtr<I>> {
+        let mut obj: *mut c_void = std::ptr::null_mut();
+        let f = &self.factory;
+        let made = flags.ok(|| unsafe { f.createInstance(cid.as_ptr(), I::IID.as_ptr() as *const _, &mut obj) });
+        if !made || obj.is_null() {
+            return None;
         }
+        unsafe { ComPtr::from_raw(obj as *mut I) }
     }
 }

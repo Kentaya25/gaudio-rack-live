@@ -2,12 +2,15 @@
 //!
 //! Les messages de ces fenêtres sont distribués par la boucle d'événements
 //! de l'application principale (même thread), il n'y a donc pas de boucle à part.
+//! Chaque appel au plugin passe par le garde-fou (`SlotFlags::call`).
 
 use std::cell::Cell;
 use std::ffi::c_void;
+use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Once};
 
+use crate::vst::plugin::SlotFlags;
 use anyhow::{anyhow, bail, Result};
 use vst3::Steinberg::Vst::{IEditController, IEditControllerTrait};
 use vst3::Steinberg::*;
@@ -32,7 +35,8 @@ struct WinShared {
 
 struct WinState {
     shared: Arc<WinShared>,
-    view: ComPtr<IPlugView>,
+    flags: Arc<SlotFlags>,
+    view: ManuallyDrop<ComPtr<IPlugView>>,
     resizable: bool,
     sizing: Cell<bool>,
 }
@@ -96,8 +100,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let mut rc: RECT = std::mem::zeroed();
                 GetClientRect(hwnd, &mut rc);
                 let mut vr = ViewRect { left: 0, top: 0, right: rc.right, bottom: rc.bottom };
-                if st.view.checkSizeConstraint(&mut vr) == vst3::Steinberg::kResultOk {
-                    st.view.onSize(&mut vr);
+                let v = &st.view;
+                if st.flags.ok(|| v.checkSizeConstraint(&mut vr)) {
+                    st.flags.call(|| v.onSize(&mut vr));
                 }
                 st.sizing.set(false);
             }
@@ -137,29 +142,40 @@ pub struct EditorWindow {
 }
 
 impl EditorWindow {
-    pub fn open(controller: &ComPtr<IEditController>, title: &str, owner: Option<isize>) -> Result<EditorWindow> {
+    pub fn open(controller: &ComPtr<IEditController>, flags: &Arc<SlotFlags>, title: &str, owner: Option<isize>) -> Result<EditorWindow> {
         register_class();
         unsafe {
-            let raw = controller.createView(c"editor".as_ptr());
+            let crashed = || anyhow!("le plugin a planté : {}", flags.crash_reason());
+            let Some(raw) = flags.call(|| controller.createView(c"editor".as_ptr())) else { return Err(crashed()) };
             let view = ComPtr::from_raw(raw).ok_or_else(|| anyhow!("ce plugin n'a pas d'interface graphique"))?;
-            if view.isPlatformTypeSupported(kPlatformTypeHWND) != vst3::Steinberg::kResultOk {
+            // Libérée à la main : un plugin qui a planté n'est plus rappelé, même pour ça.
+            let view = ManuallyDrop::new(view);
+            let release = |mut v: ManuallyDrop<ComPtr<IPlugView>>| {
+                flags.call(|| ManuallyDrop::drop(&mut v));
+            };
+            if !flags.ok(|| view.isPlatformTypeSupported(kPlatformTypeHWND)) {
+                release(view);
+                if flags.crashed() {
+                    return Err(crashed());
+                }
                 bail!("l'interface du plugin n'est pas compatible Windows");
             }
             let mut size: ViewRect = std::mem::zeroed();
-            view.getSize(&mut size);
+            flags.call(|| view.getSize(&mut size));
             let (mut cw, mut ch) = (size.right - size.left, size.bottom - size.top);
             if cw <= 0 || ch <= 0 {
                 cw = 640;
                 ch = 400;
             }
-            let resizable = view.canResize() == vst3::Steinberg::kResultTrue;
+            let resizable = flags.call(|| view.canResize()) == Some(vst3::Steinberg::kResultTrue);
 
             let shared = Arc::new(WinShared {
                 hwnd: AtomicIsize::new(0),
                 closed: AtomicBool::new(false),
                 in_resize: AtomicBool::new(false),
             });
-            let state = Box::new(WinState { shared: shared.clone(), view: Clone::clone(&view), resizable, sizing: Cell::new(false) });
+            let state = Box::new(WinState { shared: shared.clone(), flags: flags.clone(), view, resizable, sizing: Cell::new(false) });
+            let view = &state.view;
 
             let mut style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
             if resizable {
@@ -184,28 +200,42 @@ impl EditorWindow {
                 &*state as *const WinState as *const c_void,
             );
             if hwnd.is_null() {
+                release(state.view);
                 bail!("impossible de créer la fenêtre du plugin");
             }
             shared.hwnd.store(hwnd as isize, Ordering::Release);
 
             let frame = ComWrapper::new(PlugFrame { shared: shared.clone() });
-            view.setFrame(frame.as_com_ref::<IPlugFrame>().unwrap().as_ptr());
+            let fp = frame.as_com_ref::<IPlugFrame>().unwrap().as_ptr();
+            flags.call(|| view.setFrame(fp));
 
             let scale = GetDpiForWindow(hwnd) as f32 / 96.0;
-            if let Some(cs) = view.cast::<IPlugViewContentScaleSupport>() {
-                cs.setContentScaleFactor(scale);
+            if !flags.crashed() {
+                if let Some(cs) = view.cast::<IPlugViewContentScaleSupport>() {
+                    flags.call(|| cs.setContentScaleFactor(scale));
+                    if flags.crashed() {
+                        std::mem::forget(cs);
+                    }
+                }
             }
 
-            if view.attached(hwnd as *mut c_void, kPlatformTypeHWND) != vst3::Steinberg::kResultOk {
-                view.setFrame(std::ptr::null_mut());
+            if !flags.ok(|| view.attached(hwnd as *mut c_void, kPlatformTypeHWND)) {
+                flags.call(|| view.setFrame(std::ptr::null_mut()));
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                if flags.crashed() {
+                    // Sa fenêtre contient peut-être déjà ses contrôles : on la cache sans y toucher.
+                    ShowWindow(hwnd, SW_HIDE);
+                    std::mem::forget(frame);
+                    return Err(crashed());
+                }
                 DestroyWindow(hwnd);
+                release(state.view);
                 bail!("le plugin n'a pas pu afficher son interface");
             }
 
             // La taille peut changer une fois l'interface attachée (mise à l'échelle).
             let mut size2: ViewRect = std::mem::zeroed();
-            if view.getSize(&mut size2) == vst3::Steinberg::kResultOk {
+            if flags.ok(|| view.getSize(&mut size2)) {
                 let (w2, h2) = (size2.right - size2.left, size2.bottom - size2.top);
                 if w2 > 0 && h2 > 0 && (w2 != cw || h2 != ch) {
                     let (w, h) = window_size_for_client(hwnd, w2, h2);
@@ -234,13 +264,22 @@ impl EditorWindow {
 
 impl Drop for EditorWindow {
     fn drop(&mut self) {
+        let f = self.state.flags.clone();
         unsafe {
-            self.state.view.removed();
-            self.state.view.setFrame(std::ptr::null_mut());
+            let v = &self.state.view;
+            f.call(|| v.removed());
+            f.call(|| v.setFrame(std::ptr::null_mut()));
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
+            self.state.shared.hwnd.store(0, Ordering::Release);
+            if f.crashed() {
+                // Le plugin a planté : sa fenêtre est cachée et abandonnée, il n'est plus rappelé.
+                ShowWindow(self.hwnd, SW_HIDE);
+                std::mem::forget(self.frame.clone());
+                return;
+            }
             DestroyWindow(self.hwnd);
+            let v = &mut self.state.view;
+            f.call(|| ManuallyDrop::drop(v));
         }
-        self.state.shared.hwnd.store(0, Ordering::Release);
-        let _ = &self.frame;
     }
 }

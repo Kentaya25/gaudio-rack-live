@@ -251,8 +251,13 @@ impl App {
         let mut rack = Rack::new(sess);
         let abrupt = crate::journal::previous_run_ended_abruptly();
         rack.info(format!("Démarrage de Gaudio Rack Live {}", env!("CARGO_PKG_VERSION")));
-        if abrupt {
-            rack.info("La séance précédente s'est arrêtée sans fermeture normale (plantage, fin de tâche ou coupure de courant)");
+        if let Some(r) = crate::gardien::resumed() {
+            rack.info(format!("Rack Live s'est arrêté brutalement ({}) et s'est relancé tout seul", r.cause()));
+        } else if abrupt {
+            match crate::gardien::previous().filter(|r| r.crash.is_some()) {
+                Some(r) => rack.info(format!("La séance précédente s'est arrêtée brutalement ({})", r.cause())),
+                None => rack.info("La séance précédente s'est arrêtée sans fermeture normale (fin de tâche ou coupure de courant)"),
+            }
         }
         rack.begin_restore();
 
@@ -337,7 +342,10 @@ impl App {
         app.midi_sync(true);
         app.midi_sel = app.rack.session.midi_devices.first().map(|d| d.name.clone()).or_else(|| app.midi_ports.first().cloned());
         // L'audio démarre une fois la session rechargée (voir `ui`).
-        app.pending_autostart = app.rack.session.audio.autostart && !first_launch;
+        // Relancé après un plantage : le son repart s'il tournait.
+        let sounded = crate::gardien::resumed().is_some_and(|r| r.doing.audio);
+        app.pending_autostart = sounded || (app.rack.session.audio.autostart && !first_launch);
+        app.rack.audio_wanted = app.pending_autostart;
         app
     }
 
@@ -434,10 +442,7 @@ impl App {
                         self.rack.info(format!("Démarrage audio impossible : {e:#}"));
                     }
                 }
-                Action::StopAudio => {
-                    self.rack.session.audio.autostart = false;
-                    self.rack.stop_audio();
-                }
+                Action::StopAudio => self.rack.stop_by_user(),
                 Action::ApplySettings(s) => match self.rack.set_audio_settings(s) {
                     Ok(()) => {
                         self.show_settings = false;
@@ -597,6 +602,7 @@ impl eframe::App for App {
             ui.ctx().request_repaint();
         } else if self.pending_autostart {
             self.pending_autostart = false;
+            self.rack.audio_wanted = false;
             if let Err(e) = self.rack.start_audio() {
                 self.rack.info(format!("Démarrage audio impossible : {e:#}"));
                 self.rack.schedule_restart();
@@ -685,11 +691,16 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        crate::gardien::closing();
         self.rack.shutdown();
         for ch in self.rack.chains.iter_mut() {
             ch.plugins.clear();
         }
         crate::vst::module::exit_all();
+        if self.rack.had_crash {
+            // Un plugin planté est encore en mémoire : Windows le ferait replanter en le déchargeant.
+            crate::gardien::stop_now(0);
+        }
     }
 }
 

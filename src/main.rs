@@ -6,6 +6,7 @@ mod control;
 mod diag;
 mod editor;
 mod engine;
+mod gardien;
 mod input_stage;
 mod journal;
 mod midi;
@@ -24,6 +25,11 @@ fn main() {
     if args.len() >= 2 && args[1] == "--scan-worker" {
         // Processus d'analyse des plugins (voir vst::scan).
         std::process::exit(vst::scan::worker_main());
+    }
+    #[cfg(windows)]
+    if args.len() >= 2 && args[1] == gardien::ARG {
+        // Attend la fin de l'appli et la relance si elle a planté.
+        std::process::exit(gardien::guard_main(&args[2..]));
     }
     if args.len() >= 2 && args[1] == gaudio_micro::installation::ARGUMENT {
         // Relancé en administrateur par l'interface pour poser ou retirer un Micro Windows.
@@ -87,6 +93,7 @@ fn main() {
         std::process::exit(selftest::run(&PathBuf::from(&args[2])));
     }
 
+    gardien::begin(&args);
     if let Err(e) = app::run() {
         eprintln!("Gaudio Rack Live n'a pas pu démarrer : {e:#}");
         std::process::exit(1);

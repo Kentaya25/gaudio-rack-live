@@ -27,7 +27,8 @@ pub struct Chain {
     pub plugins: Vec<PluginInstance>,
     pub controls: Arc<RackControls>,
     /// Plugins introuvables au démarrage : gardés dans la session, jamais effacés.
-    missing: Vec<SlotConfig>,
+    /// Plugins absents ou mis de côté, avec leur place dans la chaîne : ils restent dans la session.
+    missing: Vec<(usize, SlotConfig)>,
     /// Latence de la chaîne (échantillons) et retard ajouté à chaque sortie pour l'alignement.
     pub latency: u32,
     pub delays: [u32; MAX_OUTS],
@@ -64,9 +65,15 @@ pub struct Rack {
     last_restart_try: Option<Instant>,
     retry_delay: Duration,
     last_autosave: Instant,
+    /// Dernier réglage touché dans une fenêtre de plugin : on sauve quand ça ne bouge plus.
+    last_edit: Instant,
     dirty: bool,
     /// La dernière sauvegarde a échoué (déjà dit à l'utilisateur).
     save_failed: bool,
+    /// Le son doit démarrer dès que la session sera chargée.
+    pub audio_wanted: bool,
+    /// Un plugin a planté pendant cette séance.
+    pub had_crash: bool,
     /// Plugins de la session encore à recharger (rechargement progressif au démarrage), avec leur rack.
     restore_queue: std::collections::VecDeque<(u64, SlotConfig)>,
     pub restore_total: usize,
@@ -167,8 +174,11 @@ impl Rack {
             last_restart_try: None,
             retry_delay: Duration::from_secs(3),
             last_autosave: Instant::now(),
+            last_edit: Instant::now(),
             dirty: false,
             save_failed: false,
+            audio_wanted: false,
+            had_crash: false,
             restore_queue: Default::default(),
             restore_total: 0,
             micros: Vec::new(),
@@ -239,7 +249,7 @@ impl Rack {
         let used: Vec<u64> = self
             .chains
             .iter()
-            .flat_map(|c| c.plugins.iter().map(|p| p.uid).chain(c.missing.iter().map(|m| m.uid)))
+            .flat_map(|c| c.plugins.iter().map(|p| p.uid).chain(c.missing.iter().map(|(_, m)| m.uid)))
             .chain(self.zombies.iter().map(|z| z.uid))
             .collect();
         let mut u = self.session.next_uid.max(1);
@@ -302,29 +312,43 @@ impl Rack {
         !self.restore_queue.is_empty()
     }
 
+    /// Garde un plugin dans la session, à sa place, sans le charger.
+    fn set_aside(&mut self, k: usize, sc: SlotConfig) {
+        let ch = &mut self.chains[k];
+        ch.missing.push((ch.plugins.len() + ch.missing.len(), sc));
+    }
+
     /// Recharge le plugin suivant. Renvoie le nombre restant.
     pub fn restore_step(&mut self) -> usize {
         if let Some((rack_id, sc)) = self.restore_queue.pop_front() {
             // Rack retiré pendant le chargement : ses plugins partent avec lui.
             let rack = self.rack_index(rack_id);
-            match rack.map(|k| (k, PluginInstance::load(&sc.entry, sc.uid))) {
+            let aside = crate::gardien::previous().is_some_and(|r| r.sets_aside(sc.uid, &sc.entry.path));
+            crate::gardien::update(|d| d.plugin = Some(sc.uid));
+            let loaded = rack.map(|k| (k, if aside { None } else { Some(PluginInstance::load(&sc.entry, sc.uid)) }));
+            match loaded {
                 None => {}
-                Some((k, Ok(inst))) => {
+                Some((k, None)) => {
+                    self.info(format!("{} mis de côté pour cette fois : il reviendra au prochain lancement", sc.entry.name));
+                    self.set_aside(k, sc);
+                }
+                Some((k, Some(Ok(inst)))) => {
                     inst.flags.bypass.store(sc.bypass, Ordering::Relaxed);
                     inst.set_mix(sc.mix);
                     inst.set_states(&unb64(&sc.comp), &unb64(&sc.ctrl));
                     self.chains[k].plugins.push(inst);
                 }
-                Some((k, Err(e))) => {
+                Some((k, Some(Err(e)))) => {
                     self.info(format!("{} introuvable ({e:#}) : gardé dans la session", sc.entry.name));
-                    self.chains[k].missing.push(sc);
+                    self.set_aside(k, sc);
                 }
             }
+            crate::gardien::update(|d| d.plugin = None);
             if self.restore_queue.is_empty() {
                 let max_uid = self
                     .chains
                     .iter()
-                    .flat_map(|c| c.plugins.iter().map(|p| p.uid).chain(c.missing.iter().map(|m| m.uid)))
+                    .flat_map(|c| c.plugins.iter().map(|p| p.uid).chain(c.missing.iter().map(|(_, m)| m.uid)))
                     .max();
                 self.session.next_uid = self.session.next_uid.max(max_uid.map_or(1, |u| u + 1));
             }
@@ -363,11 +387,14 @@ impl Rack {
                         mix: p.mix(),
                     }
                 })
-                .chain(ch.missing.iter().cloned())
                 .collect();
+            for (at, m) in &ch.missing {
+                let slots = &mut self.session.racks[k].slots;
+                slots.insert((*at).min(slots.len()), m.clone());
+            }
         }
         self.session.slots.clear();
-        // Échec (disque plein…) : l'ancienne session reste, et on réessaie.
+        // Échec (disque plein…) : l'ancienne session reste, et on réessaie toutes les 5 secondes.
         let failed = session::write_json(&session::session_path(), &self.session).err();
         self.dirty = failed.is_some();
         match (failed, self.save_failed) {
@@ -474,6 +501,13 @@ impl Rack {
         self.update_alignment();
         self.info(desc);
         Ok(())
+    }
+
+    /// Arrêt demandé par l'utilisateur : plus aucun redémarrage automatique.
+    pub fn stop_by_user(&mut self) {
+        self.session.audio.autostart = false;
+        self.last_restart_try = None;
+        self.stop_audio();
     }
 
     pub fn stop_audio(&mut self) {
@@ -1137,8 +1171,12 @@ impl Rack {
         }
     }
 
+    /// RÉESSAYER : un plugin en erreur est rappelé ; un plugin qui a planté est rechargé à neuf.
     pub fn reset_fault(&mut self, k: usize, i: usize) {
         if let Some(p) = self.chains.get(k).and_then(|c| c.plugins.get(i)) {
+            if p.flags.crashed() {
+                return self.reload_crashed(k, i);
+            }
             p.flags.faulted.store(false, Ordering::Relaxed);
             p.flags.nan_events.store(0, Ordering::Relaxed);
         }
@@ -1161,7 +1199,7 @@ impl Rack {
             format!("{} — Gaudio Rack Live", p.entry.name)
         };
         let res = match p.controller() {
-            Some(c) => crate::editor::EditorWindow::open(c, &title, owner),
+            Some(c) => crate::editor::EditorWindow::open(c, &p.flags, &title, owner),
             None => Err(anyhow!("ce plugin n'a pas d'interface")),
         };
         match res {
@@ -1391,6 +1429,9 @@ impl Rack {
     // -----------------------------------------------------------------------
 
     pub fn tick(&mut self) {
+        let sound = self.engine.is_running() || self.audio_wanted || self.last_restart_try.is_some();
+        crate::gardien::update(|d| d.audio = sound);
+
         // Slots revenus du thread audio : on peut les libérer ici.
         let (garbage, _) = self.engine.collect_garbage();
         if !garbage.is_empty() {
@@ -1401,11 +1442,27 @@ impl Rack {
 
         // Fenêtres fermées, paramètres de sortie, demandes de redémarrage.
         let mut reload = Vec::new();
+        let mut crashed = Vec::new();
         let mut latency_changed = false;
         for (k, ch) in self.chains.iter_mut().enumerate() {
             for (i, p) in ch.plugins.iter_mut().enumerate() {
                 if p.editor.as_ref().map(|e| e.is_closed()).unwrap_or(false) {
                     p.editor = None;
+                }
+                if p.flags.crashed() {
+                    if !std::mem::replace(&mut p.crash_told, true) {
+                        p.editor = None;
+                        crashed.push(format!(
+                            "{} a planté ({}) : contourné, le son continue. RÉESSAYER le recharge",
+                            p.entry.name,
+                            p.flags.crash_reason()
+                        ));
+                    }
+                    continue;
+                }
+                if p.new_edits() {
+                    self.dirty = true;
+                    self.last_edit = Instant::now();
                 }
                 let flags = p.poll();
                 if flags & (RestartFlags_::kLatencyChanged as i32) != 0 {
@@ -1416,6 +1473,10 @@ impl Rack {
                     reload.push((k, i));
                 }
             }
+        }
+        self.had_crash |= !crashed.is_empty();
+        for msg in crashed {
+            self.info(msg);
         }
         for (k, i) in reload {
             self.reactivate(k, i);
@@ -1434,26 +1495,35 @@ impl Rack {
 
         // Erreur de périphérique (interface USB débranchée…) : nouvel essai régulier.
         // Seules les vraies pannes arrivent ici (les micro-coupures sont juste comptées).
-        let err = self.engine.error.lock().take();
+        let mut err = self.engine.error.lock().take();
+        if self.engine.meters.broken.load(Ordering::Acquire) {
+            err = Some("erreur interne, notée dans le journal".into());
+        }
         if let Some(e) = err {
             self.info(format!("Flux audio interrompu ({e}) : redémarrage"));
             self.stop_audio();
-            if self.session.audio.autostart {
-                self.last_restart_try = Some(Instant::now());
-                self.retry_delay = Duration::from_millis(500);
-            }
+            // Le son tournait : il doit revenir, même si le démarrage automatique est décoché.
+            self.last_restart_try = Some(Instant::now());
+            self.retry_delay = Duration::from_millis(500);
         }
         if !self.engine.is_running()
-            && self.session.audio.autostart
             && self.last_restart_try.is_some_and(|t| t.elapsed() > self.retry_delay)
         {
             self.last_restart_try = Some(Instant::now());
-            match self.start_audio() {
+            self.engine.exact_device = true;
+            let started = self.start_audio();
+            self.engine.exact_device = false;
+            match started {
                 Ok(()) => self.last_restart_try = None,
                 Err(e) => {
-                    // Périphérique absent : on réessaie plus calmement.
+                    // Périphérique absent : on réessaie plus calmement. Noté une seule fois.
+                    let msg = format!("Redémarrage audio impossible pour l'instant : {e:#}");
+                    if self.retry_delay < Duration::from_secs(3) {
+                        self.info(msg);
+                    } else {
+                        self.status(msg);
+                    }
                     self.retry_delay = Duration::from_secs(3);
-                    log::warn!("redémarrage audio impossible : {e:#}");
                 }
             }
         }
@@ -1474,7 +1544,10 @@ impl Rack {
             self.journal.push_back((time, msg));
         }
 
-        if self.dirty && self.last_autosave.elapsed() > Duration::from_secs(5) {
+        // Pas pendant qu'un bouton tourne : relire tous les plugins à chaque instant les gênerait.
+        let still = self.last_edit.elapsed() > Duration::from_millis(1500);
+        let since = self.last_autosave.elapsed();
+        if self.dirty && (still && since > Duration::from_secs(5) || since > Duration::from_secs(60)) {
             self.save();
         }
     }
@@ -1482,6 +1555,41 @@ impl Rack {
     pub fn schedule_restart(&mut self) {
         self.retry_delay = Duration::from_secs(3);
         self.last_restart_try = Some(Instant::now());
+    }
+
+    /// Remplace un plugin planté par un neuf, avec ses derniers réglages connus et le même
+    /// identifiant (les scènes et le MIDI le retrouvent). L'ancien reste abandonné en mémoire.
+    fn reload_crashed(&mut self, k: usize, i: usize) {
+        let old = &self.chains[k].plugins[i];
+        let (uid, entry, active) = (old.uid, old.entry.clone(), old.is_active());
+        let (bypass, mix) = (old.flags.bypass.load(Ordering::Relaxed), old.mix());
+        let (comp, ctrl) = old.get_states();
+        if active && !self.pull_from_audio(uid) {
+            self.info(format!("{} : le moteur audio ne répond pas, réessaie", entry.name));
+            return;
+        }
+        let inst = PluginInstance::load(&entry, uid).and_then(|mut inst| {
+            inst.set_states(&comp, &ctrl);
+            inst.flags.bypass.store(bypass, Ordering::Relaxed);
+            inst.set_mix(mix);
+            let slot = match &self.engine.running {
+                Some(n) => Some(inst.activate(n.sample_rate as f64, n.max_block)?),
+                None => None,
+            };
+            Ok((inst, slot))
+        });
+        match inst {
+            Ok((inst, slot)) => {
+                self.chains[k].plugins[i] = inst;
+                if let Some(s) = slot {
+                    let _ = self.engine.send(Command::Insert(self.chains[k].id, Box::new(s)));
+                    self.send_order(k);
+                }
+                self.update_alignment();
+                self.info(format!("{} rechargé avec ses réglages", entry.name));
+            }
+            Err(e) => self.info(format!("{} ne se recharge pas ({e:#})", entry.name)),
+        }
     }
 
     fn reactivate(&mut self, k: usize, i: usize) {
@@ -1577,7 +1685,6 @@ mod rack_tests {
 
     #[test]
     fn racks_are_added_routed_and_removed() {
-        std::env::set_var("GAUDIO_RACK_LIVE_PROFIL", std::env::temp_dir().join(format!("grl-racks-{}", std::process::id())));
         let mut rack = Rack::new(Session::default());
         assert_eq!(rack.chains.len(), 8, "une session neuve a 8 racks");
         assert_eq!(rack.session.racks[0].name, "Rack 1");
@@ -1644,15 +1751,11 @@ mod rack_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vst::module;
 
     #[test]
     fn snapshots_capture_and_recall() {
-        let Ok(p) = std::env::var("RACKLIVE_TEST_PLUGIN") else { return };
-        let entry = module::load(std::path::Path::new(&p)).unwrap().classes().remove(0);
+        let entry = crate::vst::essai::gain();
         let mut rack = Rack::new(Session::default());
-        // Pas de sauvegarde disque pendant le test.
-        std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join("racklive-test"));
         rack.add_plugin(&entry).unwrap();
         rack.add_plugin(&entry).unwrap();
         let gain = |r: &Rack, i: usize| f64::from_le_bytes(r.chains[0].plugins[i].get_states().0[..8].try_into().unwrap());
@@ -1717,15 +1820,13 @@ mod tests {
 
 #[cfg(test)]
 mod cid_tests {
-    use crate::vst::module;
     use crate::vst::plugin::PluginInstance;
 
     /// moduleinfo.json peut écrire l'identifiant dans l'ordre « COM » :
     /// le plugin doit se charger dans les deux cas.
     #[test]
     fn loads_with_raw_or_com_ordered_cid() {
-        let Ok(p) = std::env::var("RACKLIVE_TEST_PLUGIN") else { return };
-        let mut e = module::load(std::path::Path::new(&p)).unwrap().classes().remove(0);
+        let mut e = crate::vst::essai::gain();
         assert!(PluginInstance::load(&e, 1).is_ok());
         let raw = crate::vst::hex_to_tuid(&e.cid).unwrap();
         e.cid = crate::vst::tuid_to_hex(&crate::vst::com_swapped(&raw));
@@ -1736,7 +1837,7 @@ mod cid_tests {
 #[cfg(test)]
 mod stress {
     use super::*;
-    use crate::vst::module;
+    use crate::vst::essai;
     use std::sync::atomic::Ordering;
 
     /// Générateur pseudo-aléatoire déterministe (rejouable à l'identique).
@@ -1767,11 +1868,9 @@ mod stress {
     /// Des milliers d'opérations aléatoires pendant que le thread audio tourne.
     #[test]
     fn random_operations_while_audio_runs() {
-        let Ok(p) = std::env::var("RACKLIVE_TEST_PLUGIN") else { return };
         let ops: usize = std::env::var("RACKLIVE_STRESS_OPS").ok().and_then(|v| v.parse().ok()).unwrap_or(3000);
         let seed: u64 = std::env::var("RACKLIVE_STRESS_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(42);
-        std::env::set_var("XDG_CONFIG_HOME", std::env::temp_dir().join(format!("racklive-stress-{seed}")));
-        let entry = module::load(std::path::Path::new(&p)).unwrap().classes().remove(0);
+        let entry = crate::vst::essai::gain();
         let mut rack = Rack::new(Session::default());
         rack.add_plugin(&entry).unwrap();
         rack.start_fake();
@@ -1838,5 +1937,193 @@ mod stress {
             }
         }
         eprintln!("graine {seed} : opérations {counts:?}, {cbs} callbacks audio, racks à la fin : {}", rack.chains.len());
+    }
+    // --- Accidents ---
+
+    fn saved_state(rack: &Rack, i: usize) -> f64 {
+        f64::from_le_bytes(unb64(&rack.session.racks[0].slots[i].comp)[..8].try_into().unwrap())
+    }
+
+    /// Un plugin plante pendant la sauvegarde : ses derniers réglages restent, les autres sont sauvés.
+    #[test]
+    fn crash_while_saving_loses_nothing() {
+        let entry = essai::gain();
+        let mut rack = Rack::new(Session::default());
+        rack.add_plugin(&entry).unwrap();
+        rack.add_plugin(&entry).unwrap();
+        rack.chains[0].plugins[0].set_states(&essai::state(0.7, essai::ON_GET_STATE), &[]);
+        rack.chains[0].plugins[1].set_states(&essai::state(0.2, 0), &[]);
+        for _ in 0..2 {
+            rack.save();
+            assert_eq!((saved_state(&rack, 0), saved_state(&rack, 1)), (0.7, 0.2));
+        }
+        assert!(rack.chains[0].plugins[0].flags.crashed());
+        rack.tick();
+        assert!(rack.journal.iter().any(|(_, m)| m.contains("a planté (accès mémoire interdit)")), "noté dans le journal");
+        // Une scène rappelée pendant ce temps garde ses réglages pour le rechargement.
+        rack.chains[0].plugins[0].set_states(&essai::state(0.4, 0), &[]);
+        rack.save();
+        assert_eq!(saved_state(&rack, 0), 0.4);
+        drop(rack);
+        assert_eq!(essai::calls_after_crash(), 0);
+    }
+
+    /// Un plugin qui plante au chargement est mis de côté, sans bloquer la session.
+    #[test]
+    fn crash_on_load_is_set_aside_and_kept_in_the_session() {
+        let mut rack = Rack::new(Session::default());
+        rack.add_plugin(&essai::gain()).unwrap();
+        assert!(rack.add_plugin(&essai::crash_on_load()).is_err(), "à l'ajout : refusé avec un message");
+        let mut slots = rack.session.racks[0].slots.clone();
+        slots.insert(0, SlotConfig { uid: 77, entry: essai::crash_on_load(), ..slots[0].clone() });
+        let mut session = rack.session.clone();
+        session.racks[0].slots = slots;
+        let mut rack = Rack::new(session);
+        rack.restore();
+        assert_eq!(rack.chains[0].plugins.len(), 1, "l'autre est bien là");
+        rack.save();
+        assert_eq!(rack.session.racks[0].slots[0].uid, 77, "celui qui plante reste dans la session, à sa place");
+        assert_eq!(rack.session.racks[0].slots.len(), 2);
+    }
+
+    /// RÉESSAYER sur un plugin planté : il est rechargé à neuf, avec ses réglages, et rejoue.
+    #[test]
+    fn retry_reloads_a_crashed_plugin_with_its_settings() {
+        let entry = essai::gain();
+        let mut rack = Rack::new(Session::default());
+        rack.add_plugin(&entry).unwrap();
+        rack.add_plugin(&entry).unwrap();
+        rack.chains[0].plugins[0].set_states(&essai::state(0.3, 0), &[]);
+        rack.start_fake();
+        rack.save();
+        let uid = rack.chains[0].plugins[0].uid;
+        let _ = rack.chains[0].plugins[0].shared.to_audio.lock().push((essai::TRAP_PARAM, essai::trap_value(essai::NULL_READ)));
+        let wait = |what: &str, f: &dyn Fn() -> bool| {
+            let t0 = Instant::now();
+            while !f() {
+                assert!(t0.elapsed() < Duration::from_secs(5), "{what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let flags = rack.chains[0].plugins[0].flags.clone();
+        wait("le plugin aurait dû planter", &|| flags.crashed());
+        rack.tick();
+        rack.reset_fault(0, 0);
+        let p = &rack.chains[0].plugins[0];
+        assert_eq!(p.uid, uid, "les scènes et le MIDI le retrouvent");
+        assert!(!p.flags.crashed() && !p.flags.faulted.load(Ordering::Relaxed));
+        assert_eq!(f64::from_le_bytes(p.get_states().0[..8].try_into().unwrap()), 0.3);
+        let flags = p.flags.clone();
+        wait("il devrait rejouer", &|| flags.process_calls.load(Ordering::Relaxed) > 5);
+        assert!(rack.engine.stop_fake());
+    }
+
+    /// Un bouton tourné dans la fenêtre d'un plugin est sauvegardé tout seul.
+    #[test]
+    fn a_knob_turned_in_a_plugin_window_is_saved() {
+        use vst3::Steinberg::Vst::IComponentHandlerTrait;
+        let mut rack = Rack::new(Session::default());
+        rack.add_plugin(&essai::gain()).unwrap();
+        rack.tick();
+        assert!(!rack.dirty);
+        let shared = rack.chains[0].plugins[0].shared.clone();
+        unsafe { crate::vst::host_objects::ComponentHandler { shared }.performEdit(0, 0.25) };
+        rack.last_autosave = Instant::now() - Duration::from_secs(30);
+        rack.tick();
+        assert!(rack.dirty, "à sauver, mais pas pendant que le bouton tourne");
+        rack.last_edit = Instant::now() - Duration::from_secs(3);
+        rack.tick();
+        assert!(!rack.dirty, "sauvé dès que ça ne bouge plus");
+    }
+    /// Carte débranchée en plein concert, démarrage automatique ou non : Rack Live réessaie
+    /// jusqu'à son retour. L'utilisateur qui arrête le son lui-même n'est pas contredit.
+    #[test]
+    fn a_lost_card_is_retried_until_the_user_stops() {
+        for internal in [false, true] {
+            let mut rack = Rack::new(Session::default());
+            rack.session.audio.host = "Carte d'essai".into(); // aucun vrai pilote ne s'ouvre
+            rack.session.audio.autostart = false;
+            rack.add_plugin(&essai::gain()).unwrap();
+            rack.start_fake();
+            if internal {
+                rack.engine.meters.broken.store(true, Ordering::Release);
+            } else {
+                *rack.engine.error.lock() = Some("débranchée".into());
+            }
+            rack.tick();
+            assert!(!rack.engine.is_running());
+            assert!(rack.journal.iter().any(|(_, m)| m.starts_with("Flux audio interrompu")));
+            for _ in 0..3 {
+                assert!(rack.last_restart_try.is_some(), "un nouvel essai est prévu");
+                rack.last_restart_try = Some(Instant::now() - Duration::from_secs(10));
+                rack.tick();
+            }
+            assert_eq!(rack.retry_delay, Duration::from_secs(3));
+            assert!(!rack.engine.meters.broken.load(Ordering::Relaxed), "remis à zéro");
+            rack.stop_by_user();
+            assert!(rack.last_restart_try.is_none());
+        }
+    }
+    /// Un plugin gèle Rack Live en se chargeant, l'utilisateur finit la tâche et rouvre : sans
+    /// cela, le même plugin regèlerait tout, et Rack Live ne s'ouvrirait plus jamais.
+    #[test]
+    fn a_plugin_that_froze_the_loading_is_left_out_at_the_next_launch() {
+        let mut rack = Rack::new(Session::default());
+        rack.add_plugin(&essai::gain()).unwrap();
+        rack.add_plugin(&essai::gain()).unwrap();
+        let (frozen, fine) = (rack.chains[0].plugins[0].uid, rack.chains[0].plugins[1].uid);
+        rack.save();
+        let saved = rack.session.clone();
+        crate::gardien::pretend(Some(crate::gardien::Resume {
+            count: 0,
+            doing: crate::gardien::Doing { plugin: Some(frozen), ..Default::default() },
+            crash: None,
+        }));
+        let mut again = Rack::new(saved);
+        again.begin_restore();
+        while again.restore_step() > 0 {}
+        crate::gardien::pretend(None);
+        assert_eq!(again.chains[0].plugins.iter().map(|p| p.uid).collect::<Vec<_>>(), [fine], "l'autre plugin est là");
+        assert!(again.journal.iter().any(|(_, m)| m.contains("mis de côté")));
+        again.save();
+        assert_eq!(again.session.racks[0].slots.iter().map(|s| s.uid).collect::<Vec<_>>(), [frozen, fine], "gardé dans la session, à sa place");
+    }
+
+    /// Disque plein ou dossier refusé : l'ancienne session reste, et Rack Live réessaie.
+    #[test]
+    fn a_failed_save_is_retried() {
+        let mut rack = Rack::new(Session::default());
+        rack.save();
+        let p = session::session_path();
+        let before = std::fs::read(&p).unwrap();
+        let wall = p.with_extension("json.tmp");
+        std::fs::create_dir(&wall).unwrap(); // un dossier à la place du fichier : écriture impossible
+        rack.session.racks[0].name = "Chant".into();
+        for _ in 0..3 {
+            rack.save();
+        }
+        assert_eq!(std::fs::read(&p).unwrap(), before, "l'ancienne session est intacte");
+        let told = rack.journal.iter().filter(|(_, m)| m.starts_with("Échec de la sauvegarde")).count();
+        assert_eq!(told, 1, "dit une fois, pas à chaque essai");
+        std::fs::remove_dir(&wall).unwrap();
+        rack.last_edit = Instant::now() - Duration::from_secs(60);
+        rack.last_autosave = Instant::now() - Duration::from_secs(20);
+        rack.tick();
+        assert_eq!(session::read_json::<Session>(&p).unwrap().racks[0].name, "Chant", "sauvé dès que c'est possible");
+    }
+
+    /// À lancer seul (`--ignored`) : un plugin qui ne rend jamais la main est repéré.
+    #[test]
+    #[ignore]
+    fn a_plugin_that_never_returns_is_seen() {
+        let mut rack = Rack::new(Session::default());
+        rack.add_plugin(&essai::gain()).unwrap();
+        rack.start_fake();
+        let uid = rack.chains[0].plugins[0].uid;
+        assert_eq!(crate::gardien::watch_for(Duration::from_millis(500)), None, "tout va bien");
+        let _ = rack.chains[0].plugins[0].shared.to_audio.lock().push((essai::TRAP_PARAM, essai::trap_value(essai::STUCK)));
+        assert_eq!(crate::gardien::watch_for(Duration::from_secs(8)), Some(uid));
+        essai::release_stuck();
+        assert!(rack.engine.stop_fake());
     }
 }

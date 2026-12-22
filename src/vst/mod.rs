@@ -1,5 +1,8 @@
 //! Hébergement VST3 : chargement des modules, objets côté hôte, instances de plugins.
 
+#[cfg(test)]
+pub mod essai;
+pub mod garde;
 pub mod host_objects;
 pub mod module;
 pub mod plugin;

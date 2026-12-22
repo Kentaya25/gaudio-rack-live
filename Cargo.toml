@@ -40,8 +40,13 @@ gaudio-micro = { path = "micro" }
 windows-sys = { version = "0.60", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Console",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Kernel",
+    "Win32_System_Memory",
+    "Win32_System_IO",
     "Win32_System_LibraryLoader",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
@@ -49,12 +54,15 @@ windows-sys = { version = "0.60", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[build-dependencies]
+# Garde-fou en C autour des plugins (src/vst/garde.c).
+cc = "1"
+
 [profile.release]
 opt-level = 3
 lto = "thin"
 codegen-units = 1
-# Un plugin qui panique ne doit pas emporter le moteur : on garde l'unwinding
-# pour pouvoir isoler les erreurs Rust. (Les plantages C++ d'un plugin, eux,
-# ne peuvent pas être rattrapés dans le même processus.)
+# On garde l'unwinding pour rattraper une erreur Rust dans le fil audio.
+# Les plantages des plugins, eux, sont rattrapés par src/vst/garde.c.
 panic = "unwind"
 debug = 1
