@@ -400,6 +400,10 @@ pub fn config_dir() -> PathBuf {
         let _ = std::fs::create_dir_all(&d);
         return d;
     }
+    // Essais automatiques : jamais dans les vrais réglages.
+    #[cfg(test)]
+    let base = std::env::temp_dir().join(format!("grl-essais-{}-{:?}", std::process::id(), std::thread::current().id()));
+    #[cfg(not(test))]
     let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
     let d = base.join("Gaudio Rack Live");
     adopt_previous(&base.join("RackLive"), &d);
@@ -704,18 +708,85 @@ pub fn unb64(s: &str) -> Vec<u8> {
     base64::engine::general_purpose::STANDARD.decode(s).unwrap_or_default()
 }
 
-/// Écriture atomique : fichier temporaire puis renommage, avec copie de secours.
+/// Écriture à l'épreuve des coupures de courant : fichier temporaire, écrit jusque sur le disque
+/// (et pas seulement dans la mémoire de Windows), puis renommage. L'ancien fichier devient la
+/// copie de secours, sauf s'il est abîmé. Rien n'est écrit si rien n'a changé.
 pub fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    use std::io::Write as _;
+    let data = serde_json::to_vec_pretty(value)?;
+    let old = std::fs::read(path).unwrap_or_default();
+    if old == data {
+        return Ok(());
+    }
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(value)?)?;
-    if path.exists() {
-        let _ = std::fs::copy(path, path.with_extension("json.bak"));
+    let written = std::fs::File::create(&tmp).and_then(|mut f| {
+        f.write_all(&data)?;
+        f.sync_all()
+    });
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    // Un fichier coupé en route finit par des zéros ou au milieu d'une phrase.
+    let whole = matches!((old.first(), old.last()), (Some(b'{'), Some(b'}')) | (Some(b'['), Some(b']')));
+    if whole {
+        let _ = std::fs::write(path.with_extension("json.bak"), &old);
     }
     std::fs::rename(&tmp, path)?;
     Ok(())
 }
 
+/// La session enregistrée. Illisible (et sa copie de secours aussi) : gardée à part, car la
+/// prochaine sauvegarde l'écraserait.
+pub fn load_session() -> Option<Session> {
+    let p = session_path();
+    let s = read_json(&p);
+    if s.is_none() && p.exists() {
+        let _ = std::fs::copy(&p, p.with_file_name("session.illisible.json"));
+    }
+    s
+}
+
 pub fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
     let try_read = |p: &Path| std::fs::read(p).ok().and_then(|b| serde_json::from_slice::<T>(&b).ok());
     try_read(path).or_else(|| try_read(&path.with_extension("json.bak")))
+}
+
+#[cfg(test)]
+mod file_tests {
+    use super::*;
+
+    /// Session et secours illisibles : on repart à neuf, mais les fichiers sont gardés à part.
+    #[test]
+    fn an_unreadable_session_is_kept_aside() {
+        let p = session_path();
+        assert!(load_session().is_none(), "premier lancement");
+        assert!(!p.with_file_name("session.illisible.json").exists());
+        std::fs::write(&p, b"{ \"racks\": [").unwrap();
+        assert!(load_session().is_none());
+        assert_eq!(std::fs::read(p.with_file_name("session.illisible.json")).unwrap(), b"{ \"racks\": [");
+        write_json(&p, &Session::default()).unwrap();
+        assert!(load_session().is_some());
+    }
+
+    /// Après une coupure de courant, un fichier peut revenir rempli de zéros : la copie de
+    /// secours, elle, est bonne, et ne doit pas être écrasée par le fichier abîmé.
+    #[test]
+    fn a_damaged_file_never_replaces_the_good_backup() {
+        let dir = std::env::temp_dir().join(format!("grl-secours-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("session.json");
+        let bak = p.with_extension("json.bak");
+        write_json(&p, &vec![1]).unwrap();
+        write_json(&p, &vec![2]).unwrap();
+        assert_eq!(read_json::<Vec<i32>>(&bak), Some(vec![1]));
+        for damaged in [&[0u8; 40][..], b"", b"[2, "] {
+            std::fs::write(&p, damaged).unwrap();
+            assert_eq!(read_json::<Vec<i32>>(&p), Some(vec![1]), "la copie de secours prend le relais");
+            write_json(&p, &vec![3]).unwrap();
+            assert_eq!(std::fs::read(&bak).unwrap(), serde_json::to_vec_pretty(&vec![1]).unwrap(), "secours intact");
+            assert_eq!(read_json::<Vec<i32>>(&p), Some(vec![3]));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

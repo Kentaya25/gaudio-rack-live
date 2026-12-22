@@ -65,6 +65,8 @@ pub struct Rack {
     retry_delay: Duration,
     last_autosave: Instant,
     dirty: bool,
+    /// La dernière sauvegarde a échoué (déjà dit à l'utilisateur).
+    save_failed: bool,
     /// Plugins de la session encore à recharger (rechargement progressif au démarrage), avec leur rack.
     restore_queue: std::collections::VecDeque<(u64, SlotConfig)>,
     pub restore_total: usize,
@@ -166,6 +168,7 @@ impl Rack {
             retry_delay: Duration::from_secs(3),
             last_autosave: Instant::now(),
             dirty: false,
+            save_failed: false,
             restore_queue: Default::default(),
             restore_total: 0,
             micros: Vec::new(),
@@ -364,10 +367,15 @@ impl Rack {
                 .collect();
         }
         self.session.slots.clear();
-        if let Err(e) = session::write_json(&session::session_path(), &self.session) {
-            self.info(format!("Échec de la sauvegarde : {e:#}"));
+        // Échec (disque plein…) : l'ancienne session reste, et on réessaie.
+        let failed = session::write_json(&session::session_path(), &self.session).err();
+        self.dirty = failed.is_some();
+        match (failed, self.save_failed) {
+            (Some(e), false) => self.info(format!("Échec de la sauvegarde : {e:#}. Rack Live réessaie")),
+            (None, true) => self.info("Sauvegarde rétablie"),
+            _ => {}
         }
-        self.dirty = false;
+        self.save_failed = self.dirty;
         self.last_autosave = Instant::now();
     }
 

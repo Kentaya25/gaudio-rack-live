@@ -14,7 +14,7 @@ use crate::midi::{self, MidiIn};
 use std::collections::HashMap;
 use std::time::Instant;
 use crate::rack::Rack;
-use crate::session::{self, OutPair, Scope, Session};
+use crate::session::{self, OutPair, Scope};
 use crate::vst::module::ClassEntry;
 use crate::vst::scan::{self, PluginCache, ScanEvent};
 
@@ -244,9 +244,9 @@ fn window_handle(cc: &eframe::CreationContext<'_>) -> Option<isize> {
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> App {
         theme::install(&cc.egui_ctx);
-        let first_launch = !session::session_path().exists();
-        let sess: Session = session::read_json(&session::session_path()).unwrap_or_default();
-        let mut sess = sess;
+        let saved = session::load_session();
+        let first_launch = saved.is_none();
+        let mut sess = saved.unwrap_or_default();
         sess.migrate_midi();
         let mut rack = Rack::new(sess);
         let abrupt = crate::journal::previous_run_ended_abruptly();
