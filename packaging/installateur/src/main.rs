@@ -112,15 +112,25 @@ fn start_menu_link() -> Result<PathBuf, String> {
     Ok(env_dir("APPDATA")?.join(r"Microsoft\Windows\Start Menu\Programs").join(format!("{NAME}.lnk")))
 }
 
+/// Outil de Windows, par son chemin complet et sans fenêtre noire. Par son seul nom, un faux programme
+/// posé à côté de l'installateur (dans Téléchargements) serait lancé à sa place.
+fn tool(name: &str) -> Command {
+    let windows = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let sys = windows.join("System32");
+    let exe = if name == "powershell" { sys.join(r"WindowsPowerShell\v1.0\powershell.exe") } else { sys.join(format!("{name}.exe")) };
+    let mut c = Command::new(exe);
+    c.creation_flags(CREATE_NO_WINDOW);
+    c
+}
+
 fn close_app() {
     close_exe(APP_EXE);
 }
 
 /// Un programme de ce nom tourne-t-il ? (`tasklist` ne cite le nom que s'il le trouve.)
 fn running(exe: &str) -> bool {
-    Command::new("tasklist")
+    tool("tasklist")
         .args(["/FI", &format!("IMAGENAME eq {exe}"), "/NH", "/FO", "CSV"])
-        .creation_flags(CREATE_NO_WINDOW)
         .output()
         .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(exe))
 }
@@ -189,11 +199,11 @@ fn close_exe(exe: &str) {
         return;
     }
     let taskkill = |force: bool| {
-        let mut c = Command::new("taskkill");
+        let mut c = tool("taskkill");
         if force {
             c.arg("/F");
         }
-        let _ = c.args(["/IM", exe]).creation_flags(CREATE_NO_WINDOW).output();
+        let _ = c.args(["/IM", exe]).output();
     };
     if !ask_to_close(exe) {
         taskkill(false);
@@ -219,9 +229,8 @@ fn shortcut(link: &Path, target: &Path) -> Result<(), String> {
         ps(target),
         ps(target.parent().unwrap_or(target)),
     );
-    let out = Command::new("powershell")
+    let out = tool("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|e| format!("raccourci : {e}"))?;
     out.status.success().then_some(()).ok_or_else(|| format!("raccourci : {}", String::from_utf8_lossy(&out.stderr).trim()))
@@ -319,7 +328,7 @@ fn remove_windows_mics(dir: &Path) -> Result<(), String> {
     );
     let app = dir.join(APP_EXE).display().to_string().replace('\'', "''");
     let script = format!("Start-Process -FilePath '{app}' -ArgumentList '--micro','tout-retirer' -Verb RunAs -Wait");
-    let _ = Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", &script]).creation_flags(CREATE_NO_WINDOW).output();
+    let _ = tool("powershell").args(["-NoProfile", "-NonInteractive", "-Command", &script]).output();
     if windows_mics_installed() {
         return Err("les Micros Windows sont toujours en place, rien n'a été désinstallé. Relance la désinstallation et réponds Oui à la demande de Windows.".into());
     }
@@ -346,9 +355,8 @@ fn uninstall() -> Result<(), String> {
         }
     }
     // L'exe en cours ne peut pas s'effacer lui-même : un cmd détaché finit le travail.
-    let _ = Command::new("cmd")
-        .raw_arg(format!("/c ping -n 3 127.0.0.1 >nul & rmdir /s /q \"{}\"", dir.display()))
-        .creation_flags(CREATE_NO_WINDOW)
+    let _ = tool("cmd")
+        .raw_arg(format!("/c %SystemRoot%\\System32\\ping -n 3 127.0.0.1 >nul & rmdir /s /q \"{}\"", dir.display()))
         .spawn();
     message("Gaudio Rack Live est désinstallé.", MB_OK | MB_ICONINFORMATION);
     Ok(())
@@ -356,6 +364,29 @@ fn uninstall() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    /// Lancé depuis Téléchargements, l'installateur ne doit pas exécuter un faux `tasklist.exe` posé à
+    /// côté de lui. L'essai se copie dans un dossier piégé et s'y relance.
+    #[test]
+    fn un_faux_outil_pose_a_cote_n_est_pas_lance() {
+        if std::env::var_os("ESSAI_PIEGE").is_some() {
+            // Dans le dossier piégé : le vrai `tasklist` voit ce programme tourner, le faux non.
+            assert!(super::running("essai-piege.exe"), "faux tasklist lancé");
+            return;
+        }
+        let d = std::env::temp_dir().join(format!("grl-piege-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let copie = d.join("essai-piege.exe");
+        std::fs::copy(std::env::current_exe().unwrap(), &copie).unwrap();
+        std::fs::copy(r"C:\Windows\System32\hostname.exe", d.join("tasklist.exe")).unwrap();
+        let s = super::Command::new(&copie)
+            .args(["un_faux_outil", "--test-threads=1"])
+            .env("ESSAI_PIEGE", "1")
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+        assert!(s.status.success(), "{}", String::from_utf8_lossy(&s.stdout));
+    }
+
     /// Essai à la main : `ESSAI_EXE="Essai Fermeture.exe" cargo test -- --ignored`, avec une copie de
     /// Rack Live lancée sous ce nom (profil d'essai). Ne touche jamais au vrai Rack Live.
     #[test]

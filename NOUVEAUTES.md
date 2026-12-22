@@ -18,6 +18,8 @@
 - **Coupure de courant** : la session est écrite jusque sur le disque, et un fichier abîmé ne remplace
   plus la copie de secours. Disque plein : Rack Live le dit, garde l'ancienne session et réessaie.
 - Le journal nomme le plugin responsable d'un plantage.
+- Sécurité : l'installateur n'utilise que les vrais outils de Windows, jamais un programme du même nom
+  posé à côté de lui dans Téléchargements.
 
 ## Version 0.9.2 : toutes les sorties, et le nombre de racks que tu veux
 
