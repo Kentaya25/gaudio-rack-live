@@ -15,6 +15,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: mac-${{ hashFiles('Cargo.lock') }}
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal --no-self-update && rustup default stable
+      - name: Compiler Rack Live
+        run: cargo build --release --locked
+      - name: Tous les essais
+        run: cargo test --release --workspace --locked
+      - name: Longue séance (2 heures simulées)
+        run: cargo test --release --locked endurance -- --nocapture
+        env:
+          RACKLIVE_ENDURANCE_HEURES: "2"
+
   windows:
     runs-on: windows-latest
     timeout-minutes: 45
