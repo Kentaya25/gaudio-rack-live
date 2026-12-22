@@ -70,6 +70,8 @@ pub struct Rack {
     pub restore_total: usize,
     /// Micros Windows installés sur cet ordinateur (sorties pour Discord, OBS, jeux).
     pub micros: Vec<MicroLive>,
+    /// Tranches de sortie au dernier passage (voir `sync_outputs`).
+    strips: Vec<OutPair>,
 }
 
 /// Un Micro Windows installé et son lien avec le moteur.
@@ -167,7 +169,9 @@ impl Rack {
             restore_queue: Default::default(),
             restore_total: 0,
             micros: Vec::new(),
+            strips: Vec::new(),
         };
+        r.strips = r.session.strips();
         r.relire_micros();
         for k in 0..r.chains.len() {
             r.apply_rack_controls(k);
@@ -378,15 +382,25 @@ impl Rack {
             attempts.push(AudioSettings { buffer: 0, ..settings.clone() });
         }
         let mut last_err = anyhow!("aucun essai");
-        for (k, s) in attempts.into_iter().enumerate() {
-            match self.try_start(&s) {
-                Ok(()) => {
-                    if k > 0 {
-                        self.info("Le pilote a refusé la taille de tampon demandée : tampon automatique utilisé");
+        // Tous les canaux de la carte ; si le pilote ne veut pas, seulement ceux des racks.
+        for few in [false, true] {
+            if few && !self.engine.extra_channels {
+                break;
+            }
+            self.engine.few_channels = few;
+            for (k, s) in attempts.iter().enumerate() {
+                match self.try_start(s) {
+                    Ok(()) => {
+                        if few {
+                            self.info("Le pilote a refusé d'ouvrir tous ses canaux : seuls ceux des racks sont ouverts");
+                        }
+                        if k > 0 {
+                            self.info("Le pilote a refusé la taille de tampon demandée : tampon automatique utilisé");
+                        }
+                        return Ok(());
                     }
-                    return Ok(());
+                    Err(e) => last_err = e,
                 }
-                Err(e) => last_err = e,
             }
         }
         Err(last_err)
@@ -600,6 +614,7 @@ impl Rack {
 
     /// Recalcule la latence de chaque rack et les retards d'alignement ; envoie ceux qui ont changé.
     fn update_alignment(&mut self) {
+        self.sync_outputs();
         let lat: Vec<u32> = self
             .chains
             .iter()
@@ -883,10 +898,9 @@ impl Rack {
         let name = cfg.name.clone();
         cfg.in_l = input.0;
         cfg.in_r = input.1;
-        cfg.outs = outs.into_iter().take(MAX_OUTS).collect();
-        let keep = cfg.outs.clone();
-        cfg.out_levels.retain(|(p, _)| keep.contains(p));
+        cfg.set_outs(outs.into_iter().take(MAX_OUTS).collect());
         self.apply_rack_controls(k);
+        self.sync_outputs();
         self.mark_dirty();
         if wake {
             self.update_alignment();
@@ -922,7 +936,17 @@ impl Rack {
         self.mark_dirty();
     }
 
-    /// Niveau envoyé par le rack `k` vers la sortie `o` (dB, -60 = rien).
+    /// Après un changement de branchement : les tranches de sortie qui changent de forme gardent
+    /// leur volume et leur coupure.
+    fn sync_outputs(&mut self) {
+        let now = self.session.strips();
+        if now != self.strips {
+            let before = std::mem::replace(&mut self.strips, now);
+            self.session.carry_outputs(&before);
+            self.apply_outputs();
+        }
+    }
+
     /// Envoie au moteur le volume général et celui de chaque sortie réglée.
     pub fn apply_outputs(&self) {
         let c = &self.engine.controls;
@@ -931,7 +955,8 @@ impl Rack {
             c.bus_db[s].store(0.0f32.to_bits(), Ordering::Relaxed);
             c.bus_mute[s].store(false, Ordering::Relaxed);
         }
-        for o in &self.session.outputs {
+        // Seules comptent les sorties utilisées : un ancien réglage de la paire 5-6 n'agit pas sur la 5 en mono.
+        for o in self.session.strips().iter().filter_map(|o| o.level(&self.session.outputs)) {
             for ch in [o.l, o.r] {
                 if let Some(s) = crate::engine::bus_slot(ch) {
                     c.bus_db[s].store(o.db.to_bits(), Ordering::Relaxed);
@@ -973,6 +998,7 @@ impl Rack {
         self.mark_dirty();
     }
 
+    /// Niveau envoyé par le rack `k` vers la sortie `o` (dB, -60 = rien).
     pub fn set_out_level(&mut self, k: usize, o: OutPair, db: f32) {
         let Some(cfg) = self.session.racks.get_mut(k) else { return };
         cfg.set_out_db(o, db.clamp(-60.0, 12.0));

@@ -16,12 +16,20 @@ fn db(v: f32) -> String {
 }
 
 /// Niveaux « tenus » (retombée lente) pour juger de la présence d'un signal.
-#[derive(Default)]
 pub struct Diag {
     pub ch_hold: [f32; MAX_IN_CH],
     pub plug: HashMap<u64, (f32, f32)>,
+    /// Crêtes de cette image, pour les vumètres : canaux d'entrée, sortie de chaque plugin.
+    pub ch_now: Vec<f32>,
+    pub plug_now: HashMap<u64, f32>,
     running_since: Option<Instant>,
     silence_since: Option<Instant>,
+}
+
+impl Default for Diag {
+    fn default() -> Diag {
+        Diag { ch_hold: [0.0; MAX_IN_CH], plug: HashMap::new(), ch_now: Vec::new(), plug_now: HashMap::new(), running_since: None, silence_since: None }
+    }
 }
 
 /// Ce qui ne va pas sur l'entrée, avec éventuellement le canal à utiliser.
@@ -67,13 +75,19 @@ impl Diag {
     pub fn update(&mut self, rack: &Rack) {
         let m = &rack.engine.meters;
         let nch = (m.in_channels.load(Ordering::Relaxed) as usize).min(MAX_IN_CH);
+        self.ch_now.clear();
+        self.plug_now.clear();
         for c in 0..MAX_IN_CH {
             let v = if c < nch { engine::take_peak(&m.in_ch[c]) } else { 0.0 };
+            if c < nch {
+                self.ch_now.push(v);
+            }
             self.ch_hold[c] = v.max(self.ch_hold[c] * 0.993);
         }
         for p in rack.all_plugins() {
             let i = f32::from_bits(p.flags.peak_in.swap(0, Ordering::Relaxed));
             let o = f32::from_bits(p.flags.peak_out.swap(0, Ordering::Relaxed));
+            self.plug_now.insert(p.uid, o);
             let e = self.plug.entry(p.uid).or_default();
             e.0 = i.max(e.0 * 0.95);
             e.1 = o.max(e.1 * 0.95);

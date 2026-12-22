@@ -24,7 +24,7 @@ use gaudio_micro::lien::{Emetteur, Lien, RetourBrut};
 
 pub const MAX_CHAIN: usize = 64;
 /// Nombre de canaux d'entrée surveillés individuellement (diagnostic).
-pub const MAX_IN_CH: usize = 32;
+pub const MAX_IN_CH: usize = 64;
 /// Racks calculés au plus.
 pub const MAX_RACKS: usize = 64;
 /// Paires de sortie par rack.
@@ -173,7 +173,7 @@ impl Default for Meters {
             underruns: AtomicU32::new(0),
             xruns: AtomicU32::new(0),
             callbacks: AtomicU64::new(0),
-            in_ch: Default::default(),
+            in_ch: std::array::from_fn(|_| AtomicU32::new(0)),
             in_callbacks: AtomicU64::new(0),
             in_channels: AtomicU32::new(0),
             bus_peak: std::array::from_fn(|_| AtomicU32::new(0)),
@@ -293,6 +293,10 @@ pub struct Engine {
     pub controls: Arc<Controls>,
     pub error: Arc<Mutex<Option<String>>>,
     pub running: Option<Negotiated>,
+    /// N'ouvrir que les canaux demandés par les racks (le pilote a refusé de tous les ouvrir).
+    pub few_channels: bool,
+    /// Le dernier accord ouvre plus de canaux que les racks n'en demandent.
+    pub extra_channels: bool,
     /// Thread de rendu de test (remplace la carte son dans les tests).
     #[cfg(test)]
     fake: Option<(Arc<AtomicBool>, std::thread::JoinHandle<bool>)>,
@@ -404,17 +408,24 @@ fn format_rank(f: SampleFormat) -> u8 {
     }
 }
 
-/// Choisit le meilleur format pour une fréquence donnée et assez de canaux.
+/// Choisit le meilleur format pour une fréquence donnée et assez de canaux. Tous les canaux de la
+/// carte sont ouverts (un pilote ASIO en propose de 1 à N) : chaque entrée et chaque sortie peut
+/// être branchée sans relancer l'audio. `few` : seulement les canaux demandés.
 fn pick_config(
     ranges: Vec<cpal::SupportedStreamConfigRange>,
     sr: u32,
     min_channels: usize,
+    few: bool,
 ) -> Option<(u16, SampleFormat)> {
     ranges
         .into_iter()
         .filter(|r| r.min_sample_rate() <= sr && r.max_sample_rate() >= sr && r.channels() as usize >= min_channels)
         .filter(|r| format_rank(r.sample_format()) < 99)
-        .min_by_key(|r| (format_rank(r.sample_format()), r.channels()))
+        .min_by_key(|r| {
+            let c = r.channels() as usize;
+            // Au-delà de ce que l'on sait régler, le moins possible de canaux en trop.
+            (format_rank(r.sample_format()), if c <= MAX_CARD_OUT && !few { (0, MAX_CARD_OUT - c) } else { (1, c) })
+        })
         .map(|r| (r.channels(), r.sample_format()))
 }
 
@@ -428,6 +439,8 @@ impl Engine {
             controls: Arc::new(Controls::default()),
             error: Arc::new(Mutex::new(None)),
             running: None,
+            few_channels: false,
+            extra_channels: false,
             #[cfg(test)]
             fake: None,
         }
@@ -515,7 +528,9 @@ impl Engine {
 
     /// Étape 1 : vérifie les périphériques et fixe fréquence/taille de bloc.
     /// `need_in` / `need_out` : nombre de canaux que les racks utilisent.
-    pub fn negotiate(&self, s: &AudioSettings, need_in: usize, need_out: usize) -> Result<Negotiated> {
+    pub fn negotiate(&mut self, s: &AudioSettings, need_in: usize, need_out: usize) -> Result<Negotiated> {
+        let few = self.few_channels;
+        self.extra_channels = false;
         let host = host_by_name(&s.host)?;
         let mut notes = Vec::new();
         let out = find_device(&host, s.output.as_deref(), false, &mut notes)?;
@@ -525,19 +540,19 @@ impl Engine {
         // Fréquence : celle demandée, sinon (ou en « Auto ») celle du périphérique.
         let native = out.default_output_config().ok().map(|c| c.sample_rate());
         let mut sample_rate = if s.sample_rate == 0 { native.unwrap_or(48_000) } else { s.sample_rate };
-        let mut picked = pick_config(out_ranges.clone(), sample_rate, need_out);
+        let mut picked = pick_config(out_ranges.clone(), sample_rate, need_out, few);
         if picked.is_none() {
-            if let Some(rate) = native.into_iter().chain(COMMON_RATES).find(|&r| pick_config(out_ranges.clone(), r, need_out).is_some()) {
+            if let Some(rate) = native.into_iter().chain(COMMON_RATES).find(|&r| pick_config(out_ranges.clone(), r, need_out, few).is_some()) {
                 if s.sample_rate != 0 {
                     notes.push(format!("Fréquence imposée par la sortie : {rate} Hz au lieu de {} Hz", s.sample_rate));
                 }
                 sample_rate = rate;
-                picked = pick_config(out_ranges.clone(), rate, need_out);
+                picked = pick_config(out_ranges.clone(), rate, need_out, few);
             }
         }
         // Sortie avec moins de canaux que les racks n'en demandent : ceux au-delà restent muets.
         if picked.is_none() {
-            if let Some((c, f)) = pick_config(out_ranges.clone(), sample_rate, 1) {
+            if let Some((c, f)) = pick_config(out_ranges.clone(), sample_rate, 1, false) {
                 notes.push(format!("La sortie n'a que {c} canal(aux) : les racks branchés au-delà restent muets"));
                 picked = Some((c, f));
             }
@@ -563,7 +578,7 @@ impl Engine {
             let mut got = None;
             for need in [need_in, 1] {
                 for rate in rates.clone() {
-                    if let Some((c, f)) = pick_config(ranges.clone(), rate, need) {
+                    if let Some((c, f)) = pick_config(ranges.clone(), rate, need, few && need == need_in) {
                         got = Some((rate, c, f));
                         break;
                     }
@@ -594,6 +609,7 @@ impl Engine {
         // Le pilote peut livrer des blocs plus grands que demandé : on découpe
         // de toute façon en morceaux de `max_block` au maximum.
         let max_block = (s.buffer.max(512) as usize).next_power_of_two().max(1024);
+        self.extra_channels = !few && (out_channels as usize > need_out || in_channels as usize > need_in.max(1));
         Ok(Negotiated {
             out_dev: Some(out.clone()),
             in_dev,
@@ -1259,6 +1275,9 @@ impl Processor {
             for rack in self.racks.iter_mut() {
                 rack.run(&self.inbuf, tone, &mut self.bus, n, any_solo, master_mute, &self.meters, self.sample_rate);
             }
+            if self.controls.mono.load(Ordering::Relaxed) {
+                mono_pairs(&self.racks, &mut self.bus, self.out_ch, n);
+            }
             output_stage(&mut self.bus, &mut self.bus_prev, self.out_ch, n, &self.controls, &self.meters);
 
             // Micros Windows : copie pour les applis. « Tout couper » y envoie du silence, jamais le micro brut.
@@ -1283,22 +1302,35 @@ impl Processor {
     }
 }
 
-/// Étage de sortie : mono du maître, puis volume de chaque canal (muet compris) et volume général,
-/// en glissant d'un bloc à l'autre pour éviter les clics ; mesure la crête de chaque canal.
-fn output_stage(bus: &mut [Vec<f32>], prev: &mut [f32], out_ch: usize, n: usize, ctl: &Controls, meters: &Meters) {
-    if ctl.mono.load(Ordering::Relaxed) {
-        // Paires de la carte (1-2, 3-4…), puis celles des Micros Windows.
-        let pairs = |start: usize, end: usize| (start..end).step_by(2).filter(move |c| c + 1 < end);
-        for c in pairs(0, out_ch).chain(pairs(out_ch, bus.len())) {
-            let (a, b) = bus.split_at_mut(c + 1);
-            let (l, r) = (&mut a[c][..n], &mut b[0][..n]);
-            for i in 0..n {
-                let m = 0.5 * (l[i] + r[i]);
-                l[i] = m;
-                r[i] = m;
+/// Mono du maître : chaque sortie stéréo utilisée joue (gauche + droite) / 2 des deux côtés.
+/// Une sortie mono l'est déjà : sa voisine ne reçoit rien.
+fn mono_pairs(racks: &[Box<RackDsp>], bus: &mut [Vec<f32>], out_ch: usize, n: usize) {
+    let mut done = [false; BUS_SLOTS];
+    for rack in racks {
+        for &(cl, cr) in &rack.route.outs[..rack.route.n_outs] {
+            let (Some(sl), Some(sr)) = (bus_slot(cl), bus_slot(cr)) else { continue };
+            if sl == sr || done[sl] || done[sr] {
+                continue;
+            }
+            let place = |ch: usize| if ch >= MICRO_BASE { out_ch + ch - MICRO_BASE } else { ch };
+            let (a, b) = (place(cl).min(place(cr)), place(cl).max(place(cr)));
+            // Un canal absent de la carte ne doit pas tomber sur celui d'une sortie Windows.
+            if b >= bus.len() || (cl < MICRO_BASE && b >= out_ch) {
+                continue;
+            }
+            (done[sl], done[sr]) = (true, true);
+            let (head, tail) = bus.split_at_mut(b);
+            for (x, y) in head[a][..n].iter_mut().zip(tail[0][..n].iter_mut()) {
+                let m = 0.5 * (*x + *y);
+                (*x, *y) = (m, m);
             }
         }
     }
+}
+
+/// Étage de sortie : volume de chaque canal (muet compris) et volume général,
+/// en glissant d'un bloc à l'autre pour éviter les clics ; mesure la crête de chaque canal.
+fn output_stage(bus: &mut [Vec<f32>], prev: &mut [f32], out_ch: usize, n: usize, ctl: &Controls, meters: &Meters) {
     let master = gain_of(load_f32(&ctl.master_db)) * if ctl.dim.load(Ordering::Relaxed) { gain_of(DIM_DB) } else { 1.0 };
     for (c, buf) in bus.iter_mut().enumerate() {
         let slot = if c < out_ch { bus_slot(c) } else { bus_slot(MICRO_BASE + c - out_ch) };
@@ -1428,6 +1460,42 @@ mod tests {
         turn(&mut p);
         assert!(matches!(garbage.pop(), Ok(Garbage::Micro(_))), "rendu à l'interface");
         assert!(Emetteur::exclusif(lien, 48_000).is_ok(), "verrou libéré");
+    }
+
+    /// Le pilote ASIO propose de 1 à N canaux : on les ouvre tous, même si les racks en utilisent moins.
+    #[test]
+    fn every_channel_of_the_card_is_opened() {
+        let range = |c: u16, f: SampleFormat| cpal::SupportedStreamConfigRange::new(c, 48_000, 48_000, cpal::SupportedBufferSize::Unknown, f);
+        let asio: Vec<_> = (1..=32).map(|c| range(c, SampleFormat::I32)).collect();
+        assert_eq!(pick_config(asio.clone(), 48_000, 6, false), Some((32, SampleFormat::I32)));
+        assert_eq!(pick_config(asio.clone(), 48_000, 33, false), None, "pas assez de canaux");
+        assert_eq!(pick_config(asio.clone(), 44_100, 2, false), None);
+        assert_eq!(pick_config(asio, 48_000, 6, true), Some((6, SampleFormat::I32)), "secours : seulement les canaux demandés");
+        let huge: Vec<_> = (1..=400).map(|c| range(c, SampleFormat::F32)).collect();
+        assert_eq!(pick_config(huge.clone(), 48_000, 2, false), Some((128, SampleFormat::F32)));
+        assert_eq!(pick_config(huge, 48_000, 130, false), Some((130, SampleFormat::F32)));
+        let mixed = vec![range(8, SampleFormat::I16), range(2, SampleFormat::F32)];
+        assert_eq!(pick_config(mixed, 48_000, 2, false), Some((2, SampleFormat::F32)), "le format d'abord");
+    }
+
+    /// Une sortie mono reçoit (gauche + droite) / 2 sur son seul canal, Mono du maître compris.
+    #[test]
+    fn mono_output_never_reaches_its_neighbour() {
+        let (mut tx, rx) = rtrb::RingBuffer::<f32>::new(1 << 16);
+        let a = RackDsp::new(1, Arc::new(RackControls::default()), Route::new(0, 1, &[(4, 4), (0, 1)]), vec![], 1024);
+        let (mut p, _cmd, _garbage) = processor(vec![a], Some(rx), 2, 6);
+        let near = |x: f32, y: f32| (x - y).abs() < 1e-4;
+        let mut out = vec![0.0f32; 6 * 64];
+        for mono in [false, true] {
+            p.controls.mono.store(mono, Ordering::Relaxed);
+            for _ in 0..2 {
+                feed(&mut tx, 64, &[0.5, 0.1]);
+                p.callback(&mut out, 64);
+            }
+            assert!(near(out[4], 0.3), "sortie 5 : {}", out[4]);
+            assert_eq!(out[5], 0.0, "la sortie 6 reste muette (mono du maître : {mono})");
+            assert!(near(out[0], if mono { 0.3 } else { 0.5 }) && near(out[1], if mono { 0.3 } else { 0.1 }));
+        }
     }
 
     #[test]

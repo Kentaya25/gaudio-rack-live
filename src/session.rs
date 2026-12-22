@@ -75,6 +75,20 @@ pub struct OutPair {
 }
 
 impl OutPair {
+    /// Un seul canal de la carte, en mono (gauche et droite mélangées).
+    pub fn mono(c: usize) -> OutPair {
+        OutPair { l: c, r: c }
+    }
+
+    pub fn is_mono(&self) -> bool {
+        self.l == self.r
+    }
+
+    /// Les deux sorties ont-elles un canal en commun (5-6 et 5) ?
+    pub fn overlaps(&self, o: &OutPair) -> bool {
+        [self.l, self.r].iter().any(|c| *c == o.l || *c == o.r)
+    }
+
     /// Volume et coupure de cette sortie (0 dB et active si jamais réglée).
     pub fn level<'a>(&self, outputs: &'a [OutputLevel]) -> Option<&'a OutputLevel> {
         outputs.iter().find(|o| o.l == self.l && o.r == self.r)
@@ -89,6 +103,28 @@ impl OutPair {
     pub fn micro_place(&self) -> Option<usize> {
         (self.l >= MICRO_BASE).then(|| (self.l - MICRO_BASE) / 2)
     }
+}
+
+/// Branche ou débranche une sortie. Un rack envoie une paire en stéréo ou l'un de ses canaux en
+/// mono, pas les deux : la nouvelle sortie prend la place de celle qu'elle recouvre.
+pub fn toggle_out(outs: &[OutPair], o: OutPair) -> Vec<OutPair> {
+    if outs.contains(&o) {
+        return outs.iter().copied().filter(|x| *x != o).collect();
+    }
+    let mut v: Vec<OutPair> = Vec::with_capacity(outs.len() + 1);
+    let mut placed = false;
+    for x in outs {
+        if !x.overlaps(&o) {
+            v.push(*x);
+        } else if !placed {
+            v.push(o);
+            placed = true;
+        }
+    }
+    if !placed {
+        v.push(o);
+    }
+    v
 }
 
 /// Volume et coupure d'une sortie (tranches de sortie de la Console).
@@ -204,6 +240,22 @@ impl RackConfig {
     /// Niveau envoyé vers la sortie `o` (dB).
     pub fn out_db(&self, o: &OutPair) -> f32 {
         self.out_levels.iter().find(|(p, _)| p == o).map_or(0.0, |(_, d)| *d)
+    }
+
+    /// Change les sorties du rack. Une sortie qui passe de stéréo à mono (ou l'inverse) garde le
+    /// niveau envoyé : pas de saut de volume.
+    pub fn set_outs(&mut self, outs: Vec<OutPair>) {
+        let carried: Vec<(OutPair, f32)> = outs
+            .iter()
+            .filter(|o| !self.outs.contains(o))
+            .filter_map(|o| self.outs.iter().filter(|x| x.overlaps(o)).map(|x| self.out_db(x)).reduce(f32::min).map(|db| (*o, db)))
+            .collect();
+        self.outs = outs;
+        for (o, db) in carried {
+            self.set_out_db(o, db);
+        }
+        let keep = self.outs.clone();
+        self.out_levels.retain(|(p, _)| keep.contains(p));
     }
 
     pub fn set_out_db(&mut self, o: OutPair, db: f32) {
@@ -442,6 +494,40 @@ impl Session {
         }
     }
 
+    /// Sorties physiques utilisées, une par tranche de la Console : celles de la carte, puis les
+    /// sorties Windows. Un canal en mono qui fait partie d'une paire utilisée reste dans la
+    /// tranche de cette paire : c'est la même sortie de la carte.
+    pub fn strips(&self) -> Vec<OutPair> {
+        let mut all: Vec<OutPair> = Vec::new();
+        for o in self.racks.iter().flat_map(|r| &r.outs) {
+            if !all.contains(o) {
+                all.push(*o);
+            }
+        }
+        let mut v: Vec<OutPair> = all.iter().copied().filter(|o| !o.is_mono() || !all.iter().any(|x| !x.is_mono() && x.overlaps(o))).collect();
+        v.sort_by_key(|o| (o.micro_place().is_some(), o.l, o.r));
+        v
+    }
+
+    /// Les tranches de sortie ont changé (`before` : celles d'avant). Une sortie qui passe de stéréo
+    /// à mono (ou l'inverse) garde son volume et sa coupure ; entre deux volumes, le plus bas.
+    pub fn carry_outputs(&mut self, before: &[OutPair]) {
+        for o in self.strips() {
+            if before.contains(&o) {
+                continue;
+            }
+            let old: Vec<(f32, bool)> = before.iter().filter(|b| b.overlaps(&o)).map(|b| b.level(&self.outputs).map_or((0.0, false), |x| (x.db, x.mute))).collect();
+            if old.is_empty() {
+                continue;
+            }
+            let (db, mute) = (old.iter().map(|x| x.0).fold(f32::INFINITY, f32::min), old.iter().any(|x| x.1));
+            self.outputs.retain(|x| (x.l, x.r) != (o.l, o.r));
+            if db != 0.0 || mute {
+                self.outputs.push(OutputLevel { l: o.l, r: o.r, db, mute });
+            }
+        }
+    }
+
     /// Retire les assignations MIDI en double (même déclencheur, même appareil, même action).
     pub fn dedup_bindings(&mut self) {
         let mut seen = Vec::new();
@@ -515,6 +601,42 @@ mod tests {
         s.base_racks = 16;
         s.fill_base_racks();
         assert_eq!(s.racks.len(), 16);
+    }
+
+    #[test]
+    fn mono_and_stereo_replace_each_other() {
+        use super::*;
+        let (p56, m5, m6, p12) = (OutPair { l: 4, r: 5 }, OutPair::mono(4), OutPair::mono(5), OutPair { l: 0, r: 1 });
+        assert_eq!(toggle_out(&[p56, p12], m5), vec![m5, p12], "la 5 en mono prend la place de 5-6");
+        assert_eq!(toggle_out(&[m5, p12], m6), vec![m5, p12, m6], "5 et 6 en mono, ensemble");
+        assert_eq!(toggle_out(&[m5, p12, m6], p56), vec![p56, p12], "retour en stéréo");
+        assert_eq!(toggle_out(&[p56, p12], p56), vec![p12], "deuxième clic : débranchée");
+        assert_eq!(toggle_out(&[OutPair::micro(0)], m5), vec![OutPair::micro(0), m5]);
+
+        // Le niveau envoyé suit.
+        let mut r = RackConfig::new(1, "R".into(), 0, (0, 0), vec![p56, p12]);
+        r.set_out_db(p56, -10.0);
+        r.set_out_db(p12, -3.0);
+        r.set_outs(vec![m5, p12]);
+        assert_eq!((r.out_db(&m5), r.out_db(&p12), r.out_levels.len()), (-10.0, -3.0, 2));
+        r.set_outs(vec![p12]);
+        assert_eq!(r.out_levels, vec![(p12, -3.0)]);
+    }
+
+    #[test]
+    fn output_strips_are_physical_outputs() {
+        use super::*;
+        let (p56, m5, m7) = (OutPair { l: 4, r: 5 }, OutPair::mono(4), OutPair::mono(6));
+        let rack = |id: u64, outs: Vec<OutPair>| RackConfig::new(id, "R".into(), 0, (0, 0), outs);
+        let mut s = Session { racks: vec![rack(1, vec![p56, OutPair::micro(0)]), rack(2, vec![m7, m5])], ..Default::default() };
+        assert_eq!(s.strips(), vec![p56, m7, OutPair::micro(0)], "la 5 en mono est dans la tranche 5-6");
+        s.outputs = vec![OutputLevel { l: 4, r: 5, db: -12.0, mute: true }];
+        let before = s.strips();
+        s.racks[0].set_outs(vec![]);
+        s.carry_outputs(&before);
+        assert_eq!(s.strips(), vec![m5, m7]);
+        assert_eq!(m5.level(&s.outputs).map(|x| (x.db, x.mute)), Some((-12.0, true)), "même volume, toujours coupée");
+        assert!(m7.level(&s.outputs).is_none());
     }
 
     #[test]
