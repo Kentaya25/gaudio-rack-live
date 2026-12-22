@@ -1,6 +1,6 @@
 # Gaudio Rack Live — vers un vrai compagnon de live
 
-_Note de conception, 18 décembre 2026. La 0.6 est faite (0.6.1 publiée) ; le reste est la direction proposée, rien n'est codé._
+_Note de conception du 18 décembre 2026, écrite pour la 0.5 et gardée pour mémoire. Une bonne partie est faite depuis : [NOUVEAUTES.md](../NOUVEAUTES.md) dit ce qui existe, le [README](../README.md) comment s'en servir._
 
 ## 1. Où on en est (0.5)
 
