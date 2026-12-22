@@ -9,7 +9,9 @@ use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use anyhow::{anyhow, bail, Context, Result};
+#[cfg(not(target_os = "macos"))]
+use anyhow::bail;
+use anyhow::{anyhow, Context, Result};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use vst3::Steinberg::Vst::IHostApplication;

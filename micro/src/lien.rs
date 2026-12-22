@@ -197,14 +197,17 @@ impl Lien {
         self.partage().passages.load(Relaxed)
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn noter_passage(&self) {
         self.partage().passages.fetch_add(1, Relaxed);
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn prendre_propriete(&self, qui: u32) {
         self.partage().proprietaire.store(qui, Relaxed);
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn est_proprietaire(&self, qui: u32) -> bool {
         self.partage().proprietaire.load(Relaxed) == qui
     }
@@ -242,6 +245,7 @@ impl Emetteur {
         Ok(Emetteur { lien, sens: Sens::Traite, _verrou: Some(f) })
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn nouveau(lien: Arc<Lien>, sens: Sens, frequence: u32) -> Emetteur {
         lien.voie(sens).frequence.store(frequence, Relaxed);
         Emetteur { lien, sens, _verrou: None }

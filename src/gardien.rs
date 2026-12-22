@@ -8,6 +8,9 @@
 //! - `en-cours.json` : ce que l'appli faisait (son en marche, plugin en chargement) ;
 //! - `plantage.bin` : code et adresse du plantage, écrits au dernier moment.
 
+// Pas encore branché sur Mac : la relance n'y existe pas.
+#![cfg_attr(not(windows), allow(dead_code))]
+
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
