@@ -30,7 +30,8 @@ impl Drop for Owned {
 }
 
 fn owned(r: CFRef) -> Option<Owned> {
-    (!r.is_null()).then_some(Owned(r))
+    // `then`, pas `then_some` : sinon l'objet nul est créé puis libéré, et macOS arrête l'appli.
+    (!r.is_null()).then(|| Owned(r))
 }
 
 fn describe(bundle: &Path) -> Result<Owned> {

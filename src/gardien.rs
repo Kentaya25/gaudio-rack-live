@@ -561,7 +561,7 @@ mod mac {
 
         #[test]
         fn mac_a_plugin_is_found_from_an_address_inside_it() {
-            let here = span as usize;
+            let here = span as *const () as usize;
             let (start, end) = span(here).unwrap();
             assert!((start..end).contains(&(here as u64)));
             assert_eq!(place(here), start);
