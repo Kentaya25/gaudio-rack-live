@@ -7,7 +7,7 @@
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, RichText, Sense, Stroke, UiBuilder};
 
 use super::baie::{dark_button, regular, section, SEC_INK};
-use super::console::{LIT, LIT_INK, NAV_W};
+use super::console::{Menu, LIT, LIT_INK, NAV_W};
 use super::racks::{fit, ms};
 use super::ua::{self, caps, hex, Label};
 use super::{Action, App};
@@ -220,7 +220,7 @@ impl App {
     pub(super) fn routing(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let area = ui.max_rect();
         let nav = Rect::from_min_size(area.min, vec2(NAV_W, area.height()));
-        self.ua_nav(ui, nav, actions, false);
+        self.ua_nav(ui, nav, actions, Menu::Pages);
         let body = Rect::from_min_max(pos2(nav.right(), area.top()), area.max).shrink(GAP);
         let cables = self.rack.session.routing_cables;
         let head = Rect::from_min_size(body.min, vec2(body.width(), HEAD_H));

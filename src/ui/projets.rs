@@ -13,7 +13,7 @@ use anyhow::Result;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Frame, Margin, Painter, Rect, RichText, Sense, Stroke, StrokeKind, UiBuilder};
 
 use super::baie::{dark_button, regular, section};
-use super::console::{LIT, LIT_INK, NAV_W};
+use super::console::{Menu, LIT, LIT_INK, NAV_W};
 use super::racks::fit;
 use super::reglages::{card, show_file};
 use super::routage::para;
@@ -843,7 +843,7 @@ impl App {
     pub(super) fn projets_page(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let area = ui.max_rect();
         let nav = Rect::from_min_size(area.min, vec2(NAV_W, area.height()));
-        self.ua_nav(ui, nav, actions, false);
+        self.ua_nav(ui, nav, actions, Menu::Pages);
         let rest = Rect::from_min_max(pos2(nav.right(), area.top()), area.max).shrink(GAP);
         let p = ui.painter().clone();
         let t = p.text(pos2(rest.left() + 2.0, rest.top() + 20.0), Align2::LEFT_CENTER, "Projets", FontId::new(26.0, strong()), LIT);

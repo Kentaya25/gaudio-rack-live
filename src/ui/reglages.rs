@@ -5,7 +5,7 @@
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Painter, Rect, Sense, Stroke, UiBuilder};
 
 use super::baie::{dark_button, regular, section, SEC_INK};
-use super::console::{LIT, LIT_INK, NAV_W};
+use super::console::{Menu, LIT, LIT_INK, NAV_W};
 use super::racks::fit;
 use super::routage::{menu_row, para};
 use super::ua::{self, caps, hex, Label};
@@ -199,7 +199,7 @@ impl App {
         let h = area.height().max(MIN_H).max(need).floor();
         // Le menu reste en place ; seul le contenu défile quand la fenêtre est basse.
         let nav = Rect::from_min_size(area.min, vec2(NAV_W, area.height()));
-        self.ua_nav(ui, nav, actions, false);
+        self.ua_nav(ui, nav, actions, Menu::Pages);
         let content = Rect::from_min_max(pos2(nav.right(), area.top()), area.max);
         ui.scope_builder(UiBuilder::new().max_rect(content), |ui| {
             egui::ScrollArea::vertical().id_salt("reg_v").auto_shrink([false, false]).show(ui, |ui| {

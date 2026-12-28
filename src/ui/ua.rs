@@ -22,6 +22,8 @@ pub const LCD: Color32 = hex(0xEDEEF0);
 /// Petits textes sur fond noir (8 pour 1), et graduations sur le sombre.
 pub const SOFT: Color32 = hex(0xA9ADB4);
 pub const SCALE_INK: Color32 = hex(0xB6BAC0);
+/// Texte d'une ligne en train de partir (plugin qu'on fait glisser).
+pub const SEC_FADE: Color32 = hex(0x7C8086);
 /// Encre noire : sur les couleurs de rack et sur tout ce qui est allumé.
 pub const INK: Color32 = hex(0x101113);
 /// Rouge lisible sur fond sombre ou noir (« COUPER TOUT », le 0 des vumètres).
@@ -240,7 +242,12 @@ pub fn active_bar(p: &Painter, r: Rect) {
 
 /// Bouton sombre dont le texte a sa propre couleur (retirer : rouge).
 pub fn button_ink(ui: &mut egui::Ui, r: Rect, id: egui::Id, text: &str, ink: Color32, size: f32) -> Response {
-    let resp = button(ui, r, id, Label::Text(""), None, ink, true, size);
+    button_ink_on(ui, r, id, text, ink, true, size)
+}
+
+/// Le même, sur l'argent (`dark` faux) ou sur le sombre.
+pub fn button_ink_on(ui: &mut egui::Ui, r: Rect, id: egui::Id, text: &str, ink: Color32, dark: bool, size: f32) -> Response {
+    let resp = button(ui, r, id, Label::Text(""), None, ink, dark, size);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), text));
     ui.painter().text(r.center(), Align2::CENTER_CENTER, text, caps(size), ink);
     resp
@@ -506,30 +513,8 @@ pub fn fader(ui: &mut egui::Ui, r: Rect, id: egui::Id, v: &mut f32, dark: bool) 
     p.line_segment([slot.left_bottom() + vec2(1.0, 0.5), slot.right_bottom() + vec2(-1.0, 0.5)], Stroke::new(1.0, if dark { Color32::from_white_alpha(20) } else { Color32::from_white_alpha(140) }));
     let y = usable.top() + fader_pos(*v) * usable.height();
     let cap = Rect::from_min_size(pos2(r.left() + 31.0, y - CAP_H / 2.0), vec2(34.0, CAP_H));
-    p.rect_filled(cap.translate(vec2(0.0, 4.0)).expand(1.0), 4.0, Color32::from_black_alpha(90));
     let hot = resp.hovered() || resp.dragged();
-    let lift = if hot { 1.06 } else { 1.0 };
-    let g = |c: u32| {
-        let c = hex(c);
-        Color32::from_rgb((c.r() as f32 * lift).min(255.0) as u8, (c.g() as f32 * lift).min(255.0) as u8, (c.b() as f32 * lift).min(255.0) as u8)
-    };
-    vgrad(
-        p,
-        cap,
-        &[
-            (0.0, g(0xFBFBFB)),
-            (0.14, g(0xD9DADC)),
-            (0.36, g(0xA3A5A9)),
-            (0.48, g(0x6E7074)),
-            (0.495, g(0x2A2B2D)),
-            (0.505, g(0x2A2B2D)),
-            (0.52, g(0x6E7074)),
-            (0.66, g(0xB4B6B9)),
-            (0.88, g(0xE9EAEB)),
-            (1.0, g(0xC2C3C6)),
-        ],
-    );
-    p.rect_stroke(cap, 3.0, Stroke::new(1.0, Color32::from_black_alpha(90)), egui::StrokeKind::Inside);
+    chrome_cap(p, cap, hot, vec2(0.0, 4.0));
     for dy in [9.0, CAP_H - 9.0] {
         p.line_segment([pos2(cap.left() + 4.0, cap.top() + dy), pos2(cap.right() - 4.0, cap.top() + dy)], Stroke::new(1.0, Color32::from_black_alpha(64)));
     }
@@ -537,6 +522,81 @@ pub fn fader(ui: &mut egui::Ui, r: Rect, id: egui::Id, v: &mut f32, dark: bool) 
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
     }
     (changed, resp)
+}
+
+pub const HFADER_H: f32 = 46.0;
+const HCAP_W: f32 = 34.0;
+
+/// Fader couché, avec sa graduation dessous. `r` : 46 px de haut. Mêmes gestes que le fader droit :
+/// glisser, cliquer, molette ; double-clic = 0 dB.
+pub fn hfader(ui: &mut egui::Ui, r: Rect, id: egui::Id, v: &mut f32) -> (bool, Response) {
+    let (x0, usable) = (r.left() + HCAP_W / 2.0, (r.width() - HCAP_W).max(1.0));
+    let at = |db: f32| x0 + (1.0 - fader_pos(db)) * usable;
+    let resp = ui.interact(Rect::from_min_size(r.min, vec2(r.width(), 26.0)), id, Sense::click_and_drag());
+    let mut nv = *v;
+    if resp.dragged() {
+        nv = fader_db(fader_pos(nv) - resp.drag_delta().x / usable);
+    } else if resp.clicked() {
+        if let Some(pp) = resp.interact_pointer_pos() {
+            if (pp.x - at(nv)).abs() > HCAP_W / 2.0 {
+                nv = fader_db(1.0 - (pp.x - x0) / usable);
+            }
+        }
+    }
+    if resp.hovered() {
+        let scroll = wheel(ui);
+        if scroll != 0.0 {
+            nv += scroll.signum() * 0.5;
+        }
+    }
+    if resp.double_clicked() {
+        nv = 0.0;
+    }
+    nv = (nv.clamp(-60.0, 12.0) * 10.0).round() / 10.0;
+    let changed = nv != *v;
+    *v = nv;
+    let p = ui.painter();
+    well(p, Rect::from_min_max(pos2(r.left() + 8.0, r.top() + 9.0), pos2(r.right() - 8.0, r.top() + 15.0)), false);
+    // Peu de place : les repères se raréfient, le 0 et les bouts d'abord.
+    let mut placed: Vec<(f32, f32)> = Vec::new();
+    for (db, t) in [(0.0, "0"), (-60.0, "−∞"), (12.0, "+12"), (-12.0, "−12"), (-24.0, "−24"), (-6.0, "−6")] {
+        let (x, half) = (at(db), if db == 0.0 { 5.0 } else { 13.0 });
+        if placed.iter().any(|(q, h)| (q - x).abs() < half + h + 5.0) {
+            continue;
+        }
+        placed.push((x, half));
+        p.line_segment([pos2(x, r.top() + 24.0), pos2(x, r.top() + 30.0)], Stroke::new(1.0, SCALE_INK));
+        p.text(pos2(x, r.top() + 37.5), Align2::CENTER_CENTER, t, caps(if t == "−∞" { 16.0 } else { 13.0 }), SCALE_INK);
+    }
+    let cap = Rect::from_min_size(pos2(at(*v) - HCAP_W / 2.0, r.top()), vec2(HCAP_W, 24.0));
+    let hot = resp.hovered() || resp.dragged();
+    chrome_cap(p, cap, hot, vec2(0.0, 3.0));
+    if hot {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+    (changed, resp)
+}
+
+/// Capuchon chromé, un trait noir au milieu ; `shadow` : décalage de son ombre.
+fn chrome_cap(p: &Painter, cap: Rect, hot: bool, shadow: egui::Vec2) {
+    p.rect_filled(cap.translate(shadow).expand(1.0), 4.0, Color32::from_black_alpha(90));
+    let lift = if hot { 1.06 } else { 1.0 };
+    let g = |c: u32| {
+        let c = hex(c);
+        Color32::from_rgb((c.r() as f32 * lift).min(255.0) as u8, (c.g() as f32 * lift).min(255.0) as u8, (c.b() as f32 * lift).min(255.0) as u8)
+    };
+    let cap = cap.round_to_pixels(p.pixels_per_point());
+    let stops = [(0.0, 0xFBFBFB), (0.14, 0xD9DADC), (0.36, 0xA3A5A9), (0.48, 0x6E7074), (0.495, 0x2A2B2D), (0.505, 0x2A2B2D), (0.52, 0x6E7074), (0.66, 0xB4B6B9), (0.88, 0xE9EAEB), (1.0, 0xC2C3C6)].map(|(t, c)| (t, g(c)));
+    // Trois fois le même dégradé, rogné en marches d'escalier : les coins sont ronds.
+    for (dx, dy) in [(3.0, 0.0), (1.0, 1.0), (0.0, 3.0)] {
+        let q = p.with_clip_rect(cap.shrink2(vec2(dx, dy)).intersect(p.clip_rect()));
+        if cap.width() > cap.height() {
+            hgrad(&q, cap, &stops);
+        } else {
+            vgrad(&q, cap, &stops);
+        }
+    }
+    p.rect_stroke(cap, 3.0, Stroke::new(1.0, Color32::from_black_alpha(90)), egui::StrokeKind::Inside);
 }
 
 // ---------------------------------------------------------------------------

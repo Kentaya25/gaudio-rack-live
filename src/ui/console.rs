@@ -71,7 +71,7 @@ pub(super) fn duration_text(d: Duration) -> String {
     }
 }
 
-fn ms_text(samples: u32, rate: u32) -> String {
+pub(super) fn ms_text(samples: u32, rate: u32) -> String {
     if samples == 0 {
         "0 ms".into()
     } else {
@@ -326,6 +326,33 @@ impl Tag {
     }
 }
 
+/// Ce que montre le menu de gauche au-dessus des pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Menu {
+    /// Les pages seulement.
+    Pages,
+    /// Parties des tranches à afficher, boutons du rack choisi, banques.
+    Console,
+    /// Colonnes à afficher, boutons du rack choisi.
+    Rack,
+}
+
+impl Menu {
+    /// Interrupteurs « Afficher » : nom, et ce qu'ils montrent.
+    fn parts(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Menu::Pages => &[],
+            Menu::Console => &[
+                ("ENTRÉE", "le trim et la phase dans toutes les tranches"),
+                ("CHAÎNE", "la chaîne de plugins dans toutes les tranches"),
+                ("DÉPARTS", "les départs vers les sorties dans toutes les tranches"),
+                ("FADER", "le fader et le vumètre dans toutes les tranches"),
+            ],
+            Menu::Rack => &[("RACKS", "la liste des racks"), ("BIBLIO", "la bibliothèque de plugins"), ("UNITÉ", "les réglages du plugin choisi")],
+        }
+    }
+}
+
 /// Mesures du menu de gauche, de la plus aérée à la plus serrée.
 #[derive(Clone, Copy)]
 struct NavFit {
@@ -354,13 +381,13 @@ impl NavFit {
     fn column(n: usize, h: f32, gap: f32) -> f32 {
         n as f32 * h + n.saturating_sub(1) as f32 * gap
     }
-    fn need(&self, console: bool, racks: usize) -> f32 {
-        let rows = Self::bank_rows(racks);
-        let top = if !console {
+    fn need(&self, menu: Menu, racks: usize) -> f32 {
+        let rows = if menu == Menu::Console { Self::bank_rows(racks) } else { 0 };
+        let top = if menu == Menu::Pages {
             0.0
         } else {
             let banks = if rows > 0 { self.grp + self.head + Self::column(rows, self.tog, self.gap) } else { 0.0 };
-            self.head + Self::column(4, self.tog, self.gap) + self.grp + 3.0 * (self.tog + self.gap) + self.name + banks + self.grp
+            self.head + Self::column(menu.parts().len(), self.tog, self.gap) + self.grp + 3.0 * (self.tog + self.gap) + self.name + banks + self.grp
         };
         self.pad + top + self.head + Self::column(PAGES, self.page, self.gap) + self.grp + 1.0 + self.grp + self.page + self.pad
     }
@@ -558,7 +585,7 @@ impl App {
         }
     }
 
-    fn card_rate(&self) -> u32 {
+    pub(super) fn card_rate(&self) -> u32 {
         self.rack.engine.running.as_ref().map(|n| n.sample_rate).unwrap_or(self.rack.session.audio.sample_rate).max(1)
     }
 
@@ -844,7 +871,7 @@ impl App {
         ui.spacing_mut().scroll.fade.strength = 0.0;
         // Le menu part sous la barre de titre et descend jusqu'en bas.
         let nav_r = Rect::from_min_size(full.min, vec2(NAV_W, full.height()));
-        self.ua_nav(ui, nav_r, actions, true);
+        self.ua_nav(ui, nav_r, actions, Menu::Console);
         let area = Rect::from_min_max(pos2(nav_r.right(), full.top()), full.max);
         let top = self.rack.session.console_top;
         let band_h = if top == ConsoleTop::Rien { 0.0 } else { BAND_H };
@@ -1179,25 +1206,25 @@ impl App {
     // -----------------------------------------------------------------------
     // Menu de gauche
     // -----------------------------------------------------------------------
-    /// Menu de gauche : sur la Console, ce qu'on affiche et les racks ; partout, les pages en bas.
-    pub(super) fn ua_nav(&mut self, ui: &mut egui::Ui, r: Rect, actions: &mut Vec<Action>, console: bool) {
+    /// Menu de gauche : sur la Console et la page Rack, ce qu'on affiche et le rack choisi ; partout, les pages en bas.
+    pub(super) fn ua_nav(&mut self, ui: &mut egui::Ui, r: Rect, actions: &mut Vec<Action>, menu: Menu) {
         let racks = self.rack.chains.len();
-        if let Some(z) = NAV_FITS.iter().find(|z| z.need(console, racks) <= r.height() + 0.5) {
-            self.ua_nav_in(ui, r, *z, actions, console);
+        if let Some(z) = NAV_FITS.iter().find(|z| z.need(menu, racks) <= r.height() + 0.5) {
+            self.ua_nav_in(ui, r, *z, actions, menu);
             return;
         }
         // Fenêtre trop basse, même resserré (beaucoup de banques) : le menu défile.
         let z = NAV_FITS[NAV_FITS.len() - 1];
-        let need = z.need(console, racks);
+        let need = z.need(menu, racks);
         ui.painter().rect_filled(r, 0.0, hex(0x222326));
         let out = ui.scope_builder(UiBuilder::new().max_rect(r), |ui| {
             egui::ScrollArea::vertical()
-                .id_salt(("ua_nav_v", console))
+                .id_salt(("ua_nav_v", menu))
                 .auto_shrink([false, false])
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(ui, |ui| {
                     let (rr, _) = ui.allocate_exact_size(vec2(r.width(), need), Sense::hover());
-                    self.ua_nav_in(ui, rr, z, actions, console);
+                    self.ua_nav_in(ui, rr, z, actions, menu);
                 })
         });
         // Repère toujours visible à droite : on voit tout de suite que le menu continue.
@@ -1206,7 +1233,7 @@ impl App {
         ua::scroll_mark(ui.painter(), track, off, view_h, need);
     }
 
-    fn ua_nav_in(&mut self, ui: &mut egui::Ui, r: Rect, z: NavFit, actions: &mut Vec<Action>, console: bool) {
+    fn ua_nav_in(&mut self, ui: &mut egui::Ui, r: Rect, z: NavFit, actions: &mut Vec<Action>, menu: Menu) {
         let p = ui.painter().clone();
         ua::hgrad(&p, r, &[(0.0, hex(0x1E1F22)), (1.0, hex(0x26282B))]);
         p.line_segment([r.right_top(), r.right_bottom()], Stroke::new(1.0, Color32::BLACK));
@@ -1218,12 +1245,11 @@ impl App {
             }
             *y += z.head;
         };
-        if console {
+        if menu != Menu::Pages {
             let mut y = r.top() + z.pad;
             head(&mut y, "Afficher");
-            let shown = self.layout(self.ua_strips_h).shown();
-            let parts = [("ENTRÉE", "le trim et la phase"), ("CHAÎNE", "la chaîne de plugins"), ("DÉPARTS", "les départs vers les sorties"), ("FADER", "le fader et le vumètre")];
-            for (i, (t, what)) in parts.into_iter().enumerate() {
+            let shown = if menu == Menu::Console { self.layout(self.ua_strips_h).shown().to_vec() } else { self.baie_shown().to_vec() };
+            for (i, &(t, what)) in menu.parts().iter().enumerate() {
                 let rr = Rect::from_min_size(pos2(x0, y), vec2(w, z.tog));
                 let on = shown[i];
                 let resp = ui.interact(rr, egui::Id::unique(("ua_show", i)), Sense::click());
@@ -1237,8 +1263,12 @@ impl App {
                 } else {
                     ua::led_off(&p, lc, 4.5);
                 }
-                if resp.hint(format!("{} {what} dans toutes les tranches", if on { "Cacher" } else { "Afficher" })).clicked() {
-                    self.toggle_part(i);
+                if resp.hint(format!("{} {what}", if on { "Cacher" } else { "Afficher" })).clicked() {
+                    if menu == Menu::Console {
+                        self.toggle_part(i);
+                    } else {
+                        self.baie_toggle(i);
+                    }
                 }
                 y += z.tog + z.gap;
             }
@@ -1279,7 +1309,7 @@ impl App {
             }
             y += z.tog + z.grp;
             // Banques de 8 racks : un clic les amène à gauche de la Console.
-            if n > BANK {
+            if n > BANK && menu == Menu::Console {
                 head(&mut y, "Banques");
                 let bw = (w - 6.0) / 2.0;
                 // Défilé jusqu'au bout : la dernière banque est à l'écran, même si elle est courte.
@@ -1620,9 +1650,9 @@ impl App {
         let hint = if pl.faulted {
             format!("{name} : en erreur · clic : réessayer")
         } else if pl.bypass {
-            format!("{name} : contourné · clic : rallumer · double-clic : interface · clic droit : menu (retirer, monter…)")
+            format!("{name} : bypass · clic : rallumer · double-clic : interface · clic droit : menu (retirer, monter…)")
         } else {
-            format!("{name}{dosage} · clic : contourner · double-clic : interface · clic droit : dosage, retirer, monter…")
+            format!("{name}{dosage} · clic : bypass · double-clic : interface · clic droit : dosage, retirer, monter…")
         };
         let resp = resp.hint(hint);
         if self.learn_spot(&resp, Target::Bypass(pl.uid), actions) {
@@ -1647,7 +1677,7 @@ impl App {
                 actions.push(Action::Editor(k, i));
                 ui.close();
             }
-            if ui.button(if bypass { "Rallumer" } else { "Contourner" }).clicked() {
+            if ui.button(if bypass { "Rallumer" } else { "Bypass" }).clicked() {
                 actions.push(Action::Bypass(k, i, !bypass));
                 ui.close();
             }
@@ -2083,11 +2113,6 @@ fn state_cell(p: &Painter, r: Rect, tag: Option<Tag>, cpu: &str, late: &str) {
     p.text(pos2(r.right() - 9.0, y), Align2::RIGHT_CENTER, late, f, ua::INK_D);
 }
 
-/// Texte de l'afficheur d'entrée d'un rack.
-pub(super) fn input_text(cfg: &crate::session::RackConfig) -> String {
-    if cfg.has_input() { format!("ENTRÉE {}", pair_label(cfg.in_l, cfg.in_r)) } else { "ENTRÉE —".to_string() }
-}
-
 pub(super) fn input_hint(cfg: &crate::session::RackConfig) -> String {
     if !cfg.has_input() {
         "Ce rack ne reçoit aucune entrée · clic : en choisir une".to_string()
@@ -2202,12 +2227,14 @@ mod tests {
 
     #[test]
     fn the_menu_fits_every_window() {
-        let fits = |h: f32, racks: usize| NAV_FITS.iter().any(|z| z.need(true, racks) <= h - TITLE_H - INFO_H);
-        assert!(NAV_FITS[0].need(true, 8) <= 900.0 - 70.0, "aéré dès 900 px");
+        let fits = |menu: Menu, h: f32, racks: usize| NAV_FITS.iter().any(|z| z.need(menu, racks) <= h - TITLE_H - INFO_H);
+        assert!(NAV_FITS[0].need(Menu::Console, 8) <= 900.0 - 70.0, "aéré dès 900 px");
         for racks in [1, 8, 16, 24, 32] {
-            assert!(fits(640.0, racks), "640 px, {racks} racks");
+            assert!(fits(Menu::Console, 640.0, racks), "640 px, {racks} racks");
+            assert!(fits(Menu::Rack, 640.0 - FAULT_H, racks), "page Rack, 640 px avec une panne, {racks} racks");
         }
-        assert!(fits(640.0 - FAULT_H, 16), "640 px avec une panne");
+        assert!(fits(Menu::Console, 640.0 - FAULT_H, 16), "640 px avec une panne");
+        assert_eq!(NAV_FITS[0].need(Menu::Rack, 8), NAV_FITS[0].need(Menu::Rack, 32), "pas de banques sur la page Rack");
     }
 
     #[test]

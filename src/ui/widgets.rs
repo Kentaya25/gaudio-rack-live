@@ -148,6 +148,11 @@ fn focus_ring(resp: &Response) {
     p.rect_stroke(resp.rect, 4.0, Stroke::new(1.0, Color32::from_rgb(0xDC, 0xE6, 0xFF)), egui::StrokeKind::Outside);
 }
 
+/// Aide posée sans survol : pendant qu'on fait glisser quelque chose.
+pub fn set_hint(ctx: &egui::Context, text: impl Into<String>) {
+    ctx.data_mut(|d| d.insert_temp(hint_id(), text.into()));
+}
+
 /// Aide posée pendant l'image précédente (et effacée), à afficher en bas.
 pub fn take_hint(ctx: &egui::Context) -> Option<String> {
     ctx.data_mut(|d| d.remove_temp::<String>(hint_id()))

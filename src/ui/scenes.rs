@@ -9,7 +9,7 @@ use std::time::Instant;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke, UiBuilder};
 
 use super::baie::{dark_button, regular, section, COL_BG, SEC_INK};
-use super::console::{LIT, LIT_INK, NAV_W};
+use super::console::{Menu, LIT, LIT_INK, NAV_W};
 use super::racks::fit;
 use super::regie::short_trigger;
 use super::ua::{self, caps, hex, Label};
@@ -67,7 +67,7 @@ impl App {
             self.scene_since = Some((active, Instant::now()));
         }
 
-        self.ua_nav(ui, nav, actions, false);
+        self.ua_nav(ui, nav, actions, Menu::Pages);
         self.sc_left(ui, left, actions);
         self.sc_center(ui, center, actions);
         if right_w > 0.0 {

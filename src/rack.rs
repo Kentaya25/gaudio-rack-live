@@ -28,9 +28,10 @@ pub struct Chain {
     pub id: u64,
     pub plugins: Vec<PluginInstance>,
     pub controls: Arc<RackControls>,
-    /// Plugins introuvables au démarrage : gardés dans la session, jamais effacés.
     /// Plugins absents ou mis de côté, avec leur place dans la chaîne : ils restent dans la session.
     missing: Vec<(usize, SlotConfig)>,
+    /// Parmi eux, ceux dont le fichier est bien là : mis de côté après un plantage, ou refus de se charger.
+    aside: Vec<u64>,
     /// Latence de la chaîne (échantillons) et retard ajouté à chaque sortie pour l'alignement.
     pub latency: u32,
     pub delays: [u32; MAX_OUTS],
@@ -45,6 +46,7 @@ impl Chain {
             plugins: Vec::new(),
             controls: Arc::new(RackControls::default()),
             missing: Vec::new(),
+            aside: Vec::new(),
             latency: 0,
             delays: [0; MAX_OUTS],
             sent: None,
@@ -172,6 +174,55 @@ pub fn pair_label(l: usize, r: usize) -> String {
     }
 }
 
+/// Une place de la chaîne, dans l'ordre affiché : un plugin chargé (rang dans `plugins`), ou un
+/// plugin introuvable sur cet ordinateur (rang dans `missing`), dont la place est gardée.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Place {
+    Plugin(usize),
+    Missing(usize),
+}
+
+impl Chain {
+    /// Toute la chaîne, dans l'ordre affiché et enregistré.
+    pub fn places(&self) -> Vec<Place> {
+        let mut v: Vec<Place> = (0..self.plugins.len()).map(Place::Plugin).collect();
+        for (j, (at, _)) in self.missing.iter().enumerate() {
+            v.insert((*at).min(v.len()), Place::Missing(j));
+        }
+        v
+    }
+
+    pub fn uid_at(&self, p: Place) -> u64 {
+        match p {
+            Place::Plugin(i) => self.plugins[i].uid,
+            Place::Missing(j) => self.missing[j].1.uid,
+        }
+    }
+
+    /// Réglages gardés d'un plugin introuvable.
+    pub fn missing(&self, j: usize) -> &SlotConfig {
+        &self.missing[j].1
+    }
+
+    /// Son fichier est sur cet ordinateur, mais Rack Live ne l'a pas chargé cette fois.
+    pub fn is_aside(&self, uid: u64) -> bool {
+        self.aside.contains(&uid)
+    }
+
+    /// Nouvel ordre : chaque place actuelle une fois et une seule.
+    fn reorder(&mut self, order: &[Place]) {
+        let mut plugins: Vec<Option<PluginInstance>> = std::mem::take(&mut self.plugins).into_iter().map(Some).collect();
+        let mut missing: Vec<Option<SlotConfig>> = std::mem::take(&mut self.missing).into_iter().map(|(_, m)| Some(m)).collect();
+        for (at, p) in order.iter().enumerate() {
+            match *p {
+                Place::Plugin(i) => self.plugins.extend(plugins[i].take()),
+                Place::Missing(j) => self.missing.extend(missing[j].take().map(|m| (at, m))),
+            }
+        }
+        debug_assert!(plugins.iter().all(Option::is_none) && missing.iter().all(Option::is_none), "un plugin perdu en route");
+    }
+}
+
 impl Rack {
     pub fn new(session: Session) -> Rack {
         let mut r = Rack {
@@ -250,11 +301,6 @@ impl Rack {
     /// Rack affiché à l'écran Rack.
     pub fn cur(&self) -> usize {
         self.session.current_rack.min(self.chains.len().saturating_sub(1))
-    }
-
-    /// Plugins du rack affiché.
-    pub fn plugins(&self) -> &[PluginInstance] {
-        &self.chains[self.cur()].plugins
     }
 
     pub fn all_plugins(&self) -> impl Iterator<Item = &PluginInstance> {
@@ -344,6 +390,9 @@ impl Rack {
     /// Garde un plugin dans la session, à sa place, sans le charger.
     fn set_aside(&mut self, k: usize, sc: SlotConfig) {
         let ch = &mut self.chains[k];
+        if sc.entry.path.exists() {
+            ch.aside.push(sc.uid);
+        }
         ch.missing.push((ch.plugins.len() + ch.missing.len(), sc));
     }
 
@@ -828,7 +877,6 @@ impl Rack {
     }
 
     fn insert_rack_with(&mut self, cfg: RackConfig, mut plugins: Vec<PluginInstance>, select: bool) -> usize {
-        let name = cfg.name.clone();
         let mut ch = Chain::new(cfg.id);
         self.session.racks.push(cfg);
         let k = self.session.racks.len() - 1;
@@ -857,12 +905,16 @@ impl Rack {
         }
         self.update_alignment();
         if select {
-            self.session.current_rack = k;
-            self.info(format!("{name} ajouté"));
-            self.mark_dirty();
-            self.save();
+            self.show_new_rack(k);
         }
         k
+    }
+
+    fn show_new_rack(&mut self, k: usize) {
+        self.session.current_rack = k;
+        self.info(format!("{} ajouté", self.session.racks[k].name));
+        self.mark_dirty();
+        self.save();
     }
 
     /// Copie d'un rack : mêmes branchements, mêmes plugins avec les mêmes réglages.
@@ -900,7 +952,21 @@ impl Rack {
                 Err(e) => self.info(format!("{} non copié : {e:#}", entry.name)),
             }
         }
-        Ok(self.insert_rack(cfg, plugins))
+        // Les introuvables suivent, à leur place, sous un nouvel identifiant.
+        let mut missing = self.chains[k].missing.clone();
+        let mut aside = Vec::new();
+        for (_, m) in missing.iter_mut() {
+            let uid = self.next_uid();
+            if self.chains[k].is_aside(m.uid) {
+                aside.push(uid);
+            }
+            m.uid = uid;
+        }
+        let c = self.insert_rack_with(cfg, plugins, false);
+        self.chains[c].missing = missing;
+        self.chains[c].aside = aside;
+        self.show_new_rack(c);
+        Ok(c)
     }
 
     /// Retire un rack et ses plugins. Le dernier rack ne se retire pas.
@@ -931,7 +997,7 @@ impl Rack {
         }
         let mut ch = self.chains.remove(k);
         let cfg = self.session.racks.remove(k);
-        let uids: Vec<u64> = ch.plugins.iter().map(|p| p.uid).collect();
+        let uids: Vec<u64> = ch.places().iter().map(|p| ch.uid_at(*p)).collect();
         if back {
             for p in ch.plugins.iter_mut() {
                 p.deactivate();
@@ -1157,8 +1223,14 @@ impl Rack {
     // Chaîne d'un rack
     // -----------------------------------------------------------------------
 
-    /// Ajoute un plugin en bout de chaîne du rack affiché.
-    pub fn add_plugin(&mut self, entry: &ClassEntry) -> Result<()> {
+    /// Ajoute un plugin en bout de chaîne du rack affiché. Renvoie son identifiant.
+    #[cfg(test)]
+    pub fn add_plugin(&mut self, entry: &ClassEntry) -> Result<u64> {
+        self.add_plugin_at(entry, usize::MAX)
+    }
+
+    /// Ajoute un plugin au rack affiché, à la place `at` de la chaîne affichée (au bout si elle est plus courte).
+    pub fn add_plugin_at(&mut self, entry: &ClassEntry, at: usize) -> Result<u64> {
         let k = self.cur();
         if self.chains[k].plugins.len() >= MAX_CHAIN {
             return Err(anyhow!("chaîne pleine ({MAX_CHAIN} plugins)"));
@@ -1175,19 +1247,29 @@ impl Rack {
             }
         }
         self.info(format!("Ajouté : {}", entry.name));
-        self.chains[k].plugins.push(inst);
+        let ch = &mut self.chains[k];
+        let mut order = ch.places();
+        ch.plugins.push(inst);
+        order.insert(at.min(order.len()), Place::Plugin(ch.plugins.len() - 1));
+        ch.reorder(&order);
         self.send_order(k);
         self.update_alignment();
         self.mark_dirty();
         self.save();
-        Ok(())
+        Ok(uid)
     }
 
     pub fn remove_plugin(&mut self, k: usize, i: usize) {
         if k >= self.chains.len() || i >= self.chains[k].plugins.len() {
             return;
         }
-        let mut inst = self.chains[k].plugins.remove(i);
+        let ch = &mut self.chains[k];
+        // En dernier, puis retiré : les introuvables gardent leur rang parmi ceux qui restent.
+        let mut order = ch.places();
+        order.retain(|p| *p != Place::Plugin(i));
+        order.push(Place::Plugin(i));
+        ch.reorder(&order);
+        let Some(mut inst) = ch.plugins.pop() else { return };
         inst.editor = None;
         let name = inst.entry.name.clone();
         let uid = inst.uid;
@@ -1198,21 +1280,55 @@ impl Rack {
         } else {
             drop(inst);
         }
-        self.session.recall_safe.retain(|u| *u != uid);
-        self.session.midi_bindings.retain(|b| b.target != Target::Bypass(uid));
+        self.forget_plugin(uid);
         self.update_alignment();
         self.info(format!("Retiré : {name}"));
         self.mark_dirty();
         self.save();
     }
 
-    pub fn move_plugin(&mut self, k: usize, from: usize, to: usize) {
+    /// Retire un plugin introuvable : sa place et ses réglages ne sont plus gardés.
+    pub fn remove_missing(&mut self, k: usize, uid: u64) {
         let Some(ch) = self.chains.get_mut(k) else { return };
+        let Some(j) = ch.missing.iter().position(|(_, m)| m.uid == uid) else { return };
+        let mut order = ch.places();
+        order.retain(|p| *p != Place::Missing(j));
+        order.push(Place::Missing(j));
+        ch.reorder(&order);
+        let Some((_, m)) = ch.missing.pop() else { return };
+        self.forget_plugin(uid);
+        self.info(format!("Retiré : {}", m.entry.name));
+        self.mark_dirty();
+        self.save();
+    }
+
+    /// Un plugin retiré emporte sa protection et sa commande MIDI.
+    fn forget_plugin(&mut self, uid: u64) {
+        self.session.recall_safe.retain(|u| *u != uid);
+        self.session.midi_bindings.retain(|b| b.target != Target::Bypass(uid));
+    }
+
+    /// Déplace un plugin chargé à la place d'un autre (rangs parmi les plugins chargés).
+    pub fn move_plugin(&mut self, k: usize, from: usize, to: usize) {
+        let Some(ch) = self.chains.get(k) else { return };
         if from >= ch.plugins.len() || to >= ch.plugins.len() || from == to {
             return;
         }
-        let p = ch.plugins.remove(from);
-        ch.plugins.insert(to, p);
+        let Some(at) = ch.places().iter().position(|p| *p == Place::Plugin(to)) else { return };
+        self.move_to(k, ch.plugins[from].uid, at);
+    }
+
+    /// Déplace un plugin, chargé ou introuvable, à la place `to` de la chaîne affichée.
+    pub fn move_to(&mut self, k: usize, uid: u64, to: usize) {
+        let Some(ch) = self.chains.get_mut(k) else { return };
+        let mut order = ch.places();
+        let Some(from) = order.iter().position(|p| ch.uid_at(*p) == uid) else { return };
+        if to >= order.len() || from == to {
+            return;
+        }
+        let p = order.remove(from);
+        order.insert(to, p);
+        ch.reorder(&order);
         self.send_order(k);
         self.mark_dirty();
     }
@@ -1236,7 +1352,8 @@ impl Rack {
         }
     }
 
-    pub fn toggle_editor(&mut self, k: usize, i: usize, owner: Option<isize>) {
+    /// Ouvre l'interface d'un plugin, ou la ramène devant si elle est déjà ouverte.
+    pub fn open_editor(&mut self, k: usize, i: usize, owner: Option<isize>) {
         let rack_name = self.session.racks.get(k).map(|r| r.name.clone()).unwrap_or_default();
         let several = self.chains.len() > 1;
         let Some(p) = self.chains.get_mut(k).and_then(|c| c.plugins.get_mut(i)) else { return };
@@ -1448,7 +1565,7 @@ impl Rack {
                     let b = !self.chains[k].plugins[i].flags.bypass.load(Ordering::Relaxed);
                     self.set_bypass(k, i, b);
                     let name = self.chains[k].plugins[i].entry.name.clone();
-                    self.info(format!("{name} {}", if b { "contourné" } else { "réactivé" }));
+                    self.info(format!("{name} : {}", if b { "bypass, le son passe sans lui" } else { "rallumé" }));
                 }
             }
             Target::RackOn(id) => {
@@ -1456,7 +1573,7 @@ impl Rack {
                     let on = !self.session.racks[k].on;
                     self.set_rack_on(k, on);
                     let name = self.session.racks[k].name.clone();
-                    self.info(format!("{name} {}", if on { "allumé" } else { "éteint (contourné)" }));
+                    self.info(format!("{name} : {}", if on { "rallumé" } else { "bypass, le son passe sans les plugins" }));
                 }
             }
             Target::RackMute(id) => {
@@ -1507,7 +1624,7 @@ impl Rack {
                     if !std::mem::replace(&mut p.crash_told, true) {
                         p.editor = None;
                         crashed.push(format!(
-                            "{} a planté ({}) : contourné, le son continue. RÉESSAYER le recharge",
+                            "{} a planté ({}) : mis en bypass, le son continue. RÉESSAYER le recharge",
                             p.entry.name,
                             p.flags.crash_reason()
                         ));
@@ -1941,7 +2058,9 @@ mod stress {
             let op = rng.next(11);
             counts[op] += 1;
             match op {
-                0 if n < 12 => rack.add_plugin(&entry).unwrap(),
+                0 if n < 12 => {
+                    rack.add_plugin_at(&entry, rng.next(n + 1)).unwrap();
+                }
                 1 if n > 0 => rack.remove_plugin(k, rng.next(n)),
                 2 if n > 1 => rack.move_plugin(k, rng.next(n), rng.next(n)),
                 3 if n > 0 => {
@@ -2043,6 +2162,104 @@ mod stress {
         rack.save();
         assert_eq!(rack.session.racks[0].slots[0].uid, 77, "celui qui plante reste dans la session, à sa place");
         assert_eq!(rack.session.racks[0].slots.len(), 2);
+    }
+
+    /// Un rack « a, b, c » où b est introuvable, et l'identifiant de chacun.
+    fn with_a_missing_one() -> (Rack, [u64; 3]) {
+        let mut rack = Rack::new(Session::default());
+        for _ in 0..3 {
+            rack.add_plugin(&essai::gain()).unwrap();
+        }
+        let ids = [0, 1, 2].map(|i| rack.chains[0].plugins[i].uid);
+        let mut session = rack.session.clone();
+        session.racks[0].slots[1].entry = essai::crash_on_load();
+        let mut rack = Rack::new(session);
+        rack.restore();
+        assert_eq!((rack.chains[0].plugins.len(), rack.chains[0].missing.len()), (2, 1));
+        (rack, ids)
+    }
+
+    fn shown(rack: &Rack) -> Vec<u64> {
+        rack.chains[0].places().iter().map(|p| rack.chains[0].uid_at(*p)).collect()
+    }
+
+    fn kept(rack: &mut Rack) -> Vec<u64> {
+        rack.save();
+        rack.session.racks[0].slots.iter().map(|s| s.uid).collect()
+    }
+
+    /// Glissé depuis la bibliothèque : le plugin se monte à la place choisie, et le son suit cet ordre.
+    #[test]
+    fn a_plugin_is_added_at_the_chosen_place() {
+        let mut rack = Rack::new(Session::default());
+        let a = rack.add_plugin(&essai::gain()).unwrap();
+        let b = rack.add_plugin(&essai::gain()).unwrap();
+        let first = rack.add_plugin_at(&essai::gain(), 0).unwrap();
+        let mid = rack.add_plugin_at(&essai::gain(), 2).unwrap();
+        let last = rack.add_plugin_at(&essai::gain(), 99).unwrap();
+        assert_eq!(shown(&rack), [first, a, mid, b, last]);
+        assert_eq!(kept(&mut rack), [first, a, mid, b, last]);
+    }
+
+    /// Un plugin introuvable se voit à sa place et n'en bouge pas quand on ajoute, déplace ou retire les autres.
+    #[test]
+    fn a_missing_plugin_keeps_its_place_among_the_others() {
+        let (mut rack, [a, b, c]) = with_a_missing_one();
+        assert_eq!(shown(&rack), [a, b, c]);
+        let d = rack.add_plugin_at(&essai::gain(), 1).unwrap();
+        assert_eq!(shown(&rack), [a, d, b, c]);
+        let e = rack.add_plugin_at(&essai::gain(), 3).unwrap();
+        assert_eq!(shown(&rack), [a, d, b, e, c]);
+        rack.remove_plugin(0, 0);
+        assert_eq!(shown(&rack), [d, b, e, c]);
+        rack.move_to(0, c, 0);
+        assert_eq!(shown(&rack), [c, d, b, e]);
+        // Juste au-dessus de l'introuvable : l'ordre du son ne change pas, celui de l'écran si.
+        rack.move_to(0, e, 2);
+        assert_eq!(shown(&rack), [c, d, e, b]);
+        rack.move_to(0, b, 0);
+        assert_eq!(shown(&rack), [b, c, d, e]);
+        // Menus de la Console : positions des plugins chargés seulement.
+        rack.move_plugin(0, 2, 0);
+        assert_eq!(shown(&rack), [b, e, c, d]);
+        assert_eq!(kept(&mut rack), [b, e, c, d]);
+    }
+
+    /// RETIRER sur un introuvable : il quitte la session, avec sa commande MIDI et sa protection.
+    #[test]
+    fn a_missing_plugin_can_be_removed() {
+        let (mut rack, [a, b, c]) = with_a_missing_one();
+        rack.set_recall_safe(b, true);
+        rack.session.midi_bindings = vec![crate::control::Binding { trigger: crate::control::Trigger::Key('G'), target: Target::Bypass(b), dev: 0 }];
+        rack.remove_missing(0, b);
+        assert_eq!(shown(&rack), [a, c]);
+        assert_eq!(kept(&mut rack), [a, c]);
+        assert!(!rack.is_recall_safe(b) && rack.session.midi_bindings.is_empty());
+        rack.remove_missing(0, a);
+        assert_eq!(shown(&rack), [a, c], "un plugin chargé ne se retire pas par là");
+    }
+
+    /// COPIER un rack : un plugin mis de côté l'est aussi dans la copie, sinon l'analyse le rechargerait.
+    #[test]
+    fn copying_a_rack_keeps_a_plugin_left_out() {
+        let (mut rack, [_, b, _]) = with_a_missing_one();
+        rack.chains[0].aside.push(b);
+        let c = rack.duplicate_rack(0).unwrap();
+        let ch = &rack.chains[c];
+        assert!(ch.is_aside(ch.missing[0].1.uid));
+    }
+
+    /// COPIER un rack : la copie garde aussi l'introuvable, à sa place, sous un autre identifiant.
+    #[test]
+    fn copying_a_rack_copies_its_missing_plugins() {
+        let (mut rack, ids) = with_a_missing_one();
+        let k = rack.duplicate_rack(0).unwrap();
+        let ch = &rack.chains[k];
+        assert!(matches!(ch.places()[..], [Place::Plugin(0), Place::Missing(0), Place::Plugin(1)]));
+        assert!(!ids.contains(&ch.missing[0].1.uid));
+        let mut all: Vec<u64> = ch.places().iter().map(|p| ch.uid_at(*p)).collect();
+        all.dedup();
+        assert_eq!(all.len(), 3);
     }
 
     /// RÉESSAYER sur un plugin planté : il est rechargé à neuf, avec ses réglages, et rejoue.

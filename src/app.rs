@@ -78,12 +78,18 @@ pub fn run() -> Result<()> {
 }
 
 enum Action {
-    Add(ClassEntry),
+    /// Monter un plugin dans le rack affiché, à cette place de la chaîne (trop loin : au bout).
+    Add(ClassEntry, usize),
+    /// Retirer un plugin introuvable (rack, identifiant).
+    RemoveMissing(usize, u64),
+    /// Déplacer un plugin, chargé ou introuvable, à cette place de la chaîne affichée.
+    MoveTo(usize, u64, usize),
     /// Actions sur un plugin de n'importe quel rack (rack, position).
     Remove(usize, usize),
     Move(usize, usize, usize),
     ResetFault(usize, usize),
     Bypass(usize, usize, bool),
+    /// Ouvrir l'interface d'un plugin (ou la ramener devant).
     Editor(usize, usize),
     // Racks
     AddRack,
@@ -210,6 +216,10 @@ struct App {
     micro: micros::EtatPage,
     /// Unité choisie dans la page Racks (identifiant du plugin).
     unit_sel: Option<u64>,
+    /// Page Rack : amener le plugin choisi à l'écran (il vient d'être monté ou déplacé).
+    scroll_to_unit: bool,
+    /// Page Rack : sa largeur (image précédente), pour savoir quelles colonnes tiennent.
+    baie_w: f32,
     /// Bibliothèque classée par marque (sinon par type).
     lib_by_vendor: bool,
     /// Console : vu-mètres de chaque sortie (après son volume) et du maître.
@@ -351,6 +361,8 @@ impl App {
             confirm_scene_delete: None,
             micro: Default::default(),
             unit_sel: None,
+            scroll_to_unit: false,
+            baie_w: 1440.0,
             lib_by_vendor: false,
             out_meters: Default::default(),
             master_meters: Default::default(),
@@ -394,19 +406,31 @@ impl App {
     fn apply(&mut self, actions: Vec<Action>) {
         for a in actions {
             match a {
-                Action::Add(e) => {
-                    if let Err(err) = self.rack.add_plugin(&e) {
-                        self.rack.info(format!("Impossible d'ajouter {} : {err:#}", e.name));
+                Action::Add(e, at) => match self.rack.add_plugin_at(&e, at) {
+                    // Le plugin monté est choisi, et amené à l'écran.
+                    Ok(uid) => {
+                        self.unit_sel = Some(uid);
+                        self.scroll_to_unit = true;
                     }
-                }
+                    Err(err) => self.rack.info(format!("Impossible d'ajouter {} : {err:#}", e.name)),
+                },
                 Action::Remove(k, i) => {
                     self.rack.remove_plugin(k, i);
                     self.confirm_remove = None;
                 }
+                Action::RemoveMissing(k, uid) => {
+                    self.rack.remove_missing(k, uid);
+                    self.confirm_remove = None;
+                }
                 Action::Move(k, a, b) => self.rack.move_plugin(k, a, b),
+                Action::MoveTo(k, uid, to) => {
+                    self.rack.move_to(k, uid, to);
+                    self.unit_sel = Some(uid);
+                    self.scroll_to_unit = true;
+                }
                 Action::ResetFault(k, i) => self.rack.reset_fault(k, i),
                 Action::Bypass(k, i, b) => self.rack.set_bypass(k, i, b),
-                Action::Editor(k, i) => self.rack.toggle_editor(k, i, self.owner),
+                Action::Editor(k, i) => self.rack.open_editor(k, i, self.owner),
                 Action::SetBaseRacks(n) => {
                     self.rack.set_base_racks(n);
                     self.confirm_remove = None;

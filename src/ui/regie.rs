@@ -414,8 +414,8 @@ impl App {
     }
 
     /// Menu d'une unité (clic droit).
-    pub(super) fn unit_menu(&mut self, ui: &mut egui::Ui, k: usize, i: usize, n: usize, actions: &mut Vec<Action>) {
-        // Le plugin du rack k (pas forcément le rack choisi : la Console ouvre ce menu sur n'importe quelle tranche).
+    /// `at` : sa place parmi les `n` de la chaîne affichée, introuvables compris.
+    pub(super) fn unit_menu(&mut self, ui: &mut egui::Ui, k: usize, i: usize, at: usize, n: usize, actions: &mut Vec<Action>) {
         let Some(plug) = self.rack.chains.get(k).and_then(|c| c.plugins.get(i)) else {
             ui.close();
             return;
@@ -424,7 +424,7 @@ impl App {
         let bypass = plug.flags.bypass.load(Ordering::Relaxed);
         let has_editor = plug.has_editor();
         let safe = self.rack.is_recall_safe(uid);
-        if ui.button(if bypass { "Rallumer" } else { "Contourner (bypass)" }).clicked() {
+        if ui.button(if bypass { "Rallumer" } else { "Bypass" }).clicked() {
             actions.push(Action::Bypass(k, i, !bypass));
             ui.close();
         }
@@ -442,12 +442,17 @@ impl App {
             ui.close();
         }
         ui.separator();
-        if ui.add_enabled(i > 0, egui::Button::new("Monter")).clicked() {
-            actions.push(Action::Move(k, i, i - 1));
+        self.unit_move_menu(ui, k, uid, at, n, actions);
+    }
+
+    /// Menu d'un plugin introuvable : sa place, et le retirer.
+    pub(super) fn unit_move_menu(&mut self, ui: &mut egui::Ui, k: usize, uid: u64, at: usize, n: usize, actions: &mut Vec<Action>) {
+        if ui.add_enabled(at > 0, egui::Button::new("Monter")).clicked() {
+            actions.push(Action::MoveTo(k, uid, at - 1));
             ui.close();
         }
-        if ui.add_enabled(i + 1 < n, egui::Button::new("Descendre")).clicked() {
-            actions.push(Action::Move(k, i, i + 1));
+        if ui.add_enabled(at + 1 < n, egui::Button::new("Descendre")).clicked() {
+            actions.push(Action::MoveTo(k, uid, at + 1));
             ui.close();
         }
         ui.separator();

@@ -28,11 +28,12 @@ const FORMAT: u32 = 1;
 /// Au-delà, ce n'est pas un projet : on ne le charge pas en mémoire.
 const TROP_GROS: u64 = 512 << 20;
 /// Ce qui reste à l'ordinateur (et les champs d'avant la 0.7, vides aujourd'hui).
-const DE_L_ORDINATEUR: [&str; 12] = [
+const DE_L_ORDINATEUR: [&str; 13] = [
     "audio",
     "extra_vst3_paths",
     "console_top",
     "console_show",
+    "rack_show",
     "routing_cables",
     "midi_input",
     "midi_program_change",
@@ -338,6 +339,7 @@ pub fn sur_cet_ordinateur(p: Session, ici: &Session) -> Session {
         extra_vst3_paths: ici.extra_vst3_paths.clone(),
         console_top: ici.console_top,
         console_show: ici.console_show,
+        rack_show: ici.rack_show,
         routing_cables: ici.routing_cables,
         poste: ici.poste,
         // Réglages d'avant la 0.9, repris une fois pour toutes dans les appareils du projet.
@@ -645,13 +647,14 @@ pub(crate) mod tests {
     #[test]
     fn the_sound_card_and_the_display_stay_on_this_computer() {
         let (_, p) = lire_octets(&octets(&travail(), "X").unwrap()).unwrap();
-        let mut ici = Session { console_show: [true, false, true, true], poste: 9, ..Default::default() };
+        let mut ici = Session { console_show: [true, false, true, true], rack_show: [true, false, true], poste: 9, ..Default::default() };
         ici.audio.output = Some("MacBook Pro".into());
         ici.extra_vst3_paths = vec![PathBuf::from("/Volumes/VST")];
         ici.midi_input = Some("Vieux pédalier".into());
         let s = sur_cet_ordinateur(p, &ici);
         assert_eq!(s.audio.output.as_deref(), Some("MacBook Pro"));
         assert_eq!((s.extra_vst3_paths.len(), s.console_show[1], s.routing_cables, s.poste), (1, false, false, 9));
+        assert_eq!(s.rack_show, [true, false, true]);
         assert_eq!((s.racks[0].name.as_str(), s.master_db), ("Voix", -3.0));
         assert!(s.midi_input.is_none(), "un ancien choix ne revient pas dans les appareils du projet");
     }

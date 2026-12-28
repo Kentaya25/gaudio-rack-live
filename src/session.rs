@@ -150,8 +150,8 @@ pub enum ConsoleTop {
     Rien,
 }
 
-fn show_all() -> [bool; 4] {
-    [true; 4]
+fn show_all<const N: usize>() -> [bool; N] {
+    [true; N]
 }
 
 /// Un rack : son nom, sa couleur, ses branchements et sa chaîne de plugins.
@@ -316,6 +316,9 @@ pub struct Session {
     /// Parties des tranches affichées : entrée, chaîne, départs, fader.
     #[serde(default = "show_all")]
     pub console_show: [bool; 4],
+    /// Colonnes affichées de la page Rack : les racks, la bibliothèque, l'unité choisie.
+    #[serde(default = "show_all")]
+    pub rack_show: [bool; 3],
     /// Page Routing en câbles (sinon en grille).
     #[serde(default)]
     pub routing_cables: bool,
@@ -391,6 +394,7 @@ impl Default for Session {
             outputs: Vec::new(),
             console_top: ConsoleTop::Etat,
             console_show: show_all(),
+            rack_show: show_all(),
             routing_cables: false,
             midi_devices: Vec::new(),
             keys_on: true,

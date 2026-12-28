@@ -5,7 +5,7 @@ use eframe::egui::{self, vec2, Color32, FontId, Frame, Margin, RichText, Sense, 
 
 use super::{Action, App};
 use crate::control::Target;
-use crate::rack::{pair_label, RACK_COLORS};
+use crate::rack::{pair_label, Place, RACK_COLORS};
 use crate::ui::theme::*;
 use super::baie::regular;
 use super::console::LIT_INK;
@@ -86,11 +86,11 @@ impl App {
             ui.close();
         }
         ui.separator();
-        if ui.button(if cfg.on { "Éteindre (contourner la chaîne)" } else { "Allumer" }).clicked() {
+        if ui.button(if cfg.on { "Bypass (le son passe, sans les plugins)" } else { "Rallumer" }).clicked() {
             actions.push(Action::RackOn(k, !cfg.on));
             ui.close();
         }
-        if ui.button("Apprendre une commande MIDI : allumer / éteindre").clicked() {
+        if ui.button("Apprendre une commande MIDI : bypass").clicked() {
             actions.push(Action::Learn(Target::RackOn(id)));
             ui.close();
         }
@@ -125,7 +125,7 @@ impl App {
             return;
         }
         let name = self.rack.session.racks[k].name.clone();
-        let n = self.rack.chains[k].plugins.len();
+        let n = self.rack.chains[k].places().len();
         let texte = match n {
             0 => "Le rack est vide : rien d'autre ne change.".to_string(),
             1 => "Son plugin part avec lui : ses réglages seront perdus.".to_string(),
@@ -141,16 +141,23 @@ impl App {
     /// Confirmation du retrait d'un plugin (clic droit › Retirer, ou bouton de la page Rack).
     pub(super) fn confirm_plugin_removal(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
         let Some((rack_id, uid)) = self.confirm_remove else { return };
-        let found = self.rack.rack_index(rack_id).and_then(|k| self.rack.chains[k].plugins.iter().position(|p| p.uid == uid).map(|i| (k, i)));
-        let Some((k, i)) = found else {
+        let found = self.rack.rack_index(rack_id).and_then(|k| {
+            let ch = &self.rack.chains[k];
+            ch.places().into_iter().find(|p| ch.uid_at(*p) == uid).map(|p| (k, p))
+        });
+        let Some((k, place)) = found else {
             self.confirm_remove = None;
             return;
         };
-        let name = self.rack.chains[k].plugins[i].entry.name.clone();
+        let ch = &self.rack.chains[k];
+        let (name, texte, action) = match place {
+            Place::Plugin(i) => (ch.plugins[i].entry.name.clone(), "Ses réglages seront perdus.", Action::Remove(k, i)),
+            Place::Missing(j) => (ch.missing(j).entry.name.clone(), "Sa place et ses réglages, gardés jusqu'ici, seront perdus.", Action::RemoveMissing(k, uid)),
+        };
         let rack = self.rack.session.racks[k].name.clone();
-        match ua_confirm(ctx, "plugin", &format!("Retirer {name} de « {rack} » ?"), "Ses réglages seront perdus.", "RETIRER") {
+        match ua_confirm(ctx, "plugin", &format!("Retirer {name} de « {rack} » ?"), texte, "RETIRER") {
             Some(true) => {
-                actions.push(Action::Remove(k, i));
+                actions.push(action);
                 if self.unit_sel == Some(uid) {
                     self.unit_sel = None;
                 }
