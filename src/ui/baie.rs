@@ -932,25 +932,41 @@ impl App {
         p.text(pos2(tx, mp.top() + 59.0), Align2::LEFT_CENTER, "Tourne pour doser.", regular(13.0), ua::INK_D2);
         y += 76.0 + 14.0;
 
+        let snaps: Vec<(String, Option<(bool, Scope)>)> = self.rack.session.snapshots.iter().map(|s| (s.name.clone(), s.entries.iter().find(|e| e.uid == uid).map(|e| (e.bypass, e.scope)))).collect();
+        let all = |sc: Scope| !snaps.is_empty() && snaps.iter().all(|(_, e)| e.map(|x| x.1) == Some(sc));
+        let current = if safe { 2 } else if all(Scope::Full) { 0 } else if all(Scope::BypassOnly) { 1 } else { 9 };
+        let note = if snaps.is_empty() {
+            Some("Pas encore de scène\u{a0}: règle ton rack, puis « Capturer une scène » dans la page Scènes.")
+        } else if current == 9 {
+            Some("Varie selon la scène (réglé scène par scène dans « Modifier »).")
+        } else {
+            None
+        };
+        let note = note.map(|t| p.layout(t.to_string(), regular(12.5), ua::INK_D2, w));
+        // Petite fenêtre : d'abord sans latence ni charge, puis sans la remarque ; rien ne se chevauche.
+        let bottom_h = 16.0 + 8.0 + 30.0 + 14.0 + 30.0 + 8.0 + 34.0;
+        let note_h = note.as_ref().map_or(0.0, |g| g.size().y + 8.0);
+        let (show_stats, show_note) = side_fit(inner.bottom() - y - bottom_h, note_h, !snaps.is_empty());
+
         // Latence et charge.
         let lat_txt = running.map(|sr| format!("{:.1} ms", latency as f32 * 1000.0 / sr).replace('.', ",")).unwrap_or_else(|| "—".into());
         let cpu_txt = if running.is_some() && !bypass && !faulted { format!("{:.1} %", cpu * 100.0).replace('.', ",") } else { "—".into() };
         let half = (w - 8.0) / 2.0;
-        for (j, (label, val, hint)) in [("LATENCE", lat_txt, "Retard ajouté par ce plugin"), ("CHARGE", cpu_txt, "Part du temps de calcul prise par ce plugin à chaque bloc de son")].into_iter().enumerate() {
+        let stats = [("LATENCE", lat_txt, "Retard ajouté par ce plugin"), ("CHARGE", cpu_txt, "Part du temps de calcul prise par ce plugin à chaque bloc de son")];
+        for (j, (label, val, hint)) in stats.into_iter().enumerate().filter(|_| show_stats) {
             let br = Rect::from_min_size(pos2(x0 + j as f32 * (half + 8.0), y), vec2(half, 50.0));
             ua::well(&p, br, false);
             p.text(br.left_top() + vec2(9.0, 15.0), Align2::LEFT_CENTER, label, caps(11.0), DIM_INK);
             p.text(br.left_top() + vec2(9.0, 34.0), Align2::LEFT_CENTER, val, FontId::new(14.0, strong()), ua::LCD);
             ui.interact(br, egui::Id::unique(("baie_stat", j)), Sense::hover()).hint(hint);
         }
-        y += 50.0 + 14.0;
+        if show_stats {
+            y += STATS_H;
+        }
 
         // Ce que les scènes changent.
         section(&p, Rect::from_min_size(pos2(x0, y), vec2(w, 16.0)), "CE QUE LES SCÈNES CHANGENT", "");
         y += 16.0 + 8.0;
-        let snaps: Vec<(String, Option<(bool, Scope)>)> = self.rack.session.snapshots.iter().map(|s| (s.name.clone(), s.entries.iter().find(|e| e.uid == uid).map(|e| (e.bypass, e.scope)))).collect();
-        let all = |sc: Scope| !snaps.is_empty() && snaps.iter().all(|(_, e)| e.map(|x| x.1) == Some(sc));
-        let current = if safe { 2 } else if all(Scope::Full) { 0 } else if all(Scope::BypassOnly) { 1 } else { 9 };
         let weights = [0.40, 0.30, 0.30];
         let seg_w = w - 8.0;
         let mut sx = x0;
@@ -984,22 +1000,13 @@ impl App {
             }
         }
         y += 30.0 + 8.0;
-        let note = if snaps.is_empty() {
-            Some("Pas encore de scène\u{a0}: règle ton rack, puis « Capturer une scène » dans la page Scènes.")
-        } else if current == 9 {
-            Some("Varie selon la scène (réglé scène par scène dans « Modifier »).")
-        } else {
-            None
-        };
-        if let Some(t) = note {
-            let g = p.layout(t.to_string(), regular(12.5), ua::INK_D2, w);
+        if let Some(g) = note.filter(|_| show_note) {
             let h = g.size().y;
             p.galley(pos2(x0, y), g, ua::INK_D2);
             y += h + 8.0;
         }
 
         // Pied : commande MIDI, déplacer, retirer.
-        let bottom_h = 16.0 + 8.0 + 30.0 + 14.0 + 30.0 + 8.0 + 34.0;
         let list_avail = (inner.bottom() - bottom_h - 14.0 - y).max(30.0);
         let list_h = (snaps.len() as f32 * 30.0).min(list_avail);
         if !snaps.is_empty() {
@@ -1080,5 +1087,31 @@ impl App {
         if resp.hint("Retirer ce plugin du rack (une confirmation est demandée)").clicked() {
             self.confirm_remove = Some((self.rack.chains[k].id, uid));
         }
+    }
+}
+/// Latence et charge, dans la colonne du plugin choisi.
+const STATS_H: f32 = 50.0 + 14.0;
+
+/// Ce qui tient dans la colonne du plugin choisi : (latence et charge, remarque sur les scènes).
+/// `room` : hauteur entre le mélange et le pied (commande MIDI, déplacer, retirer).
+fn side_fit(room: f32, note_h: f32, scenes: bool) -> (bool, bool) {
+    // Titre et trois choix, puis au moins une scène ; le pied tolère 10 px de moins.
+    let need = 24.0 + 38.0 + if scenes { 44.0 } else { 0.0 } - 10.0;
+    (room >= need + note_h + STATS_H, room >= need + note_h)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Fenêtre de 1200 × 640 : 166 px sans bandeau de panne, 106 px avec.
+    #[test]
+    fn the_plugin_column_never_overlaps() {
+        assert_eq!(side_fit(166.0, 0.0, true), (true, true), "comme avant");
+        assert_eq!(side_fit(166.0, 40.0, true), (false, true), "la remarque prend la place de la latence");
+        assert_eq!(side_fit(106.0, 0.0, true), (false, true), "bandeau de panne");
+        assert_eq!(side_fit(106.0, 40.0, true), (false, false), "bandeau et remarque : la liste des scènes reste");
+        assert_eq!(side_fit(106.0, 40.0, false), (false, true), "sans scène, la remarque dit quoi faire");
+        assert_eq!(side_fit(400.0, 40.0, true), (true, true));
     }
 }
