@@ -18,6 +18,15 @@ pub const INK_D: Color32 = hex(0xE4E5E8);
 pub const INK_D2: Color32 = hex(0x9A9DA3);
 pub const INK_D3: Color32 = hex(0x8C9096);
 pub const LCD: Color32 = hex(0xEDEEF0);
+/// Petits textes sur fond noir (8 pour 1), et graduations sur le sombre.
+pub const SOFT: Color32 = hex(0xA9ADB4);
+pub const SCALE_INK: Color32 = hex(0xB6BAC0);
+/// Encre noire : sur les couleurs de rack et sur tout ce qui est allumé.
+pub const INK: Color32 = hex(0x101113);
+/// Rouge lisible sur fond sombre ou noir (« COUPER TOUT », le 0 des vumètres).
+pub const RED_SOFT: Color32 = hex(0xFF8A82);
+/// « En marche », mais sans courant : l'audio est arrêté.
+pub const GREEN_DIM: Color32 = hex(0x3F7A55);
 // Couleurs qui ont un sens
 pub const GREEN: Color32 = hex(0x27D85E);
 pub const RED: Color32 = hex(0xFF3B30);
@@ -108,19 +117,38 @@ pub fn well(p: &Painter, r: Rect, on_silver: bool) {
     p.line_segment([r.left_bottom() + vec2(2.0, 0.5), r.right_bottom() + vec2(-2.0, 0.5)], Stroke::new(1.0, lip));
 }
 
-/// Bandeau de section (« CHAÎNE », « DÉPARTS ») : gris foncé, texte en capitales.
-pub fn band(p: &Painter, r: Rect, text: &str, right: &str, dark: bool) {
-    if dark {
-        vgrad(p, r, &[(0.0, hex(0x3A3D41)), (1.0, hex(0x2D2F33))]);
-    } else {
-        vgrad(p, r, &[(0.0, hex(0x55585D)), (1.0, hex(0x43464A))]);
-    }
+/// Bandeau de section (« SORTIE », « MAÎTRE ») : gris foncé, texte en capitales.
+pub fn band(p: &Painter, r: Rect, text: &str) {
+    vgrad(p, r, &[(0.0, hex(0x3A3D41)), (1.0, hex(0x2D2F33))]);
+    band_edges(p, r);
+    p.text(r.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, text, caps(13.0), hex(0xF4F5F6));
+}
+
+fn band_edges(p: &Painter, r: Rect) {
     p.line_segment([r.left_top(), r.right_top()], Stroke::new(1.0, hex(0x2A2C2F)));
     p.line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(1.0, hex(0x1B1C1E)));
-    p.text(r.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, text, caps(12.0), hex(0xF1F2F3));
-    if !right.is_empty() {
-        p.text(r.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, right, caps(12.0), hex(0xC3C5C9));
-    }
+}
+
+/// Bandeau d'une partie qui s'ouvre et se referme (« CHAÎNE », « DÉPARTS ») : chevron, titre, nombre.
+pub fn band_fold(ui: &mut egui::Ui, r: Rect, id: egui::Id, text: &str, right: &str, open: bool) -> Response {
+    let resp = ui.interact(r, id, Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), open, text));
+    let p = ui.painter();
+    let (a, b) = if resp.is_pointer_button_down_on() {
+        (hex(0x36393D), hex(0x45484D))
+    } else if resp.hovered() {
+        (hex(0x5E6167), hex(0x4B4E53))
+    } else {
+        (hex(0x505358), hex(0x3E4145))
+    };
+    vgrad(p, r, &[(0.0, a), (1.0, b)]);
+    band_edges(p, r);
+    let c = pos2(r.left() + 13.0, r.center().y);
+    let pts = if open { vec![c + vec2(-4.0, -2.0), c + vec2(0.0, 2.0), c + vec2(4.0, -2.0)] } else { vec![c + vec2(-2.0, -4.0), c + vec2(2.0, 0.0), c + vec2(-2.0, 4.0)] };
+    p.add(egui::Shape::line(pts, Stroke::new(1.8, INK_D)));
+    p.text(pos2(r.left() + 24.0, r.center().y), Align2::LEFT_CENTER, text, caps(13.0), hex(0xF4F5F6));
+    p.text(r.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, right, caps(13.0), hex(0xD5D7DA));
+    resp
 }
 
 /// Afficheur noir avec un texte clair.
@@ -149,10 +177,24 @@ pub fn button(ui: &mut egui::Ui, r: Rect, id: egui::Id, label: Label, lit: Optio
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), lit.is_some(), &name));
     let p = ui.painter();
     let hov = resp.hovered();
+    let down = resp.is_pointer_button_down_on();
     let ink = match lit {
+        Some(c) if down => {
+            vgrad_rounded(p, r, lerp(c, Color32::BLACK, 0.34), lerp(c, Color32::BLACK, 0.16));
+            p.rect_stroke(r, 4.0, Stroke::new(1.0, Color32::from_black_alpha(140)), egui::StrokeKind::Inside);
+            sunk(p, r);
+            ink_lit
+        }
+        None if down => {
+            let (a, b, edge, ink) = if dark { (hex(0x26282B), hex(0x34373B), hex(0x17181A), hex(0xECEDEF)) } else { (hex(0xA9ACB1), hex(0xC2C5C9), hex(0x6B6E73), hex(0x1C1D1F)) };
+            vgrad_rounded(p, r, a, b);
+            p.rect_stroke(r, 4.0, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+            sunk(p, r);
+            ink
+        }
         Some(c) => {
             p.rect_filled(r.expand(3.0), 6.0, c.gamma_multiply(0.18));
-            let top = if hov { c } else { c.gamma_multiply(1.0) };
+            let top = if hov { lerp(c, Color32::WHITE, 0.12) } else { c };
             let bot = c.gamma_multiply(0.86);
             vgrad_rounded(p, r, top, bot);
             p.rect_stroke(r, 4.0, Stroke::new(1.0, Color32::from_black_alpha(140)), egui::StrokeKind::Inside);
@@ -178,9 +220,21 @@ pub fn button(ui: &mut egui::Ui, r: Rect, id: egui::Id, label: Label, lit: Optio
         Label::Text(t) => {
             p.text(r.center(), Align2::CENTER_CENTER, t, caps(size), ink);
         }
-        Label::Power => power_icon(p, r.center() + vec2(0.0, 0.5), (r.height() * 0.24).min(6.5), ink),
+        Label::Power => power_icon(p, r.center() + vec2(0.0, 0.5), (r.height() * 0.2).min(6.5), ink),
     }
     resp
+}
+
+/// Ombre du bord haut d'un bouton enfoncé.
+fn sunk(p: &Painter, r: Rect) {
+    vgrad(p, Rect::from_min_max(r.min + vec2(1.0, 1.0), pos2(r.right() - 1.0, r.top() + 6.0)), &[(0.0, Color32::from_black_alpha(120)), (1.0, Color32::TRANSPARENT)]);
+}
+
+/// Trait allumé au pied d'un bouton sombre : un réglage actif, sans l'éclat d'un état à surveiller.
+pub fn active_bar(p: &Painter, r: Rect) {
+    let b = Rect::from_min_max(pos2(r.left() + 8.0, r.bottom() - 6.0), pos2(r.right() - 8.0, r.bottom() - 3.0));
+    p.rect_filled(b.expand(1.5), 3.0, Color32::from_white_alpha(36));
+    p.rect_filled(b, 1.5, hex(0xF4F5F6));
 }
 
 /// Bouton sombre dont le texte a sa propre couleur (retirer : rouge).
@@ -211,7 +265,8 @@ pub fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
 pub fn power_icon(p: &Painter, c: Pos2, r: f32, color: Color32) {
     let pts: Vec<Pos2> = (0..=20)
         .map(|i| {
-            let a = (-60.0 + 300.0 * i as f32 / 20.0 - 90.0f32).to_radians();
+            // Le cercle s'ouvre en haut, là où passe le trait.
+            let a = (-55.0 + 290.0 * i as f32 / 20.0f32).to_radians();
             c + vec2(a.cos(), a.sin()) * r
         })
         .collect();
@@ -227,11 +282,19 @@ pub fn caret(p: &Painter, c: Pos2, color: Color32) {
 /// LED ronde.
 pub fn led(p: &Painter, c: Pos2, r: f32, color: Color32, on: bool) {
     if on {
-        p.circle_filled(c, r * 2.0, color.gamma_multiply(0.16));
+        // Halo fondu, pas un anneau.
+        for (k, a) in [(2.3, 0.05), (1.9, 0.07), (1.5, 0.10)] {
+            p.circle_filled(c, r * k, color.gamma_multiply(a));
+        }
         p.circle_filled(c, r, color);
     } else {
         p.circle_filled(c, r, hex(0x3A3D41));
     }
+}
+
+/// LED éteinte : un anneau creux (contourné, caché).
+pub fn led_off(p: &Painter, c: Pos2, r: f32) {
+    p.circle_stroke(c, r - 0.5, Stroke::new(1.4, hex(0x7C8086)));
 }
 
 // ---------------------------------------------------------------------------
@@ -372,14 +435,17 @@ pub fn fader(ui: &mut egui::Ui, r: Rect, id: egui::Id, v: &mut f32, dark: bool) 
     let changed = nv != *v;
     *v = nv;
     let p = ui.painter();
-    let ink = if dark { INK_D2 } else { INK_S };
-    for (db, t) in [(12.0, "+12"), (6.0, "+6"), (0.0, "0"), (-6.0, "−6"), (-12.0, "−12"), (-24.0, "−24"), (-48.0, "−48"), (-60.0, "−∞")] {
+    let ink = if dark { SCALE_INK } else { INK_S };
+    // Peu de place : les repères se raréfient, ils ne rapetissent pas ; le 0 et les bouts d'abord.
+    let mut placed: Vec<f32> = Vec::new();
+    for (db, t) in [(0.0, "0"), (-60.0, "−∞"), (12.0, "+12"), (-12.0, "−12"), (-24.0, "−24"), (-6.0, "−6"), (6.0, "+6"), (-48.0, "−48")] {
         let y = usable.top() + fader_pos(db) * usable.height();
-        if usable.height() < 140.0 && !matches!(t, "+12" | "0" | "−12" | "−∞") {
+        if placed.iter().any(|q| (q - y).abs() < 14.0) {
             continue;
         }
-        p.line_segment([pos2(r.left() + 25.0, y), pos2(r.left() + 30.0, y)], Stroke::new(1.0, ink));
-        p.text(pos2(r.left() + 23.0, y), Align2::RIGHT_CENTER, t, caps(11.0), ink);
+        placed.push(y);
+        p.line_segment([pos2(r.left() + 26.0, y), pos2(r.left() + 30.0, y)], Stroke::new(if db == 0.0 { 2.0 } else { 1.0 }, ink));
+        p.text(pos2(r.left() + 24.0, y), Align2::RIGHT_CENTER, t, caps(if t == "−∞" { 17.0 } else { 13.0 }), ink);
     }
     let slot = Rect::from_min_size(pos2(r.left() + 45.0, r.top()), vec2(6.0, r.height()));
     p.rect_filled(slot, 3.0, WELL_BG);
@@ -423,9 +489,11 @@ pub fn fader(ui: &mut egui::Ui, r: Rect, id: egui::Id, v: &mut f32, dark: bool) 
 // Vumètre D
 // ---------------------------------------------------------------------------
 
-/// Fin du vert et fin du jaune, en part de la hauteur (depuis le bas).
+/// Le rouge commence là sur tous les vumètres (choix du 28/12).
+const RED_DB: f32 = -3.0;
+/// Fin du vert (−12) et fin du jaune (`RED_DB`), en part de la hauteur (depuis le bas).
 const ZG: f32 = 0.70;
-const ZY: f32 = 0.87;
+const ZY: f32 = 0.935;
 /// Graduation : dB sous 0 dBFS → position depuis le bas.
 const SCALE: [(f32, &str); 10] = [(0.0, "0"), (-3.0, "3"), (-6.0, "6"), (-9.0, "9"), (-12.0, "12"), (-18.0, "18"), (-24.0, "24"), (-36.0, "36"), (-48.0, "48"), (-60.0, "60")];
 
@@ -606,62 +674,75 @@ pub fn switch(ui: &mut egui::Ui, r: Rect, id: egui::Id, on: bool) -> Response {
     resp
 }
 
-/// Largeur d'un vumètre D complet pour des barres de `bar_w` px.
-pub fn meter_width(bar_w: f32) -> f32 {
-    5.0 + bar_w + 3.0 + 18.0 + 3.0 + bar_w + 5.0
+/// Mesures d'un vumètre complet : largeur d'une barre et de la graduation, taille de la crête en
+/// chiffres, pas des LED, hauteur de l'afficheur de crête.
+#[derive(Clone, Copy)]
+pub struct MeterSize {
+    bar: f32,
+    scale: f32,
+    digits: f32,
+    led: f32,
+    head: f32,
+}
+/// Dans une tranche, à côté du fader ; en grand au-dessus d'une sortie ; celui du maître.
+pub const METER_STRIP: MeterSize = MeterSize { bar: 7.0, scale: 20.0, digits: 13.0, led: 3.0, head: 20.0 };
+pub const METER_BIG: MeterSize = MeterSize { bar: 26.0, scale: 22.0, digits: 20.0, led: 4.0, head: 24.0 };
+pub const METER_MASTER: MeterSize = MeterSize { bar: 12.0, scale: 22.0, digits: 15.0, led: 3.0, head: 20.0 };
+
+impl MeterSize {
+    pub fn width(&self) -> f32 {
+        2.0 * self.bar + self.scale + 14.0
+    }
 }
 
-/// Vumètre complet dans un puits : crête en chiffres en haut, LED de saturation, deux barres
-/// à LED fines (éteintes visibles), graduation au milieu (0 et 3 en rouge).
-pub fn meter(p: &Painter, r: Rect, l: &MeterState, rr: &MeterState, bar_w: f32, on_silver: bool, live: bool) {
-    let x0 = r.left() + 5.0;
-    let x1 = x0 + bar_w + 3.0 + 18.0 + 3.0;
-    meter_bars(p, r, &[(x0, bar_w, l), (x1, bar_w, rr)], (x0 + bar_w + x1) / 2.0, on_silver, live);
-}
-
-/// Le même pour une sortie mono : une seule barre, plus large, la graduation à droite.
-pub fn meter_mono(p: &Painter, r: Rect, m: &MeterState, bar_w: f32, on_silver: bool, live: bool) {
-    let w = 2.0 * bar_w + 3.0;
-    let x0 = r.left() + 5.0;
-    meter_bars(p, r, &[(x0, w, m)], (x0 + w + r.right()) / 2.0, on_silver, live);
-}
-
-/// `bars` : position, largeur et niveau de chaque barre ; `cx` : centre de la graduation.
-fn meter_bars(p: &Painter, r: Rect, bars: &[(f32, f32, &MeterState)], cx: f32, on_silver: bool, live: bool) {
+/// Vumètre complet dans un puits : crête en chiffres en haut, LED de saturation, une barre (mono)
+/// ou deux (gauche, droite) à LED fines (éteintes visibles), graduation au milieu ou à droite.
+/// `live` faux : l'audio est arrêté, rien ne s'allume.
+pub fn meter(p: &Painter, r: Rect, states: &[&MeterState], z: MeterSize, on_silver: bool, live: bool) {
     well(p, r, on_silver);
-    // Crête en chiffres.
-    let hold = if live { bars.iter().map(|b| b.2.digits).fold(-120.0, f32::max) } else { -120.0 };
-    let txt = if hold <= widgets::METER_FLOOR {
-        "−∞".to_string()
+    let bw = if states.len() > 1 { z.bar } else { r.width() - 14.0 - z.scale };
+    let xs = [r.left() + 5.0, r.right() - 5.0 - z.bar];
+    let cx = if states.len() > 1 { r.center().x } else { r.right() - 5.0 - z.scale / 2.0 };
+    // Crête en chiffres : sur fond rouge tant qu'une saturation n'est pas effacée.
+    let hold = if live { states.iter().map(|m| m.digits).fold(-120.0, f32::max) } else { -120.0 };
+    let clip = live && states.iter().any(|m| m.clip);
+    let ro = Rect::from_min_size(r.min + vec2(4.0, 4.0), vec2(r.width() - 8.0, z.head));
+    if clip {
+        p.rect_filled(ro, 2.0, RED);
+    }
+    let (txt, size) = if hold <= widgets::METER_FLOOR {
+        ("−∞".to_string(), z.digits + 6.0)
     } else {
-        format!("{:.1}", hold).replace('.', ",").replace('-', "−")
+        let v = if hold > -0.05 && hold < 0.05 { "0,0".into() } else { format!("{hold:+.1}").replace('.', ",").replace('-', "−") };
+        (v, z.digits)
     };
-    let ro = Rect::from_center_size(pos2(r.center().x, r.top() + 15.0), vec2(r.width() - 10.0, 18.0));
-    p.rect_filled(ro, 2.0, hex(0x050506));
-    p.text(ro.center(), Align2::CENTER_CENTER, txt, caps(11.0), if hold > -0.05 { RED_INK } else { LCD });
-    let top = r.top() + 30.0;
+    p.text(ro.center(), Align2::CENTER_CENTER, txt, caps(size), if clip { INK } else { LCD });
     let led_h = 6.0;
-    let bh = r.bottom() - 6.0 - (top + led_h + 4.0);
+    let top = ro.bottom() + 6.0;
     let btop = top + led_h + 4.0;
-    for &(x, bar_w, m) in bars {
-        let clip = live && m.clip;
-        let cl = Rect::from_min_size(pos2(x, top), vec2(bar_w, led_h));
-        if clip {
+    let bh = r.bottom() - 4.0 - btop;
+    if bh < 12.0 {
+        return;
+    }
+    for (m, x) in states.iter().zip(xs) {
+        let cl = Rect::from_min_size(pos2(x, top), vec2(bw, led_h));
+        if live && m.clip {
             p.rect_filled(cl.expand(2.0), 2.0, RED.gamma_multiply(0.25));
         }
-        p.rect_filled(cl, 1.0, if clip { RED } else { hex(0x3A1714) });
-        // LED : 2 px allumés, 1 px de séparation, en un seul maillage net (sans lissage des bords,
+        p.rect_filled(cl, 1.0, if live && m.clip { RED } else { hex(0x3A1714) });
+        // LED : allumées, puis 1 px de séparation, en un seul maillage net (sans lissage des bords,
         // qui éclaircirait les LED éteintes en se chevauchant).
         let lvl = if live { meter_t(m.level) } else { 0.0 };
         let pk = if live && m.hold > widgets::METER_FLOOR { meter_t(m.hold) } else { 0.0 };
         let mut mesh = Mesh::default();
-        let (xl, xr) = (x.round(), (x + bar_w).round());
+        let (xl, xr) = (x.round(), (x + bw).round());
         let bottom = (btop + bh).round();
+        let lit_h = z.led - 1.0;
         let mut y = bottom;
-        while y - 2.0 >= btop {
-            let t = (bottom - y + 1.0) / bh;
-            quad(&mut mesh, Rect::from_min_max(pos2(xl, y - 2.0), pos2(xr, y)), zone(t, t <= lvl));
-            y -= 3.0;
+        while y - lit_h >= btop {
+            let t = (bottom - y + lit_h / 2.0) / bh;
+            quad(&mut mesh, Rect::from_min_max(pos2(xl, y - lit_h), pos2(xr, y)), zone(t, t <= lvl));
+            y -= z.led;
         }
         if pk > 0.0 {
             let py = (btop + bh * (1.0 - pk)).round();
@@ -669,20 +750,30 @@ fn meter_bars(p: &Painter, r: Rect, bars: &[(f32, f32, &MeterState)], cx: f32, o
         }
         p.add(egui::Shape::mesh(mesh));
     }
-    // Graduation au milieu.
+    // Graduation : jamais deux chiffres l'un sur l'autre, jamais plus petits.
+    let mut last = -99.0;
     for (db, t) in SCALE {
-        let y = btop + bh * (1.0 - meter_t(db).max(0.03));
-        if bh < 150.0 && !matches!(t, "0" | "6" | "12" | "24" | "48") {
+        let y = (1.0 - meter_t(db)) * bh;
+        if y - last < 13.0 || (bh < 150.0 && !matches!(t, "0" | "6" | "12" | "24" | "48")) {
             continue;
         }
-        p.line_segment([pos2(r.left() + 5.0, y), pos2(r.right() - 5.0, y)], Stroke::new(1.0, Color32::from_white_alpha(14)));
-        p.text(pos2(cx, y), Align2::CENTER_CENTER, t, caps(10.0), if matches!(t, "0" | "3") { RED_INK } else { INK_D3 });
+        last = y;
+        let cy = btop + y.min(bh - 6.0);
+        p.text(pos2(cx, cy), Align2::CENTER_CENTER, t, caps(13.0), if db > RED_DB { RED_SOFT } else { SCALE_INK });
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{db_text, fader_db, fader_pos, meter_t};
+    use super::{db_text, fader_db, fader_pos, meter_t, zone, RED, RED_DB, ZG, ZY};
+
+    #[test]
+    fn red_starts_at_minus_three_on_every_meter() {
+        assert_eq!(RED_DB, -3.0);
+        assert!((meter_t(RED_DB) - ZY).abs() < 1e-6 && (meter_t(-12.0) - ZG).abs() < 1e-6);
+        assert_ne!(zone(meter_t(-3.1), true), RED);
+        assert_eq!(zone(meter_t(-2.9), true), RED);
+    }
 
     #[test]
     fn fader_law_round_trips() {

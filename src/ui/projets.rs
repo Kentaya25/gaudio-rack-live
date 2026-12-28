@@ -605,14 +605,19 @@ impl App {
             return (ua::AMBER, ua::AMBER, "Non enregistré".into());
         }
         let t = self.rack.projet.enregistre.filter(|_| heure).map_or("Enregistré".into(), |t| format!("Enregistré {}", a_quand(t)));
-        (ua::GREEN, GREY, t)
+        (GREY, GREY, t)
     }
 
     /// Dessine l'état à partir de `x`, centré en `cy` ; rend sa droite.
     fn etat_dessine(&self, p: &Painter, x: f32, cy: f32, heure: bool) -> f32 {
         let (led, encre, t) = self.etat_projet(heure);
-        ua::led(p, pos2(x + 3.5, cy), 3.5, led, true);
-        p.text(pos2(x + 14.0, cy), Align2::LEFT_CENTER, t, FontId::new(12.0, strong()), encre).right()
+        if self.rack.projet_en_panne() {
+            ua::led(p, pos2(x + 5.0, cy), 3.5, led, true);
+        } else {
+            // Une coche, pas un voyant : le vert veut dire « ça tourne ».
+            p.add(egui::Shape::line(vec![pos2(x, cy + 0.5), pos2(x + 3.5, cy + 4.0), pos2(x + 10.5, cy - 4.0)], Stroke::new(2.0, led)));
+        }
+        p.text(pos2(x + 18.0, cy), Align2::LEFT_CENTER, t, FontId::new(13.0, strong()), encre).right()
     }
 
     fn etat_aide(&self) -> String {
@@ -717,8 +722,8 @@ impl App {
         let f = FontId::new(14.0, strong());
         let nom = fit(ui.painter(), self.rack.nom_projet(), &f, 280.0);
         let tw = largeur(ui.painter(), &nom, &f);
-        let ew = largeur(ui.painter(), &self.etat_projet(false).2, &FontId::new(12.0, strong()));
-        let (a, resp) = ui.allocate_exact_size(vec2(tw + 45.0 + 28.0 + ew, 28.0), Sense::hover());
+        let ew = largeur(ui.painter(), &self.etat_projet(false).2, &FontId::new(13.0, strong()));
+        let (a, resp) = ui.allocate_exact_size(vec2(tw + 45.0 + 32.0 + ew, 28.0), Sense::hover());
         resp.hint("En mode Jouer, le projet ne se change pas");
         let r = Rect::from_min_size(a.min, vec2(tw + 45.0, 28.0));
         let p = ui.painter();
@@ -746,7 +751,7 @@ impl App {
         cap(&p, bande(y, 15.0), "PROJET OUVERT", "");
         y += 15.0 + GAP;
         let (_, _, etat) = self.etat_projet(true);
-        let ew = largeur(&p, &etat, &FontId::new(12.0, strong())) + 14.0;
+        let ew = largeur(&p, &etat, &FontId::new(13.0, strong())) + 18.0;
         self.champ_nom(ui, Rect::from_min_size(pos2(tout.left(), y), vec2(PANEL_W - ew - 14.0, 36.0)), actions);
         self.etat_dessine(&p, tout.right() - ew, y + 18.0, true);
         y += 36.0 + GAP;
@@ -874,7 +879,7 @@ impl App {
         let mut y = card(&p, r, "Projet ouvert", "", 16.0);
         let (x0, x1) = (r.left() + 18.0, r.right() - 18.0);
         let w = x1 - x0;
-        let ew = largeur(&p, &self.etat_projet(true).2, &FontId::new(12.0, strong())) + 14.0;
+        let ew = largeur(&p, &self.etat_projet(true).2, &FontId::new(13.0, strong())) + 18.0;
         self.champ_nom(ui, Rect::from_min_size(pos2(x0, y), vec2(w - ew - 14.0, 40.0)), actions);
         let g = Rect::from_min_size(pos2(x1 - ew, y), vec2(ew, 40.0));
         self.etat_dessine(&p, g.left(), g.center().y, true);

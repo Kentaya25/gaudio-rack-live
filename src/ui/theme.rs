@@ -45,16 +45,16 @@ pub const RED_INK: Color32 = Color32::from_rgb(0xFF, 0x6A, 0x61);
 pub const ON_GREEN: Color32 = Color32::from_rgb(0x06, 0x14, 0x0A);
 pub const LAMP: Color32 = LED_AMBER;
 
-/// Couleurs des racks : d'abord les trois encres de la trichromie Gaudio, puis des teintes
-/// bien distinctes, toutes lisibles sur le châssis sombre.
+/// Couleurs des racks, adoucies (28/12) : aucune ne se confond avec un état (vert « marche »,
+/// jaune « solo », rouge « muet », magenta des départs), et l'encre noire se lit sur toutes.
 pub const RACK_PALETTE: [Color32; crate::rack::RACK_COLORS] = [
-    Color32::from_rgb(0x00, 0xAE, 0xEF), // cyan
-    Color32::from_rgb(0xEC, 0x00, 0x8C), // magenta
-    Color32::from_rgb(0xFF, 0xE5, 0x00), // jaune
-    Color32::from_rgb(0x27, 0xD8, 0x5E), // vert
-    Color32::from_rgb(0x5B, 0x8C, 0xFF), // bleu
-    Color32::from_rgb(0xFF, 0x8A, 0x1F), // orange
-    Color32::from_rgb(0x9B, 0x6B, 0xFF), // violet
+    Color32::from_rgb(0x63, 0xC5, 0xEE), // cyan
+    Color32::from_rgb(0xE8, 0x73, 0x9F), // magenta
+    Color32::from_rgb(0xE3, 0xC1, 0x4F), // jaune
+    Color32::from_rgb(0x84, 0xC4, 0x9A), // vert
+    Color32::from_rgb(0x8E, 0xA8, 0xFF), // bleu
+    Color32::from_rgb(0xF0, 0x9A, 0x5E), // orange
+    Color32::from_rgb(0xB7, 0x9C, 0xF7), // violet
     Color32::from_rgb(0xF4, 0xF1, 0xEA), // blanc crème
 ];
 

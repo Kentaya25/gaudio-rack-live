@@ -52,6 +52,15 @@ impl Chain {
     }
 }
 
+/// Pourquoi l'audio ne tourne pas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioOff {
+    /// La carte ne répond plus : de nouveaux essais sont prévus.
+    Retrying,
+    ByUser,
+    NotStarted,
+}
+
 pub struct Rack {
     pub engine: Engine,
     pub chains: Vec<Chain>,
@@ -65,6 +74,8 @@ pub struct Rack {
     /// Plugins retirés dont le slot audio n'est pas encore revenu.
     zombies: Vec<PluginInstance>,
     last_restart_try: Option<Instant>,
+    /// L'utilisateur a arrêté l'audio lui-même (jusqu'au prochain démarrage).
+    stopped: bool,
     retry_delay: Duration,
     last_autosave: Instant,
     /// Dernier réglage touché dans une fenêtre de plugin : on sauve quand ça ne bouge plus.
@@ -173,6 +184,7 @@ impl Rack {
             last_cuts_note: Instant::now(),
             zombies: Vec::new(),
             last_restart_try: None,
+            stopped: false,
             retry_delay: Duration::from_secs(3),
             last_autosave: Instant::now(),
             last_edit: Instant::now(),
@@ -439,6 +451,7 @@ impl Rack {
 
     pub fn start_audio(&mut self) -> Result<()> {
         self.stop_audio();
+        self.stopped = false;
         let settings = self.session.audio.clone();
         // Si le pilote refuse la taille de tampon demandée, on réessaie avec la sienne.
         let mut attempts = vec![settings.clone()];
@@ -530,10 +543,24 @@ impl Rack {
         Ok(())
     }
 
+    /// Pourquoi rien ne sort, si l'audio ne tourne pas (bandeau rouge). Rien pendant le chargement.
+    pub fn audio_off(&self) -> Option<AudioOff> {
+        if self.engine.is_running() || self.audio_wanted {
+            None
+        } else if self.last_restart_try.is_some() {
+            Some(AudioOff::Retrying)
+        } else if self.stopped {
+            Some(AudioOff::ByUser)
+        } else {
+            Some(AudioOff::NotStarted)
+        }
+    }
+
     /// Arrêt demandé par l'utilisateur : plus aucun redémarrage automatique.
     pub fn stop_by_user(&mut self) {
         self.session.audio.autostart = false;
         self.last_restart_try = None;
+        self.stopped = true;
         self.stop_audio();
     }
 
@@ -2092,8 +2119,12 @@ mod stress {
             }
             assert_eq!(rack.retry_delay, Duration::from_secs(3));
             assert!(!rack.engine.meters.broken.load(Ordering::Relaxed), "remis à zéro");
+            assert_eq!(rack.audio_off(), Some(AudioOff::Retrying));
             rack.stop_by_user();
             assert!(rack.last_restart_try.is_none());
+            assert_eq!(rack.audio_off(), Some(AudioOff::ByUser));
+            rack.start_fake();
+            assert_eq!(rack.audio_off(), None);
         }
     }
     /// Un plugin gèle Rack Live en se chargeant, l'utilisateur finit la tâche et rouvre : sans

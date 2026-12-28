@@ -355,7 +355,8 @@ impl App {
         let inner = r.shrink(12.0);
         let k = self.rack.cur();
         let mut top = inner.top();
-        if self.diag.problem(&self.rack).is_some() {
+        // Sans aucun son d'entrée, le bandeau rouge du haut le dit déjà.
+        if self.diag.problem(&self.rack).is_some_and(|p| !matches!(p, crate::diag::Problem::NoInputData)) {
             let resp = ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| self.diag_banner(ui)).response;
             if resp.rect.height() > 0.0 {
                 top = resp.rect.bottom() + 10.0;

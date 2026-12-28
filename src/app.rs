@@ -193,6 +193,12 @@ struct App {
     scroll_to_tab: bool,
     /// Console : décalage des tranches de racks (image précédente), et décalage voulu (banque, barre).
     ua_x_off: f32,
+    /// Console : largeur d'une tranche, racks visibles et hauteur des tranches (image précédente), et la dernière partie
+    /// ouverte à la main (trim, chaîne, départs), repliée en dernier quand la place manque.
+    ua_strip_w: f32,
+    ua_seen: usize,
+    ua_strips_h: f32,
+    ua_open: Option<usize>,
     ua_scroll_to: Option<f32>,
     /// Clic sur un plugin de la Console (rack, plugin, heure) : il contourne le plugin seulement
     /// si aucun second clic (double-clic : interface) ne suit.
@@ -333,6 +339,10 @@ impl App {
             confirm_remove_rack: None,
             scroll_to_tab: false,
             ua_x_off: 0.0,
+            ua_strip_w: 142.0,
+            ua_seen: 1,
+            ua_strips_h: 800.0,
+            ua_open: None,
             ua_scroll_to: None,
             slot_click: None,
             confirm_scene_delete: None,
@@ -451,6 +461,8 @@ impl App {
                 Action::StartAudio => {
                     if let Err(e) = self.rack.start_audio() {
                         self.rack.info(format!("Démarrage audio impossible : {e:#}"));
+                        // Comme au lancement : le bandeau le dit, et l'essai suivant part tout seul.
+                        self.rack.schedule_restart();
                     }
                 }
                 Action::StopAudio => self.rack.stop_by_user(),

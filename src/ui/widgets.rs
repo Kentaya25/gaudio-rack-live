@@ -134,8 +134,18 @@ impl Hint for Response {
         if self.hovered() || self.contains_pointer() {
             self.ctx.data_mut(|d| d.insert_temp(hint_id(), t));
         }
+        if self.has_focus() {
+            focus_ring(&self);
+        }
         self
     }
+}
+
+/// Anneau du contrôle choisi au clavier (Tab) : bleu bordé de clair, visible sur l'argent comme sur le noir.
+fn focus_ring(resp: &Response) {
+    let p = resp.ctx.layer_painter(resp.layer_id).with_clip_rect(resp.interact_rect.expand(5.0));
+    p.rect_stroke(resp.rect.expand(1.0), 5.0, Stroke::new(3.0, ACCENT), egui::StrokeKind::Outside);
+    p.rect_stroke(resp.rect, 4.0, Stroke::new(1.0, Color32::from_rgb(0xDC, 0xE6, 0xFF)), egui::StrokeKind::Outside);
 }
 
 /// Aide posée pendant l'image précédente (et effacée), à afficher en bas.

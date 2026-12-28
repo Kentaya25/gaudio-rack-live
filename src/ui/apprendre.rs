@@ -285,7 +285,10 @@ impl App {
         if !self.learn_all {
             return false;
         }
-        resp.ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<(Rect, Target)>>(marks_id()).push((resp.rect, target)));
+        // Seulement ce qu'on voit : un rack sorti de l'écran en défilant n'est pas entouré.
+        if resp.interact_rect.width() > 4.0 && resp.interact_rect.height() > 4.0 {
+            resp.ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<(Rect, Target)>>(marks_id()).push((resp.interact_rect, target)));
+        }
         let _ = resp.clone().hint(format!("Mode MIDI · {} : clique, puis touche ta pédale ou une touche du clavier", self.target_short(target)));
         if resp.clicked() {
             actions.push(Action::Learn(target));
