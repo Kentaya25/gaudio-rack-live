@@ -1,5 +1,20 @@
 # Nouveautés
 
+## Version 0.9.5 : la Console refaite
+
+- **AFFICHER** : dans le menu de gauche, montre ou cache ENTRÉE, CHAÎNE, DÉPARTS et FADER pour tous les
+  racks. Un clic sur une bande CHAÎNE ou DÉPARTS fait la même chose.
+- **Petit écran** : ce qui ne tient pas se replie tout seul, et les faders gardent une vraie course.
+- **Une panne se voit de partout** : un bandeau rouge dit pourquoi rien ne sort, sur toutes les pages, avec
+  le bouton pour redémarrer. Si la carte ne s'ouvre pas, Rack Live réessaie tout seul ; « Arrêter
+  l'audio » y met fin.
+- **L'état au-dessus de chaque rack** : MUET, SATURE ou BYPASS (rack éteint : le son passe sans plugins).
+- **Vumètres** : vert, jaune, puis rouge à partir de −3 dB, avec la crête en chiffres.
+- **Plus de 8 racks** : un clic sur une banque les amène à gauche ; une barre montre où tu en es.
+- **Couleurs des racks adoucies**, pour que le rouge reste réservé aux alertes.
+- **En bas** : carte, fréquence, tampon, latence, CPU et coupures, toujours au même endroit.
+- Page Rack : dans une petite fenêtre, les boutons de la colonne de droite ne se chevauchent plus.
+
 ## Version 0.9.4 : les projets
 
 - **Un projet garde tout ton travail dans un fichier** : racks, plugins et leurs réglages, volumes,

@@ -10,9 +10,9 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "Gaudio"
       VALUE "FileDescription", "Gaudio Rack Live"
-      VALUE "FileVersion", "0.9.4"
+      VALUE "FileVersion", "0.9.5"
       VALUE "ProductName", "Gaudio Rack Live"
-      VALUE "ProductVersion", "0.9.4"
+      VALUE "ProductVersion", "0.9.5"
       VALUE "LegalCopyright", "GPL-3.0-or-later"
       VALUE "OriginalFilename", "Gaudio Rack Live.exe"
     END
