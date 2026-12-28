@@ -427,9 +427,11 @@ impl Rack {
         Ok(())
     }
 
-    /// L'analyse vient de trouver des plugins : ceux qui manquaient au projet reprennent leur place.
+    /// L'analyse vient de trouver des plugins : ceux qui manquaient reprennent leur place, qu'ils viennent
+    /// d'un autre ordinateur ou d'être réinstallés sur celui-ci. Un plugin mis de côté (il a planté ou refusé
+    /// de s'ouvrir) attend le prochain lancement.
     pub fn retrouver(&mut self, connus: &[ClassEntry]) {
-        let sans_fichier = |e: &ClassEntry| e.path.as_os_str().is_empty();
+        let sans_fichier = |e: &ClassEntry| e.path.as_os_str().is_empty() || !e.path.exists();
         for (_, sc) in self.restore_queue.iter_mut().filter(|(_, sc)| sans_fichier(&sc.entry)) {
             if let Some(e) = projet::trouver(&sc.entry, connus) {
                 sc.entry = e.clone();
@@ -439,7 +441,7 @@ impl Rack {
             let mut j = 0;
             while j < self.chains[k].missing.len() {
                 let (at, sc) = self.chains[k].missing[j].clone();
-                let Some(e) = projet::trouver(&sc.entry, connus).filter(|_| sans_fichier(&sc.entry)) else {
+                let Some(e) = projet::trouver(&sc.entry, connus).filter(|_| !self.chains[k].is_aside(sc.uid)) else {
                     j += 1;
                     continue;
                 };
@@ -450,6 +452,10 @@ impl Rack {
                     }
                     Err(err) => {
                         self.info(format!("{} ne se charge pas ({err:#}) : gardé dans le projet", e.name));
+                        if e.path.exists() {
+                            let uid = self.chains[k].missing[j].1.uid;
+                            self.chains[k].aside.push(uid);
+                        }
                         self.chains[k].missing[j].1.entry = e.clone();
                         j += 1;
                     }
@@ -878,6 +884,41 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(r.engine.stop_fake());
+    }
+
+    /// Désinstallé puis réinstallé sur ce même ordinateur : l'analyse le ramène aussi, sans relancer l'appli.
+    #[test]
+    fn a_plugin_reinstalled_on_this_computer_comes_back_too() {
+        let mut r = lancer();
+        for g in [0.1, 0.2] {
+            r.add_plugin(&essai::gain()).unwrap();
+            let i = r.chains[0].plugins.len() - 1;
+            r.chains[0].plugins[i].set_states(&essai::state(g, 0), &[]);
+        }
+        r.save();
+        let mut s = r.session.clone();
+        // Son fichier n'est plus là au lancement.
+        s.racks[0].slots[0].entry.path = PathBuf::from("Z:/plus-la/Pro-G.vst3");
+        let mut r = Rack::new(s);
+        r.restore();
+        assert_eq!((r.chains[0].plugins.len(), r.chains[0].missing.len()), (1, 1));
+        r.retrouver(&[essai::gain()]);
+        assert_eq!((r.chains[0].plugins.len(), r.chains[0].missing.len()), (2, 0));
+        assert_eq!([gain_de(&r, 0, 0), gain_de(&r, 0, 1)], [0.1, 0.2], "à sa place, avec ses réglages");
+    }
+
+    /// Mis de côté après un plantage : l'analyse ne le recharge pas en pleine séance.
+    #[test]
+    fn a_plugin_left_out_after_a_crash_is_not_reloaded_by_a_scan() {
+        let mut r = lancer();
+        r.add_plugin(&essai::gain()).unwrap();
+        r.save();
+        let mut r = Rack::new(r.session.clone());
+        let sc = r.session.racks[0].slots[0].clone();
+        r.chains[0].aside.push(sc.uid);
+        r.chains[0].missing.push((0, sc));
+        r.retrouver(&[essai::gain()]);
+        assert_eq!((r.chains[0].plugins.len(), r.chains[0].missing.len()), (0, 1));
     }
 
     /// Le gardien laisse de côté le plugin fautif de la séance d'avant, pas son homonyme d'un autre projet.
