@@ -1,5 +1,20 @@
 # Nouveautés
 
+## Version 0.9.6 : Jouer, lisible à deux mètres
+
+- **La page du concert est refaite** (F11 ou JOUER) : le nom de la scène en cours en très grand, et celui
+  de la suivante dans le GO. Un nom long passe sur deux lignes au lieu d'être coupé.
+- **En haut** : l'heure, le temps depuis le début du concert et le niveau du maître, crête en chiffres.
+- **Si rien ne sort, toute la barre du haut devient rouge** : AUDIO ARRÊTÉ, AUCUN SON D'ENTRÉE ou SORTIE
+  COUPÉE, avec le bouton pour réagir. Le reste de la page ne bouge pas. Avant, une panne se voyait à
+  peine dans Jouer.
+- **GO sans audio** : il perd son vert, mais il rappelle quand même la scène.
+- **Conducteur** : la scène en cours et la suivante restent toujours visibles, même avec 36 scènes.
+- **Racks** : les mêmes mots que dans la Console (MUET, MUET PAR SOLO, SOLO, SATURE, BYPASS). Un clic sur
+  SOLO l'annule, un clic sur SATURE l'efface. Seize racks tiennent d'un coup sur un grand écran.
+- **Plus rien à modifier par erreur** : capturer une scène ou changer un pense-bête se fait dans la page
+  Scènes. « Modifier la scène » se ferme en entrant dans Jouer, pour ne plus bloquer Espace ni la pédale.
+
 ## Version 0.9.5 : la Console refaite
 
 - **AFFICHER** : dans le menu de gauche, montre ou cache ENTRÉE, CHAÎNE, DÉPARTS et FADER pour tous les
