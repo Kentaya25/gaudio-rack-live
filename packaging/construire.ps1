@@ -22,6 +22,11 @@ foreach ($f in $autres.Keys) {
     $v = (Select-String $f -Pattern $autres[$f]).Matches[0].Groups[1].Value
     if ($v -ne $version) { throw "version $v dans $f, $version dans Cargo.toml : mets-les d'accord" }
 }
+# Le numéro que lit Windows, en quatre chiffres, dans les mêmes fichiers.
+$chiffres = ($version -replace "\.", ",") + ",0"
+foreach ($f in $autres.Keys | Where-Object { $_ -like "*.rc" }) {
+    if (@(Select-String $f -Pattern "^(FILE|PRODUCT)VERSION $chiffres").Count -ne 2) { throw "FILEVERSION ou PRODUCTVERSION de $f : attendu $chiffres" }
+}
 
 # Chemins de compilation neutres dans les exe (pas de dossier personnel).
 $env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=~ --remap-path-prefix=$root=."
