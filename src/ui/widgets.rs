@@ -178,11 +178,6 @@ pub fn hw_button(ui: &mut Ui, text: &str, lit: Option<Color32>) -> Response {
     resp
 }
 
-/// Largeur qu'occupera un `hw_button` pour ce texte (mise en page anticipée).
-pub fn hw_button_width(ui: &Ui, text: &str) -> f32 {
-    ui.painter().layout_no_wrap(text.to_string(), FontId::new(13.5, strong()), INK).size().x + 24.0
-}
-
 /// Barre de progression fine (jamais déformée, même à 0 %).
 pub fn progress(ui: &mut Ui, frac: f32, label: &str) {
     ui.label(egui::RichText::new(label).size(13.0).color(INK_DIM));

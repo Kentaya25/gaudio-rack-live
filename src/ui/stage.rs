@@ -1,14 +1,228 @@
-//! Mode scène (F11) : la page Scènes en plein écran, sans le menu des pages, avec un bandeau d'état et un verrou
-//! (Échap, F11 et la fermeture de la fenêtre bloqués pendant le concert).
+//! Jouer (F11) : la page du concert, en plein écran (planches validées le 28/12). Elle se lit à deux
+//! mètres : la scène en cours, la suivante dans le GO, l'heure et le niveau du maître. Si le son est
+//! coupé ou en panne, toute la barre du haut devient rouge et rien d'autre ne bouge. Aucune commande
+//! de modification ici : les scènes se préparent dans la page Scènes. Un verrou bloque Échap, F11 et
+//! la fermeture de la fenêtre.
 
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::Instant;
 
-use eframe::egui::{self, vec2, Align2, FontId, Frame, Margin, Rect, RichText, Sense, Stroke};
+use eframe::egui::text::LayoutJob;
+use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Frame, Galley, Painter, Rect, Sense, Stroke, StrokeKind, UiBuilder};
 
+use super::baie::regular;
+use super::console::{duration_text, rack_tag, Tag, INFO_H, LIT};
+use super::racks::fit;
+use super::scenes::{Change, GoLine};
+use super::ua::{self, caps, hex, Label};
 use super::{Action, App};
-use crate::engine;
-use crate::ui::theme::*;
+use crate::control::{self, Target, Trigger};
+use crate::ui::theme::rack_color;
 use crate::ui::widgets::{self, Hint};
+
+/// Petits textes sur le sombre.
+const DIM: Color32 = ua::SCALE_INK;
+/// Scènes déjà passées.
+const PAST: Color32 = hex(0x9EA2A8);
+/// Vert lisible sur le sombre.
+const GREEN_INK: Color32 = hex(0x5CF08C);
+const GO_INK: Color32 = hex(0x04140A);
+/// Aucun texte plus petit.
+const MIN_TEXT: f32 = 13.0;
+/// Durée d'appui pour déverrouiller : on ne sort pas par un clic malheureux.
+const HOLD: f32 = 1.5;
+
+/// Mesures de la page : la planche de 1600 × 1000, ou celle du petit portable (1280 × 720), mise à
+/// l'échelle de l'écran. Ce qui reste en hauteur va au GO et à la scène en cours.
+#[derive(Clone, Copy, Debug)]
+struct Fit {
+    small: bool,
+    s: f32,
+    top: f32,
+    left: f32,
+    right: f32,
+    pad: f32,
+    gap: f32,
+    display: f32,
+    changes: f32,
+    go: f32,
+}
+
+impl Fit {
+    fn of(w: f32, h: f32) -> Self {
+        let room = (w / 1600.0).min(h / 1000.0);
+        let small = room < 0.86;
+        let s = if !small {
+            room.min(1.7)
+        } else {
+            let up = (w / 1280.0).min(h / 720.0);
+            if up >= 1.0 { up.min(1.2) } else { (w / 1200.0).min(h / 640.0).clamp(0.75, 1.0) }
+        };
+        let d = |v: f32| (v * s).round();
+        let mut z = if small {
+            Fit { small, s, top: d(72.0), left: d(232.0), right: d(240.0), pad: d(12.0), gap: d(10.0), display: d(262.0), changes: d(52.0), go: d(260.0) }
+        } else {
+            Fit { small, s, top: d(92.0), left: d(320.0), right: d(320.0), pad: d(16.0), gap: d(12.0), display: d(348.0), changes: d(192.0), go: d(282.0) }
+        };
+        let rest = h - z.top - INFO_H - 2.0 * (z.pad + z.gap) - z.display - z.changes;
+        let extra = rest - z.go;
+        if extra > 0.0 {
+            // Écran haut : la scène en cours et le GO grandissent ensemble.
+            z.display += (extra * 0.45).round();
+            z.go = rest - (extra * 0.45).round();
+        } else {
+            let least = d(150.0);
+            z.display -= (least - rest).max(0.0);
+            z.go = rest.max(least);
+        }
+        z
+    }
+    /// Une longueur, à l'échelle.
+    fn d(&self, v: f32) -> f32 {
+        (v * self.s).round()
+    }
+    /// Une taille de texte, à l'échelle.
+    fn t(&self, v: f32) -> f32 {
+        (v * self.s).round().max(MIN_TEXT)
+    }
+    /// La valeur de la grande planche ou de la petite.
+    fn or(&self, big: f32, small: f32) -> f32 {
+        if self.small { small } else { big }
+    }
+}
+
+/// Forme des cartes des racks, de la plus grande à la plus serrée.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Card {
+    /// Nom, étiquette et niveau l'un sous l'autre.
+    Full,
+    /// L'étiquette et le niveau partagent une ligne.
+    Row,
+    /// Le nom et l'étiquette sur une ligne, le niveau dessous.
+    Line,
+}
+
+/// Forme, hauteur et écart des cartes pour que tous les racks se voient d'un coup ; au-delà, la
+/// liste défile.
+fn cards(room: f32, n: usize, z: &Fit) -> (Card, f32, f32) {
+    let n = n.max(1) as f32;
+    let share = |gap: f32| ((room - (n - 1.0) * gap) / n).floor();
+    let gap = z.d(z.or(8.0, 6.0));
+    let h = share(gap);
+    if !z.small && h >= z.d(80.0) {
+        return (Card::Full, h.min(z.d(92.0)), gap);
+    }
+    if h >= z.d(47.0) {
+        return (Card::Row, h.min(z.d(72.0)), gap);
+    }
+    let gap = z.d(5.0);
+    (Card::Line, share(gap).clamp(z.d(38.0), z.d(46.0)), gap)
+}
+
+/// Ce que fait le bouton noir d'une alerte.
+enum Act {
+    Start,
+    /// L'explication longue, montrée ou cachée.
+    Why(String),
+    Unmute,
+}
+
+/// Alerte de la barre du haut : le son est coupé ou en panne.
+struct Alert {
+    title: &'static str,
+    text: &'static str,
+    act: Act,
+}
+
+/// Un titre d'alerte sur deux lignes : « AUDIO / ARRÊTÉ », « AUCUN SON / D'ENTRÉE ».
+fn two_lines(t: &str) -> String {
+    match t.rsplit_once(' ') {
+        Some((a, b)) => format!("{a}\n{b}"),
+        None => t.to_string(),
+    }
+}
+
+/// Commandes du GO, sous le nom de la scène ; la version courte quand la place manque.
+fn go_keys(midi: Option<Trigger>, short: bool) -> String {
+    let mut t = if short { "Espace".to_string() } else { "Espace · Page suivante".to_string() };
+    match midi {
+        Some(Trigger::Note { note, .. }) => t += &format!(" · MIDI note {note}"),
+        Some(Trigger::Cc { cc, .. }) => t += &format!(" · MIDI CC {cc}"),
+        Some(Trigger::Key(c)) => t += &format!(" · touche {c}"),
+        None => {}
+    }
+    t
+}
+
+/// Texte à la plus grande taille qui tient dans `w` : sur une ligne (`one`), sinon sur deux (`two`),
+/// de longueurs voisines, sinon coupé par « … ». Un mot seul rétrécit au lieu d'être coupé en deux.
+fn grand(p: &Painter, text: &str, w: f32, one: &[f32], two: &[f32], font: fn(f32) -> FontId, ink: Color32) -> Arc<Galley> {
+    let single = |s: f32| p.layout_no_wrap(text.to_string(), font(s), ink);
+    let lonely = !text.trim().contains(' ');
+    for s in one.iter().chain(two.iter().filter(|_| lonely)) {
+        let g = single(*s);
+        if g.size().x <= w {
+            return g;
+        }
+    }
+    let wrapped = |s: f32, w: f32| {
+        let mut job = LayoutJob::simple(text.to_string(), font(s), ink, w);
+        job.wrap.max_rows = 2;
+        p.layout_job(job)
+    };
+    let mut last = None;
+    for s in two {
+        let g = wrapped(*s, w);
+        if !g.elided {
+            // La largeur la plus étroite qui tient encore sur deux lignes : pas de mot seul dessous.
+            let (mut lo, mut hi, mut best) = (w * 0.5, w, g);
+            for _ in 0..7 {
+                let mid = (lo + hi) / 2.0;
+                let g = wrapped(*s, mid);
+                if g.elided || g.size().x > mid + 0.5 {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                    best = g;
+                }
+            }
+            return best;
+        }
+        last = Some(g);
+    }
+    last.unwrap_or_else(|| {
+        let f = font(one.last().copied().unwrap_or(MIN_TEXT));
+        p.layout_no_wrap(fit(p, text, &f, w), f, ink)
+    })
+}
+
+/// Pose un texte par sa gauche, centré sur `y`.
+fn put(p: &Painter, x: f32, y: f32, g: Arc<Galley>) -> Rect {
+    let r = Rect::from_min_size(pos2(x, y - g.size().y / 2.0), g.size());
+    p.galley(r.min, g, LIT);
+    r
+}
+
+fn heading(p: &Painter, r: Rect, size: f32, left: &str, right: &str) {
+    p.text(r.left_center(), Align2::LEFT_CENTER, left, caps(size), DIM);
+    if !right.is_empty() {
+        p.text(r.right_center(), Align2::RIGHT_CENTER, right, caps(size), DIM);
+    }
+}
+
+/// Bouton gris foncé en relief, à grand rayon.
+fn face(p: &Painter, r: Rect, radius: f32, resp: &egui::Response) {
+    let (a, b) = if resp.is_pointer_button_down_on() {
+        (hex(0x303236), hex(0x3A3D41))
+    } else if resp.hovered() {
+        (hex(0x64676C), hex(0x484B50))
+    } else {
+        (hex(0x54575C), hex(0x3A3D41))
+    };
+    ua::round_grad(p, r, radius, a, b);
+    p.rect_stroke(r, radius, Stroke::new(1.0, hex(0x17181A)), StrokeKind::Inside);
+}
 
 impl App {
     pub(super) fn set_stage(&mut self, ctx: &egui::Context, on: bool) {
@@ -17,108 +231,907 @@ impl App {
             self.view = super::View::Show;
             self.learn_all = false;
             self.learning = None;
+            // Rien d'ouvert derrière : une fenêtre de modification bloquerait Espace et la pédale.
+            self.close_scene_window();
+            self.renaming = None;
+            self.stage_seen = None;
+            self.banner_details = false;
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
         self.rack.info(if on { "Mode scène : Échap ou F11 pour revenir aux réglages" } else { "Mode réglages" });
     }
 
     pub(super) fn stage_ui(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        let ctx = ui.ctx().clone();
-        self.stage_top(ui, &ctx);
+        let area = ui.max_rect();
+        let z = Fit::of(area.width(), area.height());
+        let alert = self.stage_alert();
+        egui::Panel::top("stage_top")
+            .exact_size(z.top)
+            .frame(Frame::NONE.fill(if alert.is_some() { ua::RED } else { ua::BAR_BG }))
+            .show_separator_line(false)
+            .show(ui, |ui| self.st_top(ui, &z, alert.as_ref(), actions));
         egui::Panel::bottom("stage_info")
-            .exact_size(super::console::INFO_H)
-            .frame(Frame::NONE.fill(super::ua::BAR_BG))
+            .exact_size(INFO_H)
+            .frame(Frame::NONE.fill(ua::BAR_BG))
             .show_separator_line(false)
             .show(ui, |ui| self.ua_info(ui));
-        egui::CentralPanel::default().frame(Frame::NONE.fill(super::ua::hex(0x141517))).show(ui, |ui| self.scenes_body(ui, actions, true));
+        egui::CentralPanel::default().frame(Frame::NONE.fill(hex(0x141517))).show(ui, |ui| {
+            let r = ui.max_rect();
+            let left = Rect::from_min_size(r.min, vec2(z.left, r.height()));
+            let right = Rect::from_min_max(pos2(r.right() - z.right, r.top()), r.max);
+            self.st_cues(ui, left, &z, actions);
+            self.st_center(ui, Rect::from_min_max(left.right_top(), right.left_bottom()), &z, actions);
+            self.st_racks(ui, right, &z, actions);
+        });
+        if let Some(Alert { act: Act::Why(text), .. }) = alert {
+            if self.banner_details {
+                self.st_why(ui.ctx(), area, &z, &text);
+            }
+        }
     }
 
-    fn stage_top(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        egui::Panel::top("stage_top")
-            .exact_size(64.0)
-            .frame(Frame::NONE.fill(CHASSIS_DEEP).inner_margin(Margin::symmetric(20, 0)))
-            .show_separator_line(false)
-            .show(ui, |ui| {
-                let r = ui.max_rect();
-                ui.painter().line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(1.0, PANEL_EDGE));
-                ui.horizontal_centered(|ui| {
-                    ui.label(RichText::new("Gaudio Rack Live").font(FontId::new(15.0, egui::FontFamily::Proportional)).color(INK_FAINT));
-                    ui.add_space(8.0);
-                    ui.label(RichText::new("Scène").font(FontId::new(26.0, strong())).color(INK));
-                    ui.add_space(12.0);
-                    self.projet_verrouille(ui);
-                    ui.add_space(24.0);
-                    let running = self.rack.engine.running.clone();
-                    let (rect, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
-                    widgets::led(ui.painter(), rect.center(), 6.0, if running.is_some() { LED_GREEN } else { LED_RED }, true);
-                    match &running {
-                        Some(n) => {
-                            ui.label(RichText::new(format!("{} kHz", n.sample_rate as f32 / 1000.0).replace('.', ",")).size(18.0).color(INK));
-                            let cpu = engine::cpu_load(&self.rack.engine.meters).clamp(0.0, 1.0);
-                            ui.add_space(12.0);
-                            ui.label(
-                                RichText::new(format!("CPU {} %", (cpu * 100.0).round() as i32))
-                                    .size(18.0)
-                                    .color(if cpu > 0.8 { LED_RED } else if cpu > 0.5 { LED_AMBER } else { INK_DIM }),
-                            );
-                            let m = &self.rack.engine.meters;
-                            let cuts = m.underruns.load(Ordering::Relaxed) + m.xruns.load(Ordering::Relaxed);
-                            if cuts > 0 {
-                                ui.add_space(12.0);
-                                ui.label(RichText::new(format!("{cuts} coupure{}", if cuts > 1 { "s" } else { "" })).size(18.0).color(LED_AMBER));
-                            }
+    /// Ce qui rougit la barre du haut, du plus grave au moins grave.
+    fn stage_alert(&self) -> Option<Alert> {
+        if let Some(f) = self.fault() {
+            return Some(Alert { title: f.title, text: f.text, act: f.why.map_or(Act::Start, Act::Why) });
+        }
+        let cut = self.rack.engine.controls.mute.load(Ordering::Relaxed);
+        cut.then_some(Alert { title: "SORTIE COUPÉE", text: "COUPER TOUT est enfoncé. Rien ne sort.", act: Act::Unmute })
+    }
+
+    // -----------------------------------------------------------------------
+    // Barre du haut
+    // -----------------------------------------------------------------------
+    fn st_top(&mut self, ui: &mut egui::Ui, z: &Fit, alert: Option<&Alert>, actions: &mut Vec<Action>) {
+        let r = ui.max_rect();
+        let p = ui.painter().clone();
+        p.line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(1.0, Color32::BLACK));
+        let red = alert.is_some();
+        let cy = r.center().y;
+        let x0 = r.left() + z.d(z.or(16.0, 12.0));
+        let mid = Rect::from_min_max(pos2(r.left() + z.left + z.pad, r.top()), pos2(r.right() - z.right - z.d(12.0), r.bottom()));
+
+        // À gauche : le projet ouvert, ou l'alerte.
+        match alert {
+            Some(a) => {
+                let size = z.t(z.or(40.0, 29.0));
+                let w = z.left - (x0 - r.left()) - 4.0;
+                let title = |s: f32| {
+                    let format = egui::TextFormat { line_height: Some((s * 1.1).round()), ..egui::TextFormat::simple(caps(s), ua::INK) };
+                    p.layout_job(LayoutJob::single_section(two_lines(a.title), format))
+                };
+                let g = [1.0, 0.92, 0.84].map(|k| size * k).into_iter().map(title).find(|g| g.size().x <= w).unwrap_or_else(|| title(size * 0.76));
+                put(&p, x0, cy, g);
+            }
+            None => {
+                let k = z.d(30.0) / 21.0;
+                ua::logo(&p, pos2(x0 + z.d(15.0), cy), k);
+                let x = x0 + z.d(30.0) + z.d(11.0);
+                let w = r.left() + z.left - 8.0 - x;
+                let nf = caps(z.t(z.or(20.0, 17.0)));
+                let (_, ink, state) = self.etat_projet(false);
+                p.text(pos2(x, cy - z.d(11.0)), Align2::LEFT_CENTER, fit(&p, self.rack.nom_projet(), &nf, w), nf, LIT);
+                let sf = caps(z.t(z.or(15.0, 14.0)));
+                let ink = if self.rack.projet_en_panne() { ink } else { DIM };
+                p.text(pos2(x, cy + z.d(11.0)), Align2::LEFT_CENTER, fit(&p, &state, &sf, w), sf, ink);
+                let pr = Rect::from_min_max(pos2(x0, r.top()), pos2(r.left() + z.left, r.bottom()));
+                let aide = if self.rack.projet_en_panne() { self.etat_aide() } else { "En mode Jouer, le projet ne se change pas".into() };
+                ui.interact(pr, egui::Id::unique("st_projet"), Sense::hover()).hint(aide);
+            }
+        }
+
+        // L'heure, la durée du concert : toujours à la même place.
+        let big = z.t(z.or(48.0, 38.0));
+        let (lf, bf) = (caps(z.t(z.or(16.0, 14.0))), caps(big));
+        let (y1, y2) = (cy - big * 0.48, cy + big * 0.26);
+        let label = if red { ua::INK } else { DIM };
+        let value = |x: f32, name: &str, text: &str, template: &str, ink: Color32| {
+            let a = p.text(pos2(x, y1), Align2::LEFT_CENTER, name, lf.clone(), label);
+            p.text(pos2(x, y2), Align2::LEFT_CENTER, text, bf.clone(), ink);
+            // Largeur prise sur un modèle : rien ne bouge quand les chiffres changent.
+            a.right().max(x + p.layout_no_wrap(template.to_string(), bf.clone(), ink).size().x)
+        };
+        let clock = crate::journal::now().1.chars().take(5).collect::<String>();
+        let since = self.show_start.map(|t| duration_text(t.elapsed())).unwrap_or_else(|| "—".into());
+        let gap = z.d(z.or(36.0, 24.0));
+        let e1 = value(mid.left(), "Heure", &clock, "00:00", if red { ua::INK } else { LIT });
+        let model = if since.len() > 5 { "0:00:00" } else { "00:00" };
+        let e2 = value(e1 + gap, "Depuis le début", &since, model, if red { ua::INK } else { ua::YELLOW });
+        ui.interact(Rect::from_min_max(pos2(mid.left(), r.top()), pos2(e2, r.bottom())), egui::Id::unique("st_clock"), Sense::hover())
+            .hint("Heure, et temps écoulé depuis la première scène rappelée");
+
+        let x = e2 + gap;
+        match alert {
+            Some(a) => {
+                let (t, hint) = match &a.act {
+                    Act::Start => ("Démarrer l'audio", "Rouvrir la carte son maintenant"),
+                    Act::Why(_) if self.banner_details => ("Masquer", "Ce qui peut bloquer l'entrée, et quoi faire"),
+                    Act::Why(_) => ("Pourquoi ?", "Ce qui peut bloquer l'entrée, et quoi faire"),
+                    Act::Unmute => ("Rétablir le son", "Relâcher COUPER TOUT : le son repart"),
+                };
+                let f = caps(z.t(z.or(19.0, 16.0)));
+                let w = p.layout_no_wrap(t.to_string(), f.clone(), LIT).size().x.round() + 2.0 * z.d(z.or(22.0, 16.0));
+                let br = Rect::from_min_size(pos2(mid.right() - w, (cy - z.d(z.or(26.0, 23.0))).round()), vec2(w, z.d(z.or(52.0, 46.0))));
+                let resp = ui.interact(br, egui::Id::unique("st_alert"), Sense::click());
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), t));
+                p.rect_filled(br, 5.0, if resp.is_pointer_button_down_on() { Color32::BLACK } else if resp.hovered() { hex(0x2B2D31) } else { ua::INK });
+                p.text(br.center(), Align2::CENTER_CENTER, t, f, Color32::WHITE);
+                if resp.hint(hint).clicked() {
+                    match a.act {
+                        Act::Start => {
+                            self.rack.session.audio.autostart = true;
+                            actions.push(Action::StartAudio);
                         }
-                        None => {
-                            ui.label(RichText::new("Audio arrêté").size(18.0).color(LED_RED));
+                        Act::Why(_) => self.banner_details = !self.banner_details,
+                        Act::Unmute => actions.push(Action::Run(Target::Mute)),
+                    }
+                }
+                let w = br.left() - z.d(16.0) - x;
+                if w > 60.0 {
+                    let mut size = z.t(z.or(20.0, 16.0));
+                    let mut g = p.layout(a.text.to_string(), caps(size), ua::INK, w);
+                    while g.size().y > r.height() - 8.0 && size > MIN_TEXT {
+                        size -= 1.0;
+                        g = p.layout(a.text.to_string(), caps(size), ua::INK, w);
+                    }
+                    put(&p, x, cy, g);
+                }
+            }
+            None => self.st_level(ui, x, mid.right(), (y1, y2), z, (&lf, &bf)),
+        }
+        self.st_lock(ui, Rect::from_min_max(pos2(r.right() - z.right + z.d(12.0), r.top()), pos2(r.right() - z.d(12.0), r.bottom())), z, red);
+    }
+
+    /// Niveau du maître : la crête en chiffres, puis gauche et droite.
+    fn st_level(&mut self, ui: &mut egui::Ui, x: f32, x1: f32, (y1, y2): (f32, f32), z: &Fit, (lf, bf): (&FontId, &FontId)) {
+        let p = ui.painter().clone();
+        let live = self.rack.engine.running.is_some();
+        let [a, b] = &self.master_meters;
+        let clip = live && (a.clip || b.clip);
+        let hold = if live { a.digits.max(b.digits) } else { -120.0 };
+        let nw = p.layout_no_wrap("−00,0".into(), bf.clone(), LIT).size().x;
+        p.text(pos2(x, y1), Align2::LEFT_CENTER, "Maître", lf.clone(), DIM);
+        let digits = p.layout_no_wrap(ua::peak_text(hold), bf.clone(), if clip { ua::INK } else { LIT });
+        if clip {
+            p.rect_filled(Rect::from_min_size(pos2(x - 5.0, y2 - bf.size * 0.42), vec2(digits.size().x + 10.0, bf.size * 0.96)), 4.0, ua::RED);
+        }
+        put(&p, x, y2, digits);
+
+        let bx = x + nw + z.d(z.or(20.0, 14.0));
+        let w = x1 - bx;
+        if w > 80.0 {
+            let h = z.d(z.or(17.0, 13.0));
+            let block = 18.0 + 3.0 + 2.0 * h + 3.0;
+            let top = ((y1 + y2) / 2.0 + bf.size * 0.11 - block / 2.0).round();
+            let bars = Rect::from_min_size(pos2(bx, top + 21.0), vec2(w, 2.0 * h + 3.0));
+            ua::level_scale(&p, bars.left(), top + 9.0, w, z.t(14.0));
+            let quiet = widgets::NO_LEVEL;
+            ua::level_bars(&p, bars, &[if live { a.bar() } else { quiet }, if live { b.bar() } else { quiet }], z.d(4.0).max(3.0));
+        }
+        let resp = ui.interact(Rect::from_min_max(pos2(x, y1 - 10.0), pos2(x1, y2 + bf.size * 0.4)), egui::Id::unique("st_level"), Sense::click());
+        if resp.hint(if clip { "Saturation détectée sur une sortie · clic : effacer" } else { "La plus forte des sorties, gauche et droite · le chiffre : la crête" }).clicked() {
+            self.master_meters[0].clip = false;
+            self.master_meters[1].clip = false;
+        }
+    }
+
+    /// Verrouiller et Réglages ; verrouillé, un seul bouton à maintenir.
+    fn st_lock(&mut self, ui: &mut egui::Ui, r: Rect, z: &Fit, red: bool) {
+        let p = ui.painter().clone();
+        let h = z.d(z.or(46.0, 40.0));
+        let row = Rect::from_min_size(pos2(r.left(), (r.center().y - h / 2.0).round()), vec2(r.width(), h));
+        let ink = if red { ua::INK } else { LIT };
+        // La plus grande taille où tout tient.
+        let size_for = |texts: &[&str], room: f32, most: f32| {
+            let mut s = z.t(most);
+            while s > MIN_TEXT && texts.iter().map(|t| p.layout_no_wrap(t.to_string(), caps(s), ink).size().x).sum::<f32>() > room {
+                s -= 0.5;
+            }
+            s
+        };
+        if self.stage_locked {
+            let text = "Maintenir pour déverrouiller";
+            let resp = ui.interact(row, egui::Id::unique("st_unlock"), Sense::click_and_drag());
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), text));
+            let frac = if resp.is_pointer_button_down_on() {
+                let t0 = *self.unlock_since.get_or_insert_with(Instant::now);
+                ui.ctx().request_repaint();
+                (t0.elapsed().as_secs_f32() / HOLD).min(1.0)
+            } else {
+                self.unlock_since = None;
+                0.0
+            };
+            let c = if red { ua::INK } else { ua::YELLOW };
+            if frac > 0.0 {
+                p.rect_filled(Rect::from_min_size(row.min, vec2(row.width() * frac, h)), 5.0, c);
+            } else if resp.hovered() {
+                p.rect_filled(row, 5.0, c.gamma_multiply(0.12));
+            }
+            p.rect_stroke(row, 5.0, Stroke::new(2.0, c), StrokeKind::Inside);
+            let icon = z.d(z.or(17.0, 14.0));
+            let gap = z.d(z.or(9.0, 6.0));
+            let s = size_for(&[text], row.width() - icon - gap - 12.0, z.or(16.0, 14.0));
+            let draw = |p: &Painter, ink: Color32, lock: Color32| {
+                let g = p.layout_no_wrap(text.to_string(), caps(s), ink);
+                let x = row.center().x - (icon + gap + g.size().x) / 2.0;
+                super::projets::cadenas(p, pos2(x + icon / 2.0, row.center().y), icon / 10.0, lock);
+                put(p, x + icon + gap, row.center().y, g);
+            };
+            draw(&p, ink, c);
+            if frac > 0.0 {
+                // La partie remplie garde un texte lisible.
+                let done = Rect::from_min_size(row.min, vec2(row.width() * frac, h));
+                let over = if red { Color32::WHITE } else { ua::INK };
+                draw(&p.with_clip_rect(done), over, over);
+            }
+            resp.hint("Garde le bouton enfoncé une seconde et demie pour déverrouiller");
+            if frac >= 1.0 {
+                self.stage_locked = false;
+                self.unlock_since = None;
+                self.rack.info("Mode scène déverrouillé");
+            }
+            return;
+        }
+        let texts = ["Verrouiller", "Réglages · Échap"];
+        let gap = z.d(8.0);
+        let s = size_for(&texts, row.width() - gap - 24.0, z.or(15.0, 14.0));
+        let ws = texts.map(|t| p.layout_no_wrap(t.to_string(), caps(s), ink).size().x);
+        let slack = (row.width() - gap - ws[0] - ws[1]) / 2.0;
+        let a = Rect::from_min_size(row.min, vec2((ws[0] + slack).round(), h));
+        let b = Rect::from_min_max(pos2(a.right() + gap, row.top()), row.max);
+        let button = |ui: &mut egui::Ui, r: Rect, id: &str, t: &str| {
+            let resp = ui.interact(r, egui::Id::unique(("st_top", id)), Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), t));
+            if red {
+                p.rect_filled(r, 5.0, Color32::from_black_alpha(if resp.is_pointer_button_down_on() { 70 } else if resp.hovered() { 34 } else { 0 }));
+                p.rect_stroke(r, 5.0, Stroke::new(2.0, ua::INK), StrokeKind::Inside);
+            } else {
+                face(&p, r, 5.0, &resp);
+            }
+            p.text(r.center(), Align2::CENTER_CENTER, t, caps(s), ink);
+            resp
+        };
+        if button(ui, a, "lock", texts[0])
+            .hint("Bloque Échap, F11 et la fermeture de la fenêtre pendant le concert. Les scènes, GO et la coupure restent actifs.")
+            .clicked()
+        {
+            self.stage_locked = true;
+            self.rack.info("Mode scène verrouillé");
+        }
+        if button(ui, b, "back", texts[1]).hint("Revenir au mode réglages (F11 ou Échap)").clicked() {
+            let ctx = ui.ctx().clone();
+            self.set_stage(&ctx, false);
+        }
+    }
+
+    /// « Pourquoi ? » : l'explication se pose sous la barre, sans pousser la page.
+    fn st_why(&self, ctx: &egui::Context, area: Rect, z: &Fit, text: &str) {
+        egui::Area::new(egui::Id::unique("st_why")).order(egui::Order::Foreground).fixed_pos(area.min + vec2(0.0, z.top)).show(ctx, |ui| {
+            let side = z.d(z.or(16.0, 12.0));
+            let text = format!("{text} Ces boutons sont dans les Réglages audio : Échap pour sortir de Jouer.");
+            let g = ui.painter().layout(text, caps(z.t(z.or(18.0, 15.0))), ua::INK, (area.width() - 2.0 * side).min(1200.0));
+            let (r, _) = ui.allocate_exact_size(vec2(area.width(), g.size().y + 22.0), Sense::click());
+            let p = ui.painter();
+            p.rect_filled(r, 0.0, ua::RED);
+            p.line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(1.0, Color32::BLACK));
+            p.galley(r.min + vec2(side, 6.0), g, ua::INK);
+        });
+    }
+
+    // -----------------------------------------------------------------------
+    // Conducteur
+    // -----------------------------------------------------------------------
+    fn st_cues(&mut self, ui: &mut egui::Ui, r: Rect, z: &Fit, actions: &mut Vec<Action>) {
+        let p = ui.painter().clone();
+        p.rect_filled(r, 0.0, hex(0x1B1D1F));
+        p.line_segment([r.right_top(), r.right_bottom()], Stroke::new(1.0, Color32::BLACK));
+        let n = self.rack.session.snapshots.len();
+        let active = self.rack.session.active_snapshot.filter(|a| *a < n);
+        let next = control::next_scene(active, n);
+        let pad = z.d(z.or(12.0, 10.0));
+        let gap = z.d(z.or(8.0, 6.0));
+        let inner = r.shrink(pad);
+        let head = Rect::from_min_size(inner.min, vec2(inner.width(), z.d(z.or(24.0, 20.0))));
+        let count = if n == 0 { String::new() } else { format!("{n} scène{}", if n > 1 { "s" } else { "" }) };
+        heading(&p, head, z.t(z.or(15.0, 14.0)), "CONDUCTEUR", &count);
+        let list = Rect::from_min_max(pos2(inner.left(), head.bottom() + gap), inner.max);
+        if n == 0 {
+            p.text(pos2(list.left(), list.top() + z.d(14.0)), Align2::LEFT_CENTER, "Aucune scène", caps(z.t(z.or(19.0, 16.0))), DIM);
+            return;
+        }
+        // Beaucoup de scènes : les lignes se serrent avant de défiler.
+        let most = z.d(z.or(72.0, 56.0));
+        let h = ((list.height() + gap) / n as f32 - gap).floor().clamp(z.d(z.or(56.0, 48.0)), most);
+        let moved = self.stage_seen != Some(active);
+        let out = ui
+            .scope_builder(UiBuilder::new().max_rect(list), |ui| {
+                egui::ScrollArea::vertical().id_salt("st_list").auto_shrink([false, false]).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = gap;
+                    for i in 0..n {
+                        let cr = self.st_cue(ui, i, h, active, next, z, actions);
+                        // La scène en cours et la suivante restent en vue, sans toucher à la liste.
+                        if moved && active.unwrap_or(0) == i {
+                            ui.scroll_to_rect(cr.expand2(vec2(0.0, h + gap)), Some(egui::Align::Center));
                         }
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if self.stage_locked {
-                            self.unlock_button(ui);
-                            ui.add_space(8.0);
-                            ui.label(RichText::new("Verrouillé").size(18.0).color(LAMP));
-                        } else {
-                            if widgets::hw_button(ui, "Réglages  ·  Échap", None).hint("Revenir au mode réglages (F11 ou Échap)").clicked() {
-                                self.set_stage(ctx, false);
-                            }
-                            if widgets::hw_button(ui, "Verrouiller", None)
-                                .hint("Bloque Échap, F11 et la fermeture de la fenêtre pendant le concert. Les scènes, GO et la coupure restent actifs.")
-                                .clicked()
-                            {
-                                self.stage_locked = true;
-                                self.rack.info("Mode scène verrouillé");
-                            }
-                        }
-                    });
-                });
-            });
+                })
+            })
+            .inner;
+        self.stage_seen = Some(active);
+        let track = Rect::from_min_max(pos2(inner.right() + pad / 2.0 - 2.0, list.top()), pos2(inner.right() + pad / 2.0 + 1.0, list.bottom()));
+        ua::scroll_mark(&p, track, out.state.clamped_offset().y, list.height(), out.content_size.y);
     }
 
-    /// Bouton à maintenir 1,5 s : on ne sort pas du mode verrouillé par un clic malheureux.
-    fn unlock_button(&mut self, ui: &mut egui::Ui) {
-        const HOLD: f32 = 1.5;
-        let text = "Maintenir pour déverrouiller";
-        let (r, resp) = ui.allocate_exact_size(vec2(widgets::hw_button_width(ui, text) + 10.0, 32.0), Sense::click_and_drag());
-        let held = resp.is_pointer_button_down_on();
-        let frac = if held {
-            let t0 = *self.unlock_since.get_or_insert_with(std::time::Instant::now);
-            ui.ctx().request_repaint();
-            (t0.elapsed().as_secs_f32() / HOLD).min(1.0)
-        } else {
-            self.unlock_since = None;
-            0.0
-        };
+    /// Une scène : jaune en cours, cerclée de vert si c'est la suivante, éteinte une fois passée.
+    #[allow(clippy::too_many_arguments)]
+    fn st_cue(&mut self, ui: &mut egui::Ui, i: usize, h: f32, active: Option<usize>, next: Option<usize>, z: &Fit, actions: &mut Vec<Action>) -> Rect {
+        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
+        let s = &self.rack.session.snapshots[i];
+        let cur = active == Some(i);
+        let nxt = next == Some(i);
+        let past = active.is_some_and(|a| i < a);
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), cur, &s.name));
         let p = ui.painter();
-        p.rect_filled(r, 2.0, PANEL_BOTTOM);
-        if frac > 0.0 {
-            p.rect_filled(Rect::from_min_size(r.min, vec2(r.width() * frac, r.height())), 2.0, LAMP);
+        let (fill, edge, ink, num) = if cur {
+            (ua::YELLOW, ua::YELLOW, ua::INK, ua::INK)
+        } else if nxt {
+            (hex(0x1C2B21), ua::GREEN, LIT, GREEN_INK)
+        } else if past {
+            (Color32::TRANSPARENT, hex(0x2E3034), PAST, PAST)
+        } else {
+            (hex(0x232528), hex(0x34373B), LIT, DIM)
+        };
+        p.rect_filled(r, 6.0, fill);
+        if resp.is_pointer_button_down_on() {
+            p.rect_filled(r, 6.0, Color32::from_black_alpha(60));
+        } else if resp.hovered() {
+            p.rect_filled(r, 6.0, Color32::from_white_alpha(if cur { 50 } else { 14 }));
         }
-        p.rect_stroke(r, 2.0, Stroke::new(1.0, LAMP), egui::StrokeKind::Inside);
-        p.text(r.center(), Align2::CENTER_CENTER, text, FontId::new(13.0, strong()), if frac > 0.5 { CHASSIS_DEEP } else { INK });
-        if frac >= 1.0 {
-            self.stage_locked = false;
-            self.unlock_since = None;
-            self.rack.info("Mode scène déverrouillé");
+        p.rect_stroke(r, 6.0, Stroke::new(if cur || nxt { 2.0 } else { 1.0 }, edge), StrokeKind::Inside);
+        let nw = z.d(z.or(28.0, 22.0));
+        let nx = r.left() + z.d(12.0);
+        let nf = caps(z.t(z.or(26.0, 20.0)));
+        p.text(pos2(nx + nw / 2.0, r.center().y), Align2::CENTER_CENTER, (i + 1).to_string(), nf, num);
+        let x = nx + nw + z.d(z.or(14.0, 10.0));
+        let w = r.right() - z.d(10.0) - x;
+        let note = s.note.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+        let (sub, sub_ink) = if cur {
+            ("En cours", ua::INK)
+        } else if nxt {
+            ("Suivante", GREEN_INK)
+        } else {
+            (note, if past { PAST } else { DIM })
+        };
+        let f = caps(z.t(z.or(23.0, 19.0)));
+        let name = fit(p, &s.name, &f, w);
+        if sub.is_empty() {
+            p.text(pos2(x, r.center().y), Align2::LEFT_CENTER, name, f, ink);
+        } else {
+            let sf = z.t(z.or(15.0, 14.0));
+            let sf = if cur || nxt { caps(sf) } else { regular(sf) };
+            p.text(pos2(x, r.center().y - z.d(z.or(11.0, 9.0))), Align2::LEFT_CENTER, name, f, ink);
+            p.text(pos2(x, r.center().y + z.d(z.or(13.0, 12.0))), Align2::LEFT_CENTER, fit(p, sub, &sf, w), sf, sub_ink);
         }
+        let mut hint = format!("Scène {} « {} » · clic : la rappeler", i + 1, s.name);
+        if let Some(t) = control::trigger_of(&self.rack.session.midi_bindings, Target::Scene(i)) {
+            hint += &format!(" · {}", t.label());
+        }
+        if resp.hint(hint).clicked() {
+            actions.push(Action::SnapRecall(i));
+        }
+        r
+    }
+
+    // -----------------------------------------------------------------------
+    // Centre
+    // -----------------------------------------------------------------------
+    fn st_center(&mut self, ui: &mut egui::Ui, r: Rect, z: &Fit, actions: &mut Vec<Action>) {
+        let n = self.rack.session.snapshots.len();
+        let active = self.rack.session.active_snapshot.filter(|a| *a < n);
+        let next = control::next_scene(active, n);
+        let prev = control::previous_scene(active, n);
+        let (x, w) = (r.left() + z.pad, r.width() - 2.0 * z.pad);
+        let disp = Rect::from_min_size(pos2(x, r.top() + z.pad), vec2(w, z.display));
+        let ch = Rect::from_min_size(pos2(x, disp.bottom() + z.gap), vec2(w, z.changes));
+        let go = Rect::from_min_size(pos2(x, ch.bottom() + z.gap), vec2(w, z.go));
+        self.st_display(ui, disp, active, n, z);
+        self.st_changes(ui, ch, next, n, z);
+        self.st_go(ui, go, prev, next, n, z, actions);
+    }
+
+    /// La scène en cours : son nom aussi grand que possible, depuis quand, et le pense-bête.
+    fn st_display(&mut self, ui: &mut egui::Ui, r: Rect, active: Option<usize>, n: usize, z: &Fit) {
+        let p = ui.painter().clone();
+        ua::round_grad(&p, r, 8.0, hex(0x17170F), hex(0x090A0B));
+        p.rect_stroke(r, 8.0, Stroke::new(1.0, Color32::from_white_alpha(16)), StrokeKind::Inside);
+        let x = r.left() + z.d(z.or(30.0, 20.0));
+        let w = r.right() - z.d(z.or(30.0, 20.0)) - x;
+        let hh = z.d(z.or(40.0, 28.0));
+        let hy = r.top() + z.d(z.or(22.0, 14.0)) + hh / 2.0;
+        let bottom = r.bottom() - z.d(z.or(24.0, 16.0));
+        let Some(k) = active else {
+            let (a, b) = if n == 0 {
+                ("Aucune scène", "Crée-les dans la page Scènes : Échap, puis F3")
+            } else {
+                ("Aucune scène rappelée", "GO lance la première")
+            };
+            let s = z.t(z.or(64.0, 44.0));
+            let g = grand(&p, a, w, &[s, s * 0.8, s * 0.65], &[], caps, ua::INK_D2);
+            let y = r.center().y - z.d(20.0);
+            let gr = put(&p, x, y, g);
+            put(&p, x, gr.bottom() + z.d(z.or(24.0, 18.0)), grand(&p, b, w, &[z.t(z.or(26.0, 20.0)), z.t(z.or(20.0, 16.0))], &[], regular, DIM));
+            return;
+        };
+        let s = self.rack.session.snapshots[k].clone();
+        p.text(pos2(x, hy), Align2::LEFT_CENTER, format!("En cours · {} / {n}", k + 1), caps(z.t(z.or(26.0, 20.0))), ua::YELLOW);
+        if let Some((_, t0)) = self.scene_since {
+            let t = p.text(pos2(x + w, hy), Align2::RIGHT_CENTER, duration_text(t0.elapsed()), caps(z.t(z.or(40.0, 28.0))), LIT);
+            p.text(pos2(t.left() - z.d(9.0), hy + z.d(z.or(3.0, 2.0))), Align2::RIGHT_CENTER, "depuis", caps(z.t(z.or(24.0, 18.0))), DIM);
+        }
+        let note = s.note.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" · ");
+        let mut floor = bottom;
+        if !note.is_empty() {
+            let q = |v: f32| z.t(v);
+            let (one, two) = if z.small { ([q(22.0), q(19.0), q(17.0)], [q(17.0), q(15.0)]) } else { ([q(30.0), q(26.0), q(23.0)], [q(23.0), q(20.0)]) };
+            let g = grand(&p, &note, w, &one, &two, regular, hex(0xE3E5E8));
+            let y = bottom - g.size().y / 2.0;
+            floor = put(&p, x, y, g).top();
+        }
+        // Le nom prend ce qui reste, à la taille de l'écran.
+        let ceil = hy + hh / 2.0;
+        let room = floor - ceil;
+        let most = (room / 1.34).min(z.t(z.or(164.0, 118.0)) * 1.6);
+        let one = [1.0, 0.92, 0.84, 0.76, 0.68, 0.6].map(|f| most * f);
+        let two = [0.56, 0.5, 0.44, 0.38, 0.32].map(|f| most * f);
+        let g = grand(&p, &s.name, w, &one, &two, caps, hex(0xFFF6C2));
+        // La lettre, et non son blanc, s'aligne sur le reste.
+        let at = pos2(x - g.size().y / g.rows.len().max(1) as f32 * 0.035, (ceil + floor) / 2.0 - g.size().y / 2.0);
+        // Halo jaune discret, comme un afficheur lumineux.
+        let o = (most / 60.0).max(1.0);
+        for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (-0.7, -0.7), (0.7, 0.7), (-0.7, 0.7), (0.7, -0.7)] {
+            p.galley_with_override_text_color(at + vec2(dx, dy) * o, g.clone(), Color32::from_rgba_unmultiplied(0xFF, 0xE5, 0x00, 10));
+        }
+        p.galley(at, g, LIT);
+    }
+
+    /// « Au GO, ça change » : les plugins un par un ; sur un petit écran, les racks concernés.
+    fn st_changes(&mut self, ui: &mut egui::Ui, r: Rect, next: Option<usize>, n: usize, z: &Fit) {
+        let p = ui.painter().clone();
+        ua::dark_panel(&p, r);
+        let (lines, safe) = next.map(|k| self.go_lines(k)).unwrap_or_default();
+        let empty = match next {
+            Some(_) => "Aucun plugin ne change.",
+            None if n == 0 => "Pas encore de scène.",
+            None => "Plus rien : c'est la dernière scène.",
+        };
+        let x = r.left() + z.d(16.0);
+        let w = r.width() - 2.0 * z.d(16.0);
+        let resp = ui.interact(r, egui::Id::unique("st_changes"), Sense::hover());
+        if !safe.is_empty() {
+            let s = if safe.len() > 1 { "s" } else { "" };
+            resp.hint(format!("Protégé{s}, aucune scène n'y touche : {}", safe.join(", ")));
+        } else {
+            resp.hint("Ce que GO va changer dans les racks en passant à la scène suivante");
+        }
+        if z.small {
+            let t = p.text(pos2(x, r.center().y), Align2::LEFT_CENTER, "AU GO, ÇA CHANGE", caps(z.t(14.0)), DIM);
+            let mut cx = t.right() + z.d(20.0);
+            let f = caps(z.t(17.0));
+            if lines.is_empty() {
+                p.text(pos2(cx, r.center().y), Align2::LEFT_CENTER, fit(&p, empty, &f, x + w - cx), f, DIM);
+                return;
+            }
+            let mut racks: Vec<&GoLine> = Vec::new();
+            for l in &lines {
+                if !racks.iter().any(|m| m.rack_id == l.rack_id) {
+                    racks.push(l);
+                }
+            }
+            for (j, l) in racks.iter().enumerate() {
+                let g = p.layout_no_wrap(l.rack.clone(), f.clone(), LIT);
+                let end = cx + z.d(14.0) + g.size().x;
+                // Garder la place de « + 3 » si tout ne tient pas.
+                let keep = if j + 1 < racks.len() { z.d(44.0) } else { 0.0 };
+                if end + keep > x + w {
+                    p.text(pos2(cx, r.center().y), Align2::LEFT_CENTER, format!("+ {}", racks.len() - j), f.clone(), DIM);
+                    break;
+                }
+                p.rect_filled(Rect::from_center_size(pos2(cx + 3.5, r.center().y), vec2(7.0, z.d(20.0))), 2.0, l.color);
+                put(&p, cx + z.d(14.0), r.center().y, g);
+                cx = end + z.d(20.0);
+            }
+            return;
+        }
+        let head = Rect::from_min_size(pos2(x, r.top() + z.d(12.0)), vec2(w, z.d(24.0)));
+        let mut count = if lines.is_empty() { String::new() } else { format!("{} plugin{}", lines.len(), if lines.len() > 1 { "s" } else { "" }) };
+        if !safe.is_empty() {
+            count += &format!("{}{} protégé{}", if count.is_empty() { "" } else { " · " }, safe.len(), if safe.len() > 1 { "s" } else { "" });
+        }
+        heading(&p, head, z.t(15.0), "AU GO, ÇA CHANGE", &count);
+        let top = head.bottom() + z.d(8.0);
+        if lines.is_empty() {
+            p.text(pos2(x, (top + r.bottom() - z.d(12.0)) / 2.0), Align2::LEFT_CENTER, empty, regular(z.t(20.0)), DIM);
+            return;
+        }
+        let (rh, gy, gx) = (z.d(40.0), z.d(8.0), z.d(12.0));
+        let rows = (((r.bottom() - z.d(12.0) - top + gy) / (rh + gy)).floor().max(1.0)) as usize;
+        let cw = (w - gx) / 2.0;
+        let shown = if lines.len() > rows * 2 { rows * 2 - 1 } else { lines.len() };
+        let cell = |j: usize| Rect::from_min_size(pos2(x + (j % 2) as f32 * (cw + gx), top + (j / 2) as f32 * (rh + gy)), vec2(cw, rh));
+        for (j, l) in lines.iter().take(shown).enumerate() {
+            let c = cell(j);
+            let cy = c.center().y;
+            p.rect_filled(c, 4.0, hex(0x232528));
+            p.rect_filled(Rect::from_min_size(pos2(c.left() + z.d(10.0), cy - z.d(11.0)), vec2(z.d(7.0), z.d(22.0))), 2.0, l.color);
+            let (word, ink) = match l.change {
+                Change::Settings => ("RÉGLAGES", GREEN_INK),
+                Change::Bypass => ("BYPASS", hex(0xD5D7DA)),
+                Change::On => ("ALLUMÉ", GREEN_INK),
+            };
+            let word = p.text(pos2(c.right() - z.d(12.0), cy), Align2::RIGHT_CENTER, word, caps(z.t(15.0)), ink);
+            let x = c.left() + z.d(27.0);
+            let col = (z.d(122.0)).max((word.left() - x) * 0.42);
+            let rf = caps(z.t(17.0));
+            p.text(pos2(x, cy), Align2::LEFT_CENTER, fit(&p, &l.rack, &rf, col - 10.0), rf, LIT);
+            let pf = regular(z.t(17.0));
+            p.text(pos2(x + col, cy), Align2::LEFT_CENTER, fit(&p, &l.plugin, &pf, word.left() - 12.0 - x - col), pf, hex(0xD5D7DA));
+        }
+        if shown < lines.len() {
+            let more = lines.len() - shown;
+            let c = cell(shown);
+            p.text(pos2(c.left() + z.d(10.0), c.center().y), Align2::LEFT_CENTER, format!("et {more} autre{}…", if more > 1 { "s" } else { "" }), regular(z.t(17.0)), DIM);
+        }
+    }
+
+    /// Précédente, puis GO avec le nom de la scène suivante.
+    #[allow(clippy::too_many_arguments)]
+    fn st_go(&mut self, ui: &mut egui::Ui, r: Rect, prev: Option<usize>, next: Option<usize>, n: usize, z: &Fit, actions: &mut Vec<Action>) {
+        let p = ui.painter().clone();
+        let pr = Rect::from_min_size(r.min, vec2(z.d(z.or(190.0, 150.0)), r.height()));
+        let resp = ui.interact(pr, egui::Id::unique("st_prev"), if prev.is_some() { Sense::click() } else { Sense::hover() });
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, prev.is_some(), "Précédente"));
+        face(&p, pr, 8.0, &resp);
+        let m = z.d(z.or(20.0, 14.0));
+        let c = pos2(pr.left() + m + 3.0, pr.top() + m + 2.0);
+        let (cw, ch) = (z.d(z.or(24.0, 16.0)), z.d(z.or(40.0, 27.0)));
+        p.add(egui::Shape::line(vec![c + vec2(cw, 0.0), c + vec2(1.0, ch / 2.0), c + vec2(cw, ch)], Stroke::new(z.d(z.or(6.0, 4.0)), hex(0xF1F2F3))));
+        let (x, w) = (pr.left() + m, pr.width() - 2.0 * m);
+        let label = |y: f32| p.text(pos2(x, y), Align2::LEFT_CENTER, "Précédente", caps(z.t(z.or(18.0, 15.0))), hex(0xD5D7DA));
+        match prev {
+            Some(k) => {
+                let name = &self.rack.session.snapshots[k].name;
+                let q = |v: f32| z.t(v);
+                let (one, two) = if z.small { ([q(22.0), q(19.0)], [q(18.0), q(16.0)]) } else { ([q(30.0), q(26.0)], [q(24.0), q(20.0)]) };
+                let g = grand(&p, name, w, &one, &two, caps, hex(0xF1F2F3));
+                let y = pr.bottom() - m - g.size().y / 2.0;
+                let t = put(&p, x, y, g);
+                label(t.top() - z.d(z.or(12.0, 10.0)));
+                if resp.hint(format!("Revenir à la scène {} « {name} » (Page précédente)", k + 1)).clicked() {
+                    actions.push(Action::Run(Target::Previous));
+                }
+            }
+            None => {
+                label(pr.bottom() - m - z.d(9.0));
+                p.rect_filled(pr, 8.0, Color32::from_black_alpha(140));
+                resp.hint("Pas de scène avant celle-ci");
+            }
+        }
+
+        let gr = Rect::from_min_max(pos2(pr.right() + 12.0, r.top()), r.max);
+        let running = self.rack.engine.running.is_some();
+        let resp = ui.interact(gr, egui::Id::unique("st_go"), if next.is_some() { Sense::click() } else { Sense::hover() });
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, next.is_some(), "GO"));
+        let Some(k) = next else {
+            p.rect_filled(gr, 8.0, hex(0x1E2023));
+            p.rect_stroke(gr, 8.0, Stroke::new(2.0, hex(0x5A5D62)), StrokeKind::Inside);
+            let s = z.t(z.or(56.0, 40.0));
+            let g = grand(&p, if n == 0 { "Aucune scène" } else { "Fin du conducteur" }, gr.width() - 40.0, &[s, s * 0.8, s * 0.65], &[], caps, hex(0xD5D7DA));
+            put(&p, gr.center().x - g.size().x / 2.0, gr.center().y, g);
+            resp.hint(if n == 0 { "Pas encore de scène : crée-les dans la page Scènes" } else { "Dernière scène atteinte : GO ne repart pas au début" });
+            return;
+        };
+        let (hot, down) = (resp.hovered(), resp.is_pointer_button_down_on());
+        let ink = if running {
+            let (a, b) = if down { (hex(0x159A3F), hex(0x1BAB49)) } else if hot { (hex(0x5CF08C), hex(0x27CC5A)) } else { (hex(0x3BE771), hex(0x1FB84E)) };
+            let glow = egui::epaint::Shadow { offset: [0, 0], blur: 18, spread: 0, color: ua::GREEN.gamma_multiply(0.30) };
+            p.add(glow.as_shape(gr, 8.0));
+            ua::round_grad(&p, gr, 8.0, a, b);
+            p.rect_stroke(gr, 8.0, Stroke::new(1.0, hex(0x0B4A1E)), StrokeKind::Inside);
+            GO_INK
+        } else {
+            // Audio arrêté : sans courant, mais il rappelle quand même la scène.
+            p.rect_filled(gr, 8.0, if down { hex(0x141517) } else if hot { hex(0x2B2D31) } else { hex(0x1E2023) });
+            p.rect_stroke(gr, 8.0, Stroke::new(3.0, hex(0x7C8086)), StrokeKind::Inside);
+            ua::INK_D
+        };
+        let grow = (gr.height() / z.d(z.or(282.0, 260.0))).clamp(0.7, 1.4);
+        let (mx, my) = (z.d(z.or(28.0, 20.0)), z.d(z.or(20.0, 12.0)));
+        let go = p.text(pos2(gr.right() - mx, gr.center().y), Align2::RIGHT_CENTER, "GO", caps((z.t(z.or(168.0, 116.0)) * grow).min(gr.width() * 0.26)), ink);
+        let x = gr.left() + mx;
+        let w = go.left() - z.d(16.0) - x;
+        let top = p.text(pos2(x, gr.top() + my), Align2::LEFT_TOP, "Suivante", caps(z.t(z.or(26.0, 20.0))), ink);
+        let midi = control::trigger_of(&self.rack.session.midi_bindings, Target::Next);
+        let kf = caps(z.t(z.or(16.0, 14.0)));
+        let wide = |t: &str| p.layout_no_wrap(t.to_string(), kf.clone(), ink).size().x <= w;
+        let keys = Some(go_keys(midi, false)).filter(|t| wide(t)).unwrap_or_else(|| go_keys(midi, true));
+        let foot = p.text(pos2(x, gr.bottom() - my), Align2::LEFT_BOTTOM, fit(&p, &keys, &kf, w), kf.clone(), ink);
+        let name = &self.rack.session.snapshots[k].name;
+        let most = (z.t(z.or(84.0, 66.0)) * grow.max(1.0)).min((foot.top() - top.bottom()) / 1.2);
+        let one = [1.0, 0.88, 0.76, 0.66].map(|f| most * f);
+        let two = [0.62, 0.54, 0.46, 0.38].map(|f| (most * f).min((foot.top() - top.bottom()) / 2.45));
+        put(&p, x, (top.bottom() + foot.top()) / 2.0, grand(&p, name, w, &one, &two, caps, ink));
+        if resp.hint(format!("Rappelle la scène {} « {name} » (Espace ou Page suivante)", k + 1)).clicked() {
+            actions.push(Action::Run(Target::Next));
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Racks en accès direct
+    // -----------------------------------------------------------------------
+    fn st_racks(&mut self, ui: &mut egui::Ui, r: Rect, z: &Fit, actions: &mut Vec<Action>) {
+        let p = ui.painter().clone();
+        ua::master_bg(&p, r);
+        let pad = z.d(z.or(12.0, 10.0));
+        let gap = z.d(z.or(8.0, 6.0));
+        let inner = r.shrink(pad);
+        let head = Rect::from_min_size(inner.min, vec2(inner.width(), z.d(z.or(24.0, 20.0))));
+        heading(&p, head, z.t(z.or(15.0, 14.0)), "RACKS · ACCÈS DIRECT", "");
+        let ch = z.d(z.or(92.0, 64.0));
+        let cut = Rect::from_min_max(pos2(inner.left(), inner.bottom() - ch), inner.max);
+        let list = Rect::from_min_max(pos2(inner.left(), head.bottom() + gap), pos2(inner.right(), cut.top() - gap - z.d(4.0)));
+        let n = self.rack.chains.len();
+        // L'ombre de la dernière carte reste dans la liste.
+        let (form, h, g) = cards(list.height() - 2.0, n, z);
+        let out = ui
+            .scope_builder(UiBuilder::new().max_rect(list), |ui| {
+                egui::ScrollArea::vertical().id_salt("st_racks").auto_shrink([false, false]).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = g;
+                    for k in 0..n {
+                        self.st_card(ui, k, form, h, z, actions);
+                    }
+                })
+            })
+            .inner;
+        let track = Rect::from_min_max(pos2(inner.right() + pad / 2.0 - 2.0, list.top()), pos2(inner.right() + pad / 2.0 + 1.0, list.bottom()));
+        ua::scroll_mark(&p, track, out.state.clamped_offset().y, list.height(), out.content_size.y);
+
+        let muted = self.rack.engine.controls.mute.load(Ordering::Relaxed);
+        let resp = ui.interact(cut, egui::Id::unique("st_cut"), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), muted, "COUPER TOUT"));
+        let down = resp.is_pointer_button_down_on();
+        let text = if muted { "SORTIE COUPÉE" } else { "COUPER TOUT" };
+        if muted {
+            p.rect_filled(cut, 7.0, if down { hex(0xC92A21) } else { ua::RED });
+        } else {
+            p.rect_filled(cut, 7.0, ua::RED.gamma_multiply(if down { 0.34 } else if resp.hovered() { 0.18 } else { 0.10 }));
+            p.rect_stroke(cut, 7.0, Stroke::new(3.0, ua::RED), StrokeKind::Inside);
+        }
+        let s = z.t(z.or(26.0, 20.0));
+        let g = grand(&p, text, cut.width() - 16.0, &[s, s * 0.9, s * 0.8], &[], caps, if muted { ua::INK } else { ua::RED_SOFT });
+        put(&p, cut.center().x - g.size().x / 2.0, cut.center().y, g);
+        if resp.hint(if muted { "Sortie coupée : clic pour rétablir le son" } else { "Coupe immédiatement tout le son de sortie" }).clicked() {
+            actions.push(Action::Run(Target::Mute));
+        }
+    }
+
+    /// Un rack : sa couleur, son nom, ce qu'il faut en savoir (`Tag`), son niveau, et M.
+    fn st_card(&mut self, ui: &mut egui::Ui, k: usize, form: Card, h: f32, z: &Fit, actions: &mut Vec<Action>) {
+        let cfg = self.rack.session.racks[k].clone();
+        let id = self.rack.chains[k].id;
+        let live = self.rack.engine.running.is_some();
+        let any_solo = self.rack.session.racks.iter().any(|r| r.solo);
+        let st = self.rack_meters.get(&id);
+        let clip = live && st.is_some_and(|s| s[2].clip || s[3].clip);
+        let tag = rack_tag(cfg.on, cfg.mute, cfg.solo, any_solo, clip);
+        let silent = matches!(tag, Some(Tag::Muted | Tag::BySolo));
+        // Éteint, le son passe sans les plugins : son vrai niveau reste affiché.
+        let level = if live && !silent { st.map_or(widgets::NO_LEVEL, |s| widgets::loudest(s[2].bar(), s[3].bar())) } else { widgets::NO_LEVEL };
+
+        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+        let p = ui.painter().clone();
+        p.rect_filled(r.translate(vec2(0.0, 2.0)), 5.0, Color32::from_black_alpha(110));
+        ua::silver(&p, r);
+        p.rect_filled(Rect::from_min_size(r.min, vec2(z.d(10.0), h)), CornerRadius { nw: 3, sw: 3, ne: 0, se: 0 }, rack_color(cfg.color));
+        ua::round_off(&p, r, 4.0, hex(0x25272A));
+        resp.hint(format!("{} · {}", cfg.name, self.route_text(k)));
+
+        let (mw, ms) = match form {
+            Card::Full => (z.d(60.0), 26.0),
+            Card::Row => (z.d(44.0), 20.0),
+            Card::Line => (z.d(34.0).min(h - 4.0), 17.0),
+        };
+        let mr = Rect::from_center_size(pos2(r.right() - z.d(12.0) - mw / 2.0, r.center().y), vec2(mw, mw));
+        let mresp = ua::button(ui, mr, egui::Id::unique(("st_m", id)), Label::Text(if tag == Some(Tag::BySolo) { "" } else { "M" }), cfg.mute.then_some(ua::RED), ua::INK, false, z.t(ms));
+        if tag == Some(Tag::BySolo) {
+            // Coupé par le solo d'un autre : cerclé, pas allumé.
+            mresp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), false, "M"));
+            p.rect_stroke(mr, 4.0, Stroke::new(2.0, ua::RED), StrokeKind::Inside);
+            p.text(mr.center(), Align2::CENTER_CENTER, "M", caps(z.t(ms)), hex(0xA30F07));
+        }
+        if mresp.hint(if cfg.mute { "Rack coupé · clic : rétablir" } else { "Couper ce rack" }).clicked() {
+            actions.push(Action::RackMute(k, !cfg.mute));
+        }
+
+        let x = r.left() + z.d(10.0) + z.d(if form == Card::Full { 14.0 } else { 10.0 });
+        let w = mr.left() - z.d(10.0) - x;
+        let (nf, th, tf) = match form {
+            Card::Full => (caps(z.t(21.0)), z.d(26.0), z.t(16.0)),
+            _ => (caps(z.t(17.0)), z.d(20.0), z.t(14.0)),
+        };
+        let name = |y: f32, w: f32| {
+            p.text(pos2(x, y), Align2::LEFT_CENTER, fit(&p, &cfg.name, &nf, w), nf.clone(), ua::INK);
+        };
+        let bar = |y: f32, x0: f32, h: f32| ua::hmeter(&p, Rect::from_min_max(pos2(x0, y - h / 2.0), pos2(x + w, y + h / 2.0)), &[level], true);
+        let mut tr = None;
+        match form {
+            Card::Full => {
+                let (nh, bh) = (z.d(23.0), z.d(14.0));
+                let full = tag.is_some() && !silent;
+                let gap = if full { ((h - nh - th - bh) / 4.0).clamp(2.0, z.d(6.0)) } else { z.d(if tag.is_some() { 6.0 } else { 9.0 }) };
+                let total = nh + tag.map_or(0.0, |_| gap + th) + if silent { 0.0 } else { gap + bh };
+                let mut y = r.center().y - total / 2.0;
+                name(y + nh / 2.0, w);
+                y += nh + gap;
+                if let Some(t) = tag {
+                    tr = Some(self.st_tag(ui, t, pos2(x, y), th, tf, w, &cfg.name, id));
+                    y += th + gap;
+                }
+                if !silent {
+                    bar(y + bh / 2.0, x, bh);
+                }
+            }
+            Card::Row => {
+                let gap = z.d(4.0);
+                let top = r.center().y - (z.d(20.0) + gap + th) / 2.0;
+                name(top + z.d(10.0), w);
+                let y = top + z.d(20.0) + gap;
+                if let Some(t) = tag {
+                    tr = Some(self.st_tag(ui, t, pos2(x, y), th, tf, w, &cfg.name, id));
+                }
+                let x0 = tr.map_or(x, |t: (Rect, bool)| t.0.right() + z.d(6.0));
+                if !silent && x + w - x0 > 30.0 {
+                    bar(y + th / 2.0, x0, z.d(12.0));
+                }
+            }
+            Card::Line => {
+                // Un nom de rack se lit toujours en entier : l'étiquette passe dessous s'il le faut.
+                let name_w = p.layout_no_wrap(cfg.name.clone(), nf.clone(), ua::INK).size().x;
+                let tw = tag.map_or(0.0, |t| self.tag_width(ui, t, tf, w));
+                let below = tag.is_some() && name_w + z.d(8.0) + tw > w;
+                let y = if silent && !below { r.center().y } else { r.top() + h * if below { 0.29 } else { 0.38 } };
+                let (y2, mut x0) = (r.top() + h * if below { 0.74 } else { 0.80 }, x);
+                if let Some(t) = tag {
+                    if below {
+                        let th = (h * 0.42).round();
+                        let d = self.st_tag(ui, t, pos2(x, y2 - th / 2.0), th, MIN_TEXT, w, &cfg.name, id);
+                        x0 = d.0.right() + z.d(6.0);
+                        tr = Some(d);
+                    } else {
+                        tr = Some(self.st_tag(ui, t, pos2(x + w - tw, y - th / 2.0), th, tf, w, &cfg.name, id));
+                    }
+                }
+                name(y, if below || tag.is_none() { w } else { w - tw - z.d(8.0) });
+                if !silent && x + w - x0 > 30.0 {
+                    bar(y2, x0, z.d(9.0));
+                }
+            }
+        }
+        if tr.is_some_and(|t| t.1) {
+            if clip {
+                if let Some(s) = self.rack_meters.get_mut(&id) {
+                    s[2].clip = false;
+                    s[3].clip = false;
+                }
+            } else if cfg.solo {
+                actions.push(Action::RackSolo(k, false));
+            }
+        }
+    }
+
+    fn tag_width(&self, ui: &egui::Ui, tag: Tag, size: f32, most: f32) -> f32 {
+        (ui.painter().layout_no_wrap(tag.look().0.to_string(), caps(size), LIT).size().x + size * 1.3).min(most)
+    }
+
+    /// Étiquette d'un rack, avec les mots de la Console. SATURE et SOLO s'effacent d'un clic.
+    #[allow(clippy::too_many_arguments)]
+    fn st_tag(&self, ui: &mut egui::Ui, tag: Tag, at: egui::Pos2, h: f32, size: f32, most: f32, rack: &str, id: u64) -> (Rect, bool) {
+        let (text, fill, edge, ink) = tag.look();
+        let r = Rect::from_min_size(at, vec2(self.tag_width(ui, tag, size, most), h));
+        let click = matches!(tag, Tag::Clip | Tag::Solo);
+        // Un peu plus large que le dessin : c'est une cible, parfois au doigt.
+        let resp = ui.interact(r.expand2(vec2(6.0, 4.0)), egui::Id::unique(("st_tag", id)), if click { Sense::click() } else { Sense::hover() });
+        let p = ui.painter();
+        p.rect_filled(r, 3.0, fill);
+        if click && resp.hovered() {
+            p.rect_filled(r, 3.0, Color32::from_white_alpha(70));
+        }
+        if let Some(c) = edge {
+            p.rect_stroke(r, 3.0, Stroke::new(2.0, c), StrokeKind::Inside);
+        }
+        let g = grand(p, text, r.width() - 10.0, &[size, size - 1.0, size - 2.0, MIN_TEXT], &[], caps, ink);
+        put(p, r.center().x - g.size().x / 2.0, r.center().y, g);
+        if click {
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), format!("{text} : {rack}")));
+        }
+        let resp = resp.hint(match tag {
+            Tag::Clip => "Saturation détectée à la sortie de ce rack · clic : effacer",
+            Tag::Solo => "En solo : seuls les racks en solo s'entendent · clic : annuler le solo",
+            _ => tag.hint(),
+        });
+        (r, click && resp.clicked())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SCREENS: [(f32, f32); 12] = [
+        (1093.0, 614.0),
+        (1200.0, 640.0),
+        (1280.0, 720.0),
+        (1366.0, 768.0),
+        (1440.0, 900.0),
+        (1512.0, 982.0),
+        (1536.0, 864.0),
+        (1600.0, 1000.0),
+        (1600.0, 1200.0),
+        (1920.0, 1080.0),
+        (2560.0, 1440.0),
+        (3440.0, 1440.0),
+    ];
+
+    #[test]
+    fn the_stage_page_fills_every_screen() {
+        for (w, h) in SCREENS {
+            let z = Fit::of(w, h);
+            let used = z.top + INFO_H + 2.0 * (z.pad + z.gap) + z.display + z.changes + z.go;
+            assert!((used - h).abs() < 1.5, "{w}x{h} : {used} {z:?}");
+            assert!(z.go >= 150.0 * z.s - 1.0 && z.display >= 200.0, "{w}x{h} : {z:?}");
+            assert!(w - z.left - z.right >= 600.0, "{w}x{h} : {z:?}");
+            assert!(z.t(1.0) >= MIN_TEXT);
+        }
+        let z = Fit::of(1600.0, 1000.0);
+        assert_eq!((z.top, z.left, z.display, z.changes, z.go), (92.0, 320.0, 348.0, 192.0, 282.0), "la planche validée");
+        let z = Fit::of(1280.0, 720.0);
+        assert_eq!((z.small, z.top, z.left, z.display, z.changes, z.go), (true, 72.0, 232.0, 262.0, 52.0, 260.0), "la planche du portable");
+    }
+
+    #[test]
+    fn every_rack_is_visible_at_once_up_to_sixteen() {
+        for (w, h) in SCREENS {
+            let z = Fit::of(w, h);
+            let used = 2.0 * z.or(12.0, 10.0) + z.or(24.0, 20.0) + z.or(92.0, 64.0) + 2.0 * z.or(8.0, 6.0) + 4.0;
+            let room = h - z.top - INFO_H - used * z.s - 2.0;
+            let mut last = f32::MAX;
+            for n in 1..=16 {
+                let (form, ch, gap) = cards(room, n, &z);
+                assert!(ch <= last, "{w}x{h}, {n} racks");
+                last = ch;
+                // Seize racks tiennent sans défiler dès que l'écran a la hauteur de la planche.
+                if n <= 8 || (!z.small && z.s >= 0.95) {
+                    assert!(n as f32 * ch + (n - 1) as f32 * gap <= room + 1.0, "{w}x{h}, {n} racks : {form:?} {ch}");
+                }
+            }
+        }
+        let z = Fit::of(1600.0, 1000.0);
+        assert_eq!(cards(664.0, 8, &z).0, Card::Row);
+        assert_eq!(cards(710.0, 8, &z).0, Card::Full);
+        assert_eq!(cards(710.0, 16, &z).0, Card::Line);
+    }
+
+    #[test]
+    fn alert_titles_read_on_two_lines() {
+        assert_eq!(two_lines("AUDIO ARRÊTÉ"), "AUDIO\nARRÊTÉ");
+        assert_eq!(two_lines("AUCUN SON D'ENTRÉE"), "AUCUN SON\nD'ENTRÉE");
+        assert_eq!(two_lines("SORTIE COUPÉE"), "SORTIE\nCOUPÉE");
+    }
+
+    #[test]
+    fn go_says_which_keys_launch_it() {
+        assert_eq!(go_keys(None, false), "Espace · Page suivante");
+        assert_eq!(go_keys(Some(Trigger::Cc { ch: 0, cc: 80 }), false), "Espace · Page suivante · MIDI CC 80");
+        assert_eq!(go_keys(Some(Trigger::Note { ch: 2, note: 36 }), true), "Espace · MIDI note 36");
+        assert_eq!(go_keys(Some(Trigger::Key('g')), true), "Espace · touche g");
     }
 }

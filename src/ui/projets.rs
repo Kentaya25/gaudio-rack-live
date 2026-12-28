@@ -273,17 +273,17 @@ fn largeur(p: &Painter, t: &str, f: &FontId) -> f32 {
     p.layout_no_wrap(t.to_string(), f.clone(), LIT).size().x
 }
 
-/// Cadenas : le projet ne se change pas en mode Jouer.
-fn cadenas(p: &Painter, c: egui::Pos2, col: Color32) {
-    p.rect_filled(Rect::from_min_size(c + vec2(-5.0, -1.0), vec2(10.0, 7.0)), 1.5, col);
-    let anse: Vec<egui::Pos2> = std::iter::once(c + vec2(-2.7, -1.0))
+/// Cadenas du mode Jouer. `k` = 1 : 10 px de large.
+pub(super) fn cadenas(p: &Painter, c: egui::Pos2, k: f32, col: Color32) {
+    p.rect_filled(Rect::from_min_size(c + vec2(-5.0, -1.0) * k, vec2(10.0, 7.0) * k), 1.5 * k, col);
+    let anse: Vec<egui::Pos2> = std::iter::once(c + vec2(-2.7, -1.0) * k)
         .chain((0..=8).map(|i| {
             let a = std::f32::consts::PI * (1.0 + i as f32 / 8.0);
-            c + vec2(0.0, -2.8) + vec2(a.cos(), a.sin()) * 2.7
+            c + (vec2(0.0, -2.8) + vec2(a.cos(), a.sin()) * 2.7) * k
         }))
-        .chain([c + vec2(2.7, -1.0)])
+        .chain([c + vec2(2.7, -1.0) * k])
         .collect();
-    p.add(egui::Shape::line(anse, Stroke::new(1.5, col)));
+    p.add(egui::Shape::line(anse, Stroke::new(1.5 * k, col)));
 }
 
 /// Ligne d'action en texte (« Montrer le dossier › »).
@@ -600,7 +600,7 @@ impl App {
     // -----------------------------------------------------------------------
 
     /// Témoin et mot : « Enregistré », « Enregistré à 21:47 », « Non enregistré ».
-    fn etat_projet(&self, heure: bool) -> (Color32, Color32, String) {
+    pub(super) fn etat_projet(&self, heure: bool) -> (Color32, Color32, String) {
         if self.rack.projet_en_panne() {
             return (ua::AMBER, ua::AMBER, "Non enregistré".into());
         }
@@ -620,7 +620,7 @@ impl App {
         p.text(pos2(x + 18.0, cy), Align2::LEFT_CENTER, t, FontId::new(13.0, strong()), encre).right()
     }
 
-    fn etat_aide(&self) -> String {
+    pub(super) fn etat_aide(&self) -> String {
         if self.rack.projet_en_panne() {
             "Le fichier du projet ne s'écrit pas (clé retirée, disque plein ?) : ton travail reste sur cet ordinateur, Rack Live réessaie".into()
         } else {
@@ -715,23 +715,6 @@ impl App {
         }
         let g = self.etat_dessine(&p, fin + 14.0, cy, false);
         ui.interact(Rect::from_min_max(pos2(fin + 10.0, cy - 12.0), pos2(g + 4.0, cy + 12.0)), egui::Id::unique("projet_etat"), Sense::hover()).hint(self.etat_aide());
-    }
-
-    /// En mode Jouer : le nom, avec un cadenas. Rien à cliquer.
-    pub(super) fn projet_verrouille(&self, ui: &mut egui::Ui) {
-        let f = FontId::new(14.0, strong());
-        let nom = fit(ui.painter(), self.rack.nom_projet(), &f, 280.0);
-        let tw = largeur(ui.painter(), &nom, &f);
-        let ew = largeur(ui.painter(), &self.etat_projet(false).2, &FontId::new(13.0, strong()));
-        let (a, resp) = ui.allocate_exact_size(vec2(tw + 45.0 + 32.0 + ew, 28.0), Sense::hover());
-        resp.hint("En mode Jouer, le projet ne se change pas");
-        let r = Rect::from_min_size(a.min, vec2(tw + 45.0, 28.0));
-        let p = ui.painter();
-        p.rect_filled(r, 4.0, hex(0x26282B));
-        p.rect_stroke(r, 4.0, Stroke::new(1.0, EDGE), StrokeKind::Inside);
-        p.text(pos2(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, nom, f, GREY);
-        cadenas(p, pos2(r.right() - 17.5, r.center().y), GREY);
-        self.etat_dessine(p, r.right() + 14.0, r.center().y, false);
     }
 
     /// Contenu du panneau. Vrai : il se ferme.

@@ -183,6 +183,8 @@ struct App {
     banner_details: bool,
     /// Mode scène : plein écran, commandes de jeu seulement.
     stage: bool,
+    /// Jouer : la dernière scène en cours amenée en vue dans le conducteur.
+    stage_seen: Option<Option<usize>>,
     /// Page affichée en mode réglages.
     view: View,
     /// Vu-mètres de chaque rack (entrée G/D, sortie G/D), par identifiant de rack.
@@ -333,6 +335,7 @@ impl App {
             show_diag: false,
             banner_details: false,
             stage: false,
+            stage_seen: None,
             view: View::Overview,
             rack_meters: Default::default(),
             renaming_rack: None,
@@ -676,7 +679,7 @@ impl eframe::App for App {
         } else if (f11 || (esc && self.stage)) && !(self.stage && self.stage_locked) {
             self.set_stage(&ctx, !self.stage);
         } else if (f11 || esc) && self.stage {
-            self.rack.status("Mode scène verrouillé : maintiens le bouton « Déverrouiller » pour en sortir");
+            self.rack.status("Mode scène verrouillé : garde « Maintenir pour déverrouiller » enfoncé pour en sortir");
         }
         // Verrouillé : la fenêtre ne se ferme pas par erreur (Alt+F4, croix).
         if self.stage && self.stage_locked && ctx.input(|i| i.viewport().close_requested()) {
@@ -685,7 +688,7 @@ impl eframe::App for App {
         }
 
         if self.stage {
-            // Mode scène : la fenêtre « Modifier la scène » et l'apprentissage MIDI restent visibles.
+            // Jouer : les commandes du concert seulement ; rien ne s'y modifie.
             self.stage_ui(ui, &mut actions);
         } else {
             self.page_keys(&ctx);

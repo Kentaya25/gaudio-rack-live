@@ -119,11 +119,17 @@ impl App {
             self.rack.mark_dirty();
         }
         if !open {
-            let s = &mut self.rack.session.snapshots[idx];
+            self.close_scene_window();
+        }
+    }
+
+    /// Ferme la fenêtre « Modifier la scène » ; une scène garde toujours un nom.
+    pub(super) fn close_scene_window(&mut self) {
+        let Some(idx) = self.editing_scene.take() else { return };
+        if let Some(s) = self.rack.session.snapshots.get_mut(idx) {
             if s.name.trim().is_empty() {
                 s.name = format!("Scène {}", idx + 1);
             }
-            self.editing_scene = None;
         }
     }
 }

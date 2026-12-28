@@ -3,6 +3,7 @@
 //! (LED éteintes visibles, graduation au milieu, saturation en haut, crête en chiffres).
 
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Response, Sense, Stroke};
+use eframe::egui::emath::GuiRounding;
 
 use crate::ui::theme::strong;
 use crate::ui::widgets::{self, MeterState};
@@ -259,6 +260,59 @@ pub fn vgrad_rounded(p: &Painter, r: Rect, top: Color32, bottom: Color32) {
 pub fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
     let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
     Color32::from_rgba_premultiplied(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()), f(a.a(), b.a()))
+}
+
+/// Rectangle à grand rayon en dégradé vertical, sans bord net sur les coins (un maillage en éventail).
+pub fn round_grad(p: &Painter, r: Rect, radius: f32, top: Color32, bottom: Color32) {
+    // Calé sur les pixels, comme le contour qui vient par-dessus.
+    let r = r.round_to_pixels(p.pixels_per_point());
+    let k = radius.min(r.width() / 2.0).min(r.height() / 2.0);
+    let at = |y: f32| lerp(top, bottom, ((y - r.top()) / r.height().max(1.0)).clamp(0.0, 1.0));
+    let mut m = Mesh::default();
+    m.colored_vertex(r.center(), at(r.center().y));
+    let corners = [(r.right() - k, r.top() + k, -90.0), (r.right() - k, r.bottom() - k, 0.0), (r.left() + k, r.bottom() - k, 90.0), (r.left() + k, r.top() + k, 180.0f32)];
+    for (cx, cy, a0) in corners {
+        for i in 0..=6 {
+            let a = (a0 + 15.0 * i as f32).to_radians();
+            let q = pos2(cx + k * a.cos(), cy + k * a.sin());
+            m.colored_vertex(q, at(q.y));
+        }
+    }
+    let n = m.vertices.len() as u32 - 1;
+    for i in 1..=n {
+        m.add_triangle(0, i, i % n + 1);
+    }
+    p.add(egui::Shape::mesh(m));
+}
+
+/// Arrondit après coup les coins d'une plaque : `bg` est la couleur derrière elle.
+pub fn round_off(p: &Painter, r: Rect, k: f32, bg: Color32) {
+    let r = r.round_to_pixels(p.pixels_per_point());
+    let mut m = Mesh::default();
+    for (c, o, a0) in [
+        (r.left_top(), vec2(k, k), 180.0f32),
+        (r.right_top(), vec2(-k, k), 270.0),
+        (r.right_bottom(), vec2(-k, -k), 0.0),
+        (r.left_bottom(), vec2(k, -k), 90.0),
+    ] {
+        let i0 = m.vertices.len() as u32;
+        m.colored_vertex(c, bg);
+        for i in 0..=5 {
+            let a = (a0 + 18.0 * i as f32).to_radians();
+            m.colored_vertex(c + o + vec2(a.cos(), a.sin()) * k, bg);
+        }
+        for i in 1..=5 {
+            m.add_triangle(i0, i0 + i, i0 + i + 1);
+        }
+    }
+    p.add(egui::Shape::mesh(m));
+}
+
+/// La marque : trois encres qui se calent. `k` = 1 : 21 px de large.
+pub fn logo(p: &Painter, c: Pos2, k: f32) {
+    for (d, col) in [(vec2(-3.5, -2.0), CYAN), (vec2(3.5, -2.0), MAGENTA), (vec2(0.0, 3.5), YELLOW)] {
+        p.circle_filled(c + d * k, 7.0 * k, col.gamma_multiply(0.85));
+    }
 }
 
 /// Symbole marche/arrêt.
@@ -531,6 +585,55 @@ fn quad(m: &mut Mesh, r: Rect, c: Color32) {
     m.add_triangle(b, b + 2, b + 3);
 }
 
+/// Barres à LED couchées, sans puits : une par niveau (dB), séparées de 3 px, avec leur trait de crête.
+/// `step` : largeur d'une LED et de son écart.
+pub fn level_bars(p: &Painter, r: Rect, levels: &[(f32, f32)], step: f32) {
+    let n = levels.len().max(1) as f32;
+    let bh = ((r.height() - 3.0 * (n - 1.0)) / n).round();
+    let mut mesh = Mesh::default();
+    for (j, (db, hold)) in levels.iter().enumerate() {
+        let y0 = (r.top() + j as f32 * (bh + 3.0)).round();
+        let lvl = meter_t(*db);
+        let mut x = r.left().round();
+        while x + step - 1.0 <= r.right() {
+            let t = (x + (step - 1.0) / 2.0 - r.left()) / r.width();
+            quad(&mut mesh, Rect::from_min_max(pos2(x, y0), pos2(x + step - 1.0, y0 + bh)), zone(t, t <= lvl));
+            x += step;
+        }
+        if *hold > widgets::METER_FLOOR {
+            let pk = meter_t(*hold);
+            let px = (r.left() + r.width() * pk).round().clamp(r.left() + 3.0, r.right());
+            quad(&mut mesh, Rect::from_min_max(pos2(px - 3.0, y0), pos2(px, y0 + bh)), zone(pk, true));
+        }
+    }
+    p.add(egui::Shape::mesh(mesh));
+}
+
+/// Graduation d'une barre couchée de largeur `w` : jamais deux chiffres l'un sur l'autre.
+pub fn level_scale(p: &Painter, x: f32, y: f32, w: f32, size: f32) {
+    let mut last = f32::MAX;
+    for db in [0.0, -3.0, -6.0, -12.0, -24.0, -48.0] {
+        let at = meter_t(db) * w;
+        if last - at < size * 1.7 {
+            continue;
+        }
+        last = at;
+        let c = pos2(x + at.min(w - size * 0.35), y);
+        p.text(c, Align2::CENTER_CENTER, format!("{}", -db as i32), caps(size), if db > RED_DB { RED_SOFT } else { SCALE_INK });
+    }
+}
+
+/// Crête en chiffres : « −5,1 », « 0,0 », « −∞ ».
+pub fn peak_text(db: f32) -> String {
+    if db <= widgets::METER_FLOOR {
+        "−∞".into()
+    } else if db > -0.05 && db < 0.05 {
+        "0,0".into()
+    } else {
+        format!("{db:+.1}").replace('.', ",").replace('-', "−")
+    }
+}
+
 /// Vumètre horizontal à LED dans un puits : une barre (mono) ou deux (gauche, droite), chacune
 /// avec son trait de crête, en dB.
 pub fn hmeter(p: &Painter, r: Rect, levels: &[(f32, f32)], on_silver: bool) {
@@ -710,13 +813,8 @@ pub fn meter(p: &Painter, r: Rect, states: &[&MeterState], z: MeterSize, on_silv
     if clip {
         p.rect_filled(ro, 2.0, RED);
     }
-    let (txt, size) = if hold <= widgets::METER_FLOOR {
-        ("−∞".to_string(), z.digits + 6.0)
-    } else {
-        let v = if hold > -0.05 && hold < 0.05 { "0,0".into() } else { format!("{hold:+.1}").replace('.', ",").replace('-', "−") };
-        (v, z.digits)
-    };
-    p.text(ro.center(), Align2::CENTER_CENTER, txt, caps(size), if clip { INK } else { LCD });
+    let size = if hold <= widgets::METER_FLOOR { z.digits + 6.0 } else { z.digits };
+    p.text(ro.center(), Align2::CENTER_CENTER, peak_text(hold), caps(size), if clip { INK } else { LCD });
     let led_h = 6.0;
     let top = ro.bottom() + 6.0;
     let btop = top + led_h + 4.0;
@@ -765,7 +863,7 @@ pub fn meter(p: &Painter, r: Rect, states: &[&MeterState], z: MeterSize, on_silv
 
 #[cfg(test)]
 mod tests {
-    use super::{db_text, fader_db, fader_pos, meter_t, zone, RED, RED_DB, ZG, ZY};
+    use super::{db_text, fader_db, fader_pos, meter_t, peak_text, zone, RED, RED_DB, ZG, ZY};
 
     #[test]
     fn red_starts_at_minus_three_on_every_meter() {
@@ -793,6 +891,7 @@ mod tests {
         assert_eq!(db_text(-1.5), "−1,5 dB");
         assert_eq!(db_text(4.0), "+4,0 dB");
         assert_eq!(db_text(-60.0), "−∞ dB");
+        assert_eq!([peak_text(-5.1), peak_text(0.02), peak_text(1.3), peak_text(-90.0)], ["−5,1", "0,0", "+1,3", "−∞"]);
     }
 }
 

@@ -1,7 +1,7 @@
 //! Page Scènes façon Universal Audio (maquette validée le 21/12) : à gauche le conducteur,
 //! au centre la scène en cours, la suivante avec ce qui change au GO, puis Précédente et GO,
-//! à droite les racks en accès direct et Couper tout. C'est aussi l'écran du mode scène (F11),
-//! sans le menu des pages.
+//! à droite les racks en accès direct et Couper tout. C'est ici que les scènes se préparent ; en
+//! concert, c'est la page Jouer (`stage.rs`).
 
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -26,18 +26,19 @@ const ROW_GAP: f32 = 10.0;
 
 /// Ce que GO fait à un plugin.
 #[derive(Clone, Copy, PartialEq)]
-enum Change {
+pub(super) enum Change {
     Settings,
     Bypass,
     On,
 }
 
 /// Une ligne de « Au GO, ça change ».
-struct GoLine {
-    color: Color32,
-    rack: String,
-    plugin: String,
-    change: Change,
+pub(super) struct GoLine {
+    pub(super) color: Color32,
+    pub(super) rack_id: u64,
+    pub(super) rack: String,
+    pub(super) plugin: String,
+    pub(super) change: Change,
 }
 
 /// Durée lisible : « 01:42 », « 1:02:05 ».
@@ -50,13 +51,12 @@ fn clock(secs: u64) -> String {
 }
 
 impl App {
-    pub(super) fn scenes_body(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>, stage: bool) {
+    pub(super) fn scenes_body(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let area = ui.max_rect();
         let w = area.width();
-        let nav_w = if stage { 0.0 } else { NAV_W };
         let left_w = if w < 1400.0 { 300.0 } else { 380.0 };
         let right_w = if w < 1180.0 { 0.0 } else if w < 1400.0 { 240.0 } else { 290.0 };
-        let nav = Rect::from_min_size(area.min, vec2(nav_w, area.height()));
+        let nav = Rect::from_min_size(area.min, vec2(NAV_W, area.height()));
         let left = Rect::from_min_size(pos2(nav.right(), area.top()), vec2(left_w, area.height()));
         let right = Rect::from_min_max(pos2(area.right() - right_w, area.top()), area.max);
         let center = Rect::from_min_max(pos2(left.right(), area.top()), pos2(right.left(), area.bottom()));
@@ -67,10 +67,8 @@ impl App {
             self.scene_since = Some((active, Instant::now()));
         }
 
-        if !stage {
-            self.ua_nav(ui, nav, actions, false);
-        }
-        self.sc_left(ui, left, stage, actions);
+        self.ua_nav(ui, nav, actions, false);
+        self.sc_left(ui, left, actions);
         self.sc_center(ui, center, actions);
         if right_w > 0.0 {
             self.sc_right(ui, right, actions);
@@ -80,7 +78,7 @@ impl App {
     // -----------------------------------------------------------------------
     // Conducteur
     // -----------------------------------------------------------------------
-    fn sc_left(&mut self, ui: &mut egui::Ui, r: Rect, stage: bool, actions: &mut Vec<Action>) {
+    fn sc_left(&mut self, ui: &mut egui::Ui, r: Rect, actions: &mut Vec<Action>) {
         let p = ui.painter().clone();
         p.rect_filled(r, 0.0, COL_BG);
         p.line_segment([r.right_top(), r.right_bottom()], Stroke::new(1.0, Color32::BLACK));
@@ -91,23 +89,20 @@ impl App {
         let head = Rect::from_min_size(inner.min, vec2(inner.width(), 16.0));
         section(&p, head, "CONDUCTEUR", &format!("{n} scène{}", if n > 1 { "s" } else { "" }));
 
-        let full_h = if stage { 0.0 } else { 32.0 + 8.0 };
-        let cap_r = Rect::from_min_size(pos2(inner.left(), inner.bottom() - full_h - 40.0), vec2(inner.width(), 40.0));
+        let cap_r = Rect::from_min_size(pos2(inner.left(), inner.bottom() - 32.0 - 8.0 - 40.0), vec2(inner.width(), 40.0));
         if dark_button(ui, cap_r, egui::Id::unique("sc_capture"), "+ CAPTURER UNE SCÈNE", true, 13.0)
             .hint("Nouvelle scène avec les réglages actuels de tous les racks : elle se rappelle d'un clic, d'une touche, du GO ou en MIDI")
             .clicked()
         {
             actions.push(Action::SnapNew);
         }
-        if !stage {
-            let fr = Rect::from_min_size(pos2(inner.left(), inner.bottom() - 32.0), vec2(inner.width(), 32.0));
-            if dark_button(ui, fr, egui::Id::unique("sc_full"), "PLEIN ÉCRAN · F11", true, 12.0)
-                .hint("Mode scène : cette page en plein écran, verrouillable pendant le concert")
-                .clicked()
-            {
-                let ctx = ui.ctx().clone();
-                self.set_stage(&ctx, true);
-            }
+        let fr = Rect::from_min_size(pos2(inner.left(), inner.bottom() - 32.0), vec2(inner.width(), 32.0));
+        if dark_button(ui, fr, egui::Id::unique("sc_full"), "PLEIN ÉCRAN · F11", true, 12.0)
+            .hint("Ouvrir la page Jouer, en plein écran et verrouillable pendant le concert")
+            .clicked()
+        {
+            let ctx = ui.ctx().clone();
+            self.set_stage(&ctx, true);
         }
 
         let list = Rect::from_min_max(pos2(inner.left(), head.bottom() + 8.0), pos2(inner.right(), cap_r.top() - 10.0));
@@ -327,7 +322,7 @@ impl App {
     }
 
     /// Ce que GO va changer en passant à la scène `next`, et les plugins protégés.
-    fn go_lines(&self, next: usize) -> (Vec<GoLine>, Vec<String>) {
+    pub(super) fn go_lines(&self, next: usize) -> (Vec<GoLine>, Vec<String>) {
         let s = &self.rack.session;
         let Some(snap) = s.snapshots.get(next) else { return (Vec::new(), Vec::new()) };
         let active = s.active_snapshot.and_then(|a| s.snapshots.get(a));
@@ -357,7 +352,7 @@ impl App {
             } else {
                 continue;
             };
-            out.push(GoLine { color: rack_color(cfg.color), rack: cfg.name.clone(), plugin: plug.entry.name.clone(), change });
+            out.push(GoLine { color: rack_color(cfg.color), rack_id: self.rack.chains[k].id, rack: cfg.name.clone(), plugin: plug.entry.name.clone(), change });
         }
         safe.dedup();
         (out, safe)

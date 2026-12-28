@@ -62,7 +62,7 @@ fn plain(size: f32) -> FontId {
     FontId::new(size, egui::FontFamily::Proportional)
 }
 
-fn duration_text(d: Duration) -> String {
+pub(super) fn duration_text(d: Duration) -> String {
     let s = d.as_secs();
     if s >= 3600 {
         format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
@@ -277,7 +277,7 @@ fn fit_master(h: f32, l: &Layout, with_scene: bool) -> MasterFit {
 
 /// Ce qu'il faut savoir d'un rack, au-dessus de sa tranche. Rien : il joue normalement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Tag {
+pub(super) enum Tag {
     Clip,
     Muted,
     /// Un autre rack est en solo.
@@ -287,7 +287,7 @@ enum Tag {
     Solo,
 }
 
-fn rack_tag(on: bool, mute: bool, solo: bool, any_solo: bool, clip: bool) -> Option<Tag> {
+pub(super) fn rack_tag(on: bool, mute: bool, solo: bool, any_solo: bool, clip: bool) -> Option<Tag> {
     if clip {
         Some(Tag::Clip)
     } else if mute {
@@ -300,6 +300,29 @@ fn rack_tag(on: bool, mute: bool, solo: bool, any_solo: bool, clip: bool) -> Opt
         Some(Tag::Solo)
     } else {
         None
+    }
+}
+
+impl Tag {
+    /// Texte, fond, contour, encre. Aplat : fait par ce rack. Cerclé : la conséquence d'autre chose,
+    /// ou un simple rappel.
+    pub(super) fn look(self) -> (&'static str, Color32, Option<Color32>, Color32) {
+        match self {
+            Tag::Clip => ("SATURE", ua::RED, None, ua::INK),
+            Tag::Muted => ("MUET", ua::RED, None, ua::INK),
+            Tag::BySolo => ("MUET PAR SOLO", hex(0x2A1413), Some(ua::RED), hex(0xFF9A93)),
+            Tag::Bypass => ("BYPASS", hex(0x26282B), Some(ua::SCALE_INK), hex(0xF1F2F3)),
+            Tag::Solo => ("SOLO", ua::YELLOW, None, ua::INK),
+        }
+    }
+    pub(super) fn hint(self) -> &'static str {
+        match self {
+            Tag::Clip => "Saturation détectée à la sortie de ce rack · clic : effacer",
+            Tag::Muted => "Ce rack est coupé par son bouton M",
+            Tag::BySolo => "Un autre rack est en solo : celui-ci ne s'entend pas",
+            Tag::Bypass => "Rack éteint : le son passe, sans les plugins",
+            Tag::Solo => "En solo : seuls les racks en solo s'entendent",
+        }
     }
 }
 
@@ -344,11 +367,11 @@ impl NavFit {
 }
 
 /// Bandeau rouge, sous la barre de titre de toutes les pages.
-struct Fault {
-    title: &'static str,
-    text: &'static str,
+pub(super) struct Fault {
+    pub(super) title: &'static str,
+    pub(super) text: &'static str,
     /// L'explication longue, derrière « Pourquoi ? » ; sinon le bouton démarre l'audio.
-    why: Option<String>,
+    pub(super) why: Option<String>,
 }
 
 /// Colonnes qui défilent entre le menu et le maître.
@@ -631,7 +654,7 @@ impl App {
             .show(ui, |ui| self.ua_info(ui));
         egui::CentralPanel::default().frame(Frame::NONE.fill(FLOOR)).show(ui, |ui| match self.view {
             View::Rack => self.baie_body(ui, actions),
-            View::Show => self.scenes_body(ui, actions, false),
+            View::Show => self.scenes_body(ui, actions),
             View::Routing => self.routing(ui, actions),
             View::Midi => self.midi_page(ui, actions),
             View::Projects => self.projets_page(ui, actions),
@@ -640,8 +663,8 @@ impl App {
         });
     }
 
-    /// Panne à montrer sur toutes les pages : rien ne sort, ou rien n'entre.
-    fn fault(&self) -> Option<Fault> {
+    /// Panne à montrer sur toutes les pages, Jouer compris : rien ne sort, ou rien n'entre.
+    pub(super) fn fault(&self) -> Option<Fault> {
         if let Some(why) = self.rack.audio_off() {
             let text = match why {
                 AudioOff::Retrying => "La carte son ne répond plus. Rack Live réessaie tout seul.",
@@ -706,10 +729,7 @@ impl App {
         let r = ui.max_rect();
         let p = ui.painter().clone();
         p.line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(1.0, Color32::BLACK));
-        let c = pos2(r.left() + 26.0, r.center().y);
-        for (d, col) in [(vec2(-3.5, -2.0), ua::CYAN), (vec2(3.5, -2.0), ua::MAGENTA), (vec2(0.0, 3.5), ua::YELLOW)] {
-            p.circle_filled(c + d, 7.0, col.gamma_multiply(0.85));
-        }
+        ua::logo(&p, pos2(r.left() + 26.0, r.center().y), 1.0);
         let marque = p.text(pos2(r.left() + 42.0, r.center().y), Align2::LEFT_CENTER, "Rack Live", FontId::new(15.0, strong()), ua::LCD);
         self.projet_barre(ui, (marque.right() + 14.0).max(r.left() + 114.0), actions);
 
@@ -1135,14 +1155,7 @@ impl App {
             let tag = rack_tag(cfg.on, cfg.mute, cfg.solo, any_solo, clip);
             state_cell(&pc, cr, tag, &format!("{} %", (cpu * 100.0).round() as i32), &ms_text(late, rate));
             let resp = ui.interact(cr.intersect(midr), egui::Id::unique(("ua_state", id)), if clip { Sense::click() } else { Sense::hover() });
-            let resp = resp.hint(match tag {
-                Some(Tag::Clip) => "Saturation détectée à la sortie de ce rack · clic : effacer",
-                Some(Tag::Muted) => "Ce rack est coupé par son bouton M",
-                Some(Tag::BySolo) => "Un autre rack est en solo : celui-ci ne s'entend pas",
-                Some(Tag::Bypass) => "Rack éteint : le son passe, sans les plugins",
-                Some(Tag::Solo) => "En solo : seuls les racks en solo s'entendent",
-                None => "Charge du rack et retard ajouté par ses plugins",
-            });
+            let resp = resp.hint(tag.map_or("Charge du rack et retard ajouté par ses plugins", Tag::hint));
             if clip && resp.clicked() {
                 if let Some(s) = self.rack_meters.get_mut(&id) {
                     s[2].clip = false;
@@ -2056,14 +2069,7 @@ fn shrink_text(p: &Painter, at: egui::Pos2, text: &str, sizes: &[f32], w: f32, i
 fn state_cell(p: &Painter, r: Rect, tag: Option<Tag>, cpu: &str, late: &str) {
     if let Some(tag) = tag {
         let tr = Rect::from_min_size(r.min + vec2(6.0, 8.0), vec2(r.width() - 13.0, 24.0));
-        // Aplat : fait par ce rack. Cerclé : la conséquence d'autre chose, ou un simple rappel.
-        let (t, fill, edge, ink) = match tag {
-            Tag::Clip => ("SATURE", ua::RED, None, ua::INK),
-            Tag::Muted => ("MUET", ua::RED, None, ua::INK),
-            Tag::BySolo => ("MUET PAR SOLO", hex(0x2A1413), Some(ua::RED), hex(0xFF9A93)),
-            Tag::Bypass => ("BYPASS", hex(0x26282B), Some(ua::SCALE_INK), hex(0xF1F2F3)),
-            Tag::Solo => ("SOLO", ua::YELLOW, None, ua::INK),
-        };
+        let (t, fill, edge, ink) = tag.look();
         p.rect_filled(tr, 3.0, fill);
         if let Some(c) = edge {
             p.rect_stroke(tr, 3.0, Stroke::new(2.0, c), egui::StrokeKind::Inside);
