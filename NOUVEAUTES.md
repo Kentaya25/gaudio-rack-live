@@ -1,5 +1,20 @@
 # Nouveautés
 
+## Version 0.9.7 : la page Rack refaite
+
+- **Tes racks en liste**, à gauche, avec leur niveau et leur état : MUET, MUET PAR SOLO, SOLO, SATURE,
+  BYPASS. Les mêmes mots que dans la Console et dans Jouer.
+- **Pose un plugin où tu veux** : glisse-le depuis la bibliothèque, sa place s'ouvre entre deux autres.
+  Un plugin que tu viens de monter est choisi tout de suite, prêt à régler.
+- **Un plugin introuvable garde sa place** dans le rack et ses réglages. Il est marqué INTROUVABLE : tu
+  peux le déplacer ou le retirer, et il revient tout seul une fois réinstallé.
+- **Trois colonnes à cacher ou montrer** : RACKS, BIBLIO, UNITÉ. Ton choix est gardé à la réouverture.
+- **Entrée et sortie du rack toujours visibles**, en haut et en bas, même avec beaucoup de plugins. Le
+  volume est un vrai fader couché, avec sa graduation et la crête en chiffres.
+- **Tout tient dans une fenêtre de 1200 × 640**, même avec le bandeau rouge AUDIO ARRÊTÉ.
+- **BYPASS partout** au lieu de « contourné » et « éteint » dans la page Rack, la Console et les menus.
+- **Corrigé** : le bouton FERMER d'un plugin ramenait sa fenêtre devant au lieu de la fermer.
+
 ## Version 0.9.6 : Jouer, lisible à deux mètres
 
 - **La page du concert est refaite** (F11 ou JOUER) : le nom de la scène en cours en très grand, et celui
