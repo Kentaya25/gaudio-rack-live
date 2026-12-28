@@ -1352,6 +1352,13 @@ impl Rack {
         }
     }
 
+    /// Ferme l'interface d'un plugin.
+    pub fn close_editor(&mut self, k: usize, i: usize) {
+        if let Some(p) = self.chains.get_mut(k).and_then(|c| c.plugins.get_mut(i)) {
+            p.editor = None;
+        }
+    }
+
     /// Ouvre l'interface d'un plugin, ou la ramène devant si elle est déjà ouverte.
     pub fn open_editor(&mut self, k: usize, i: usize, owner: Option<isize>) {
         let rack_name = self.session.racks.get(k).map(|r| r.name.clone()).unwrap_or_default();

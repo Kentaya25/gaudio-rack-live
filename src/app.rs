@@ -89,8 +89,9 @@ enum Action {
     Move(usize, usize, usize),
     ResetFault(usize, usize),
     Bypass(usize, usize, bool),
-    /// Ouvrir l'interface d'un plugin (ou la ramener devant).
+    /// Ouvrir l'interface d'un plugin (ou la ramener devant), la fermer.
     Editor(usize, usize),
+    CloseEditor(usize, usize),
     // Racks
     AddRack,
     /// Nombre de racks de base du projet (Réglages).
@@ -431,6 +432,7 @@ impl App {
                 Action::ResetFault(k, i) => self.rack.reset_fault(k, i),
                 Action::Bypass(k, i, b) => self.rack.set_bypass(k, i, b),
                 Action::Editor(k, i) => self.rack.open_editor(k, i, self.owner),
+                Action::CloseEditor(k, i) => self.rack.close_editor(k, i),
                 Action::SetBaseRacks(n) => {
                     self.rack.set_base_racks(n);
                     self.confirm_remove = None;

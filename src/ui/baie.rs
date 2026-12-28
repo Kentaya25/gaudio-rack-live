@@ -1070,7 +1070,7 @@ impl App {
                     .hint(if editor_open { "Fermer l'interface du plugin" } else { "Ouvrir l'interface du plugin" })
                     .clicked()
                 {
-                    actions.push(Action::Editor(k, i));
+                    actions.push(if editor_open { Action::CloseEditor(k, i) } else { Action::Editor(k, i) });
                 }
             }
             Some(_) => {
