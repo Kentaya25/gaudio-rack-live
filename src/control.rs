@@ -114,6 +114,19 @@ pub fn previous_scene(active: Option<usize>, count: usize) -> Option<usize> {
     }
 }
 
+/// Où se retrouve l'élément `i` d'une liste quand celui de la place `from` va à la place `to`.
+pub fn moved(i: usize, from: usize, to: usize) -> usize {
+    if i == from {
+        to
+    } else if from < i && i <= to {
+        i - 1
+    } else if to <= i && i < from {
+        i + 1
+    } else {
+        i
+    }
+}
+
 const NOTES: [&str; 12] = ["do", "do#", "ré", "ré#", "mi", "fa", "fa#", "sol", "sol#", "la", "la#", "si"];
 
 impl Trigger {

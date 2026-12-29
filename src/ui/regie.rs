@@ -9,7 +9,7 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Frame, Margin, Pai
 
 use super::racks::fit;
 use super::{Action, App, View};
-use crate::control::{self, Target, Trigger};
+use crate::control::{Target, Trigger};
 use crate::engine;
 use crate::ui::theme::*;
 use crate::ui::widgets::Hint;
@@ -154,8 +154,8 @@ impl App {
 
                         // Scène en cours et GO.
                         let n = self.rack.session.snapshots.len();
-                        let active = self.rack.session.active_snapshot.filter(|a| *a < n);
-                        let next = control::next_scene(active, n);
+                        let active = self.rack.current_scene();
+                        let next = self.rack.next_scene();
                         let go_font = FontId::new(15.0, strong());
                         let (gr, gresp) = ui.allocate_exact_size(vec2(58.0, 42.0), if next.is_some() { Sense::click() } else { Sense::hover() });
                         let p = ui.painter();

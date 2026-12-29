@@ -1423,7 +1423,7 @@ impl Rack {
         let n = self.session.snapshots.len() + 1;
         let entries = self.capture();
         self.session.snapshots.push(Snapshot { name: format!("Scène {n}"), entries, note: String::new() });
-        self.session.active_snapshot = Some(self.session.snapshots.len() - 1);
+        self.set_current_scene(self.session.snapshots.len() - 1);
         self.info(format!("Scène {n} capturée"));
         self.save();
     }
@@ -1439,32 +1439,93 @@ impl Rack {
             }
             s.entries = entries;
             let name = s.name.clone();
-            self.session.active_snapshot = Some(idx);
+            self.set_current_scene(idx);
             self.info(format!("Scène « {name} » remplacée par les réglages actuels"));
             self.save();
         }
     }
 
-    pub fn snapshot_delete(&mut self, idx: usize) {
-        if idx < self.session.snapshots.len() {
-            self.session.snapshots.remove(idx);
-            self.session.active_snapshot = match self.session.active_snapshot {
-                Some(a) if a == idx => None,
-                Some(a) if a > idx => Some(a - 1),
-                other => other,
-            };
-            self.save();
+    fn set_current_scene(&mut self, idx: usize) {
+        self.session.active_snapshot = Some(idx);
+        self.session.resume_snapshot = None;
+    }
+
+    /// Scène en cours.
+    pub fn current_scene(&self) -> Option<usize> {
+        self.session.active_snapshot.filter(|a| *a < self.session.snapshots.len())
+    }
+
+    /// Scène que rappellera GO.
+    pub fn next_scene(&self) -> Option<usize> {
+        let n = self.session.snapshots.len();
+        match (self.current_scene(), self.session.resume_snapshot) {
+            (None, Some(k)) => Some(k).filter(|k| *k < n),
+            (active, _) => control::next_scene(active, n),
         }
     }
 
+    pub fn previous_scene(&self) -> Option<usize> {
+        let n = self.session.snapshots.len();
+        match (self.current_scene(), self.session.resume_snapshot) {
+            (None, Some(k)) => k.min(n).checked_sub(1),
+            (active, _) => control::previous_scene(active, n),
+        }
+    }
+
+    /// La scène changera-t-elle les réglages de ce plugin, vu la scène en cours ?
+    pub fn changes_settings(&self, e: &SnapEntry) -> bool {
+        let s = &self.session;
+        // Sans scène en cours : les réglages de la dernière sauvegarde, faite toute seule après chaque geste.
+        let scene = self.current_scene().and_then(|a| s.snapshots[a].entries.iter().find(|x| x.uid == e.uid)).map(|x| (&x.comp, &x.ctrl));
+        let now = scene.or_else(|| s.racks.iter().flat_map(|r| &r.slots).find(|x| x.uid == e.uid).map(|x| (&x.comp, &x.ctrl)));
+        now.is_some_and(|(c, k)| *c != e.comp || *k != e.ctrl)
+    }
+
+    /// Retire une scène. Si c'est celle en cours, GO reprend à celle qui la suivait. Sa commande MIDI
+    /// part avec elle ; les autres gardent la leur.
+    pub fn snapshot_delete(&mut self, idx: usize) {
+        if idx >= self.session.snapshots.len() {
+            return;
+        }
+        self.session.snapshots.remove(idx);
+        let after = |k: usize| if k > idx { k - 1 } else { k };
+        if self.session.active_snapshot == Some(idx) {
+            self.session.active_snapshot = None;
+            self.session.resume_snapshot = Some(idx);
+        } else {
+            self.session.active_snapshot = self.session.active_snapshot.map(after);
+            self.session.resume_snapshot = self.session.resume_snapshot.map(after);
+        }
+        self.session.midi_bindings.retain(|b| b.target != Target::Scene(idx));
+        for b in &mut self.session.midi_bindings {
+            if let Target::Scene(k) = b.target {
+                b.target = Target::Scene(after(k));
+            }
+        }
+        self.save();
+    }
+
+    /// Change une scène de place. « En cours » et les commandes MIDI suivent leur scène.
     pub fn snapshot_move(&mut self, from: usize, to: usize) {
         let n = self.session.snapshots.len();
-        if from < n && to < n && from != to {
-            let s = self.session.snapshots.remove(from);
-            self.session.snapshots.insert(to, s);
-            self.session.active_snapshot = None;
-            self.save();
+        if from >= n || to >= n || from == to {
+            return;
         }
+        let s = self.session.snapshots.remove(from);
+        self.session.snapshots.insert(to, s);
+        self.session.active_snapshot = self.session.active_snapshot.map(|k| control::moved(k, from, to));
+        // GO reprend entre deux scènes : celle qui passe devant ou derrière décale cette place.
+        self.session.resume_snapshot = self.session.resume_snapshot.map(|k| match (from < k, to < k) {
+            (true, false) => k - 1,
+            (false, true) => k + 1,
+            _ => k,
+        });
+        for b in &mut self.session.midi_bindings {
+            if let Target::Scene(k) = b.target {
+                b.target = Target::Scene(control::moved(k, from, to));
+            }
+        }
+        self.save();
     }
 
     /// Rappel d'une scène. Seuls les plugins dans sa portée et non protégés changent.
@@ -1494,7 +1555,7 @@ impl Rack {
             }
             self.chains[k].plugins[i].flags.bypass.store(e.bypass, Ordering::Relaxed);
         }
-        self.session.active_snapshot = Some(idx);
+        self.set_current_scene(idx);
         self.update_alignment();
         self.mark_dirty();
         let mut msg = format!("Scène {} « {} » rappelée en {} ms", idx + 1, snap.name, t0.elapsed().as_millis());
@@ -1510,7 +1571,7 @@ impl Rack {
     /// GO : scène suivante (jamais de retour automatique au début).
     pub fn scene_next(&mut self) {
         let n = self.session.snapshots.len();
-        match control::next_scene(self.session.active_snapshot, n) {
+        match self.next_scene() {
             Some(k) => self.snapshot_recall(k),
             None if n == 0 => self.info("Aucune scène à rappeler"),
             None => self.info("Dernière scène : pas de suivante"),
@@ -1518,7 +1579,7 @@ impl Rack {
     }
 
     pub fn scene_previous(&mut self) {
-        match control::previous_scene(self.session.active_snapshot, self.session.snapshots.len()) {
+        match self.previous_scene() {
             Some(k) => self.snapshot_recall(k),
             None => self.info("Pas de scène précédente"),
         }
@@ -1535,6 +1596,15 @@ impl Rack {
             None => {}
         }
         self.mark_dirty();
+    }
+
+    /// Même choix pour tous les plugins d'un rack, sauf ceux qui sont protégés.
+    pub fn snapshot_set_rack_scope(&mut self, idx: usize, rack: u64, scope: Scope) {
+        let Some(k) = self.rack_index(rack) else { return };
+        let uids: Vec<u64> = self.chains[k].plugins.iter().map(|p| p.uid).filter(|u| !self.is_recall_safe(*u)).collect();
+        for uid in uids {
+            self.snapshot_set_scope(idx, uid, scope);
+        }
     }
 
     pub fn is_recall_safe(&self, uid: u64) -> bool {
@@ -1998,6 +2068,126 @@ mod tests {
         rack2.restore();
         assert_eq!(rack2.chains[0].plugins.len(), 1);
         assert!((gain(&rack2, 0) - 0.3).abs() < 1e-12);
+    }
+}
+
+#[cfg(test)]
+mod conducteur {
+    use super::*;
+    use crate::control::{Binding, Trigger, ANY_DEVICE};
+
+    /// Quatre scènes A, B, C, D ; `active` vient d'être rappelée.
+    fn rack_abcd(active: usize) -> Rack {
+        let mut rack = Rack::new(Session::default());
+        rack.add_plugin(&crate::vst::essai::gain()).unwrap();
+        for name in ["A", "B", "C", "D"] {
+            rack.snapshot_new();
+            rack.session.snapshots.last_mut().unwrap().name = name.into();
+        }
+        rack.snapshot_recall(active);
+        rack
+    }
+
+    fn current(rack: &Rack) -> Option<&str> {
+        rack.session.active_snapshot.map(|k| rack.session.snapshots[k].name.as_str())
+    }
+
+    fn order(rack: &Rack) -> String {
+        rack.session.snapshots.iter().map(|s| s.name.as_str()).collect()
+    }
+
+    #[test]
+    fn moving_scenes_never_loses_the_current_one() {
+        // (scène en cours, déplacement, ordre obtenu, scène que GO rappelle ensuite)
+        for (active, from, to, after, go) in [
+            (1, 1, 3, "ACDB", None),
+            (1, 1, 2, "ACBD", Some("D")),
+            (1, 3, 0, "DABC", Some("C")),
+            (1, 0, 3, "BCDA", Some("C")),
+            (1, 3, 2, "ABDC", Some("D")),
+            (2, 0, 1, "BACD", Some("D")),
+        ] {
+            let mut rack = rack_abcd(active);
+            let was = current(&rack).unwrap().to_string();
+            rack.snapshot_move(from, to);
+            assert_eq!(order(&rack), after);
+            assert_eq!(current(&rack), Some(was.as_str()), "{active} {from}->{to}");
+            rack.scene_next();
+            assert_eq!(current(&rack), go.or(Some(was.as_str())), "GO après {from}->{to}");
+        }
+    }
+
+    #[test]
+    fn after_deleting_the_current_scene_go_calls_the_one_that_followed() {
+        for (active, go, previous) in [(0, Some("B"), None), (1, Some("C"), Some("A")), (3, None, Some("C"))] {
+            let mut rack = rack_abcd(active);
+            rack.snapshot_delete(active);
+            assert_eq!(current(&rack), None, "les racks ne sont plus ceux d'une scène du conducteur");
+            rack.scene_next();
+            assert_eq!(current(&rack), go, "GO, scène {active} supprimée");
+            let mut rack = rack_abcd(active);
+            rack.snapshot_delete(active);
+            rack.scene_previous();
+            assert_eq!(current(&rack), previous, "Précédente, scène {active} supprimée");
+        }
+        // La place est gardée quand le conducteur bouge encore avant le GO.
+        let mut rack = rack_abcd(1);
+        rack.snapshot_delete(1); // A | C D
+        rack.snapshot_delete(0); // | C D
+        rack.snapshot_move(1, 0); // | D C
+        rack.scene_next();
+        assert_eq!(current(&rack), Some("D"));
+    }
+
+    #[test]
+    fn one_click_sets_what_a_scene_changes_on_a_whole_rack() {
+        let mut rack = rack_abcd(0);
+        let entry = crate::vst::essai::gain();
+        rack.add_plugin(&entry).unwrap(); // absent de la scène
+        rack.add_plugin(&entry).unwrap(); // protégé
+        rack.add_rack().unwrap();
+        rack.add_plugin(&entry).unwrap();
+        rack.snapshot_update(1);
+        rack.set_recall_safe(rack.chains[0].plugins[2].uid, true);
+        rack.snapshot_set_rack_scope(0, rack.chains[0].id, Scope::BypassOnly);
+        let scopes = |rack: &Rack, idx: usize| -> Vec<Option<Scope>> {
+            let s = &rack.session.snapshots[idx];
+            rack.all_plugins().map(|p| s.entries.iter().find(|e| e.uid == p.uid).map(|e| e.scope)).collect()
+        };
+        assert_eq!(scopes(&rack, 0), [Some(Scope::BypassOnly), Some(Scope::BypassOnly), None, None]);
+        assert_eq!(scopes(&rack, 1), [Some(Scope::Full); 4], "les autres scènes ne bougent pas");
+        rack.snapshot_set_rack_scope(1, rack.chains[0].id, Scope::Ignore);
+        assert_eq!(scopes(&rack, 1), [Some(Scope::Ignore), Some(Scope::Ignore), Some(Scope::Full), Some(Scope::Full)]);
+    }
+
+    #[test]
+    fn what_go_changes_is_known_even_when_no_scene_is_current() {
+        let mut rack = rack_abcd(0);
+        rack.chains[0].plugins[0].set_states(&0.3f64.to_le_bytes(), &[]);
+        rack.snapshot_update(1); // B : 0.3, en cours
+        let changes = |rack: &Rack, idx: usize| rack.changes_settings(&rack.session.snapshots[idx].entries[0]);
+        assert_eq!((changes(&rack, 1), changes(&rack, 2)), (false, true));
+        rack.snapshot_delete(1);
+        assert!(changes(&rack, 1), "C remet le gain à 1.0");
+        rack.chains[0].plugins[0].set_states(&1.0f64.to_le_bytes(), &[]);
+        rack.save();
+        assert!(!changes(&rack, 1), "déjà à 1.0");
+    }
+
+    #[test]
+    fn a_learnt_command_follows_its_scene() {
+        let cc = |cc: u8, target: Target| Binding { trigger: Trigger::Cc { ch: 0, cc }, target, dev: ANY_DEVICE };
+        let called = |rack: &Rack, cc: u8| match control::find(&rack.session.midi_bindings, 7, Trigger::Cc { ch: 0, cc }) {
+            Some(Target::Scene(k)) => rack.session.snapshots.get(k).map(|s| s.name.clone()),
+            _ => None,
+        };
+        let mut rack = rack_abcd(0);
+        rack.session.midi_bindings = vec![cc(30, Target::Scene(1)), cc(31, Target::Scene(3)), cc(80, Target::Next)];
+        rack.snapshot_move(3, 0);
+        assert_eq!((called(&rack, 30).as_deref(), called(&rack, 31).as_deref()), (Some("B"), Some("D")));
+        rack.snapshot_delete(2); // B
+        assert_eq!((called(&rack, 30), called(&rack, 31).as_deref()), (None, Some("D")), "la commande d'une scène supprimée ne rappelle pas sa voisine");
+        assert_eq!(rack.session.midi_bindings.len(), 2, "GO garde la sienne");
     }
 }
 

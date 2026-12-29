@@ -286,6 +286,9 @@ pub struct Session {
     pub snapshots: Vec<Snapshot>,
     #[serde(default)]
     pub active_snapshot: Option<usize>,
+    /// La scène en cours a été supprimée : place du conducteur où GO reprend.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_snapshot: Option<usize>,
     #[serde(default = "one")]
     pub in_gain_db: f32,
     #[serde(default = "one")]
@@ -319,6 +322,9 @@ pub struct Session {
     /// Colonnes affichées de la page Rack : les racks, la bibliothèque, l'unité choisie.
     #[serde(default = "show_all")]
     pub rack_show: [bool; 3],
+    /// Page Scènes : « Au GO, ça change », et les racks en accès direct.
+    #[serde(default = "show_all")]
+    pub scenes_show: [bool; 2],
     /// Page Routing en câbles (sinon en grille).
     #[serde(default)]
     pub routing_cables: bool,
@@ -382,6 +388,7 @@ impl Default for Session {
             slots: Vec::new(),
             snapshots: Vec::new(),
             active_snapshot: None,
+            resume_snapshot: None,
             in_gain_db: 0.0,
             out_gain_db: 0.0,
             extra_vst3_paths: Vec::new(),
@@ -395,6 +402,7 @@ impl Default for Session {
             console_top: ConsoleTop::Etat,
             console_show: show_all(),
             rack_show: show_all(),
+            scenes_show: show_all(),
             routing_cables: false,
             midi_devices: Vec::new(),
             keys_on: true,
