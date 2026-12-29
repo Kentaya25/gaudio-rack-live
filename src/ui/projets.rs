@@ -12,17 +12,18 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::Result;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Frame, Margin, Painter, Rect, RichText, Sense, Stroke, StrokeKind, UiBuilder};
 
-use super::baie::{dark_button, regular, section};
+use super::baie::{dark_button, draw_look, look_w, panel_title, rack_plate, regular, Look, HEAD};
 use super::console::{Menu, LIT, LIT_INK, NAV_W};
 use super::racks::fit;
-use super::reglages::{card, show_file};
+use super::reglages::show_file;
 use super::routage::para;
+use super::scenes::REMOVE_INK;
 use super::ua::{self, caps, hex, Label};
 use super::{Action, App, View};
 use crate::journal::{a_quand, quand};
 use crate::projet::{self, Fiche, Ligne, Lu};
 use crate::session::{OutPair, Session};
-use crate::ui::theme::strong;
+use crate::ui::theme::{rack_color, strong};
 use crate::ui::widgets::Hint;
 use crate::vst::module::ClassEntry;
 
@@ -32,8 +33,8 @@ const SUB: Color32 = hex(0xA9ACB1);
 const GREY: Color32 = hex(0x9A9DA3);
 const EDGE: Color32 = hex(0x3A3D42);
 const LINE: Color32 = hex(0x2E3034);
-const REMOVE_INK: Color32 = hex(0xFF8F87);
-const GREEN_INK: Color32 = hex(0x04140A);
+/// Le projet ouvert, dans les deux listes.
+const OPEN: Look = ("OUVERT", LIT, None, LIT_INK);
 /// Largeur utile du panneau (620 points avec ses bords).
 const PANEL_W: f32 = 588.0;
 /// La liste se relit pendant qu'on la regarde.
@@ -265,8 +266,44 @@ fn bilan(f: &Fiche, s: &Session, ici: &Ici) -> Vec<Point> {
 // ---------------------------------------------------------------------------
 
 fn cap(p: &Painter, r: Rect, gauche: &str, droite: &str) {
-    p.text(r.left_center(), Align2::LEFT_CENTER, gauche, caps(12.0), GREY);
-    p.text(r.right_center(), Align2::RIGHT_CENTER, droite, FontId::new(12.0, strong()), GREY);
+    p.text(r.left_center(), Align2::LEFT_CENTER, gauche, caps(13.0), GREY);
+    p.text(r.right_center(), Align2::RIGHT_CENTER, droite, FontId::new(13.0, strong()), GREY);
+}
+
+/// « OUVERT », contre le bord droit.
+fn ouvert_tag(p: &Painter, droite: f32, cy: f32) {
+    let w = look_w(p, OPEN, 13.0, 8.0);
+    draw_look(p, Rect::from_min_size(pos2(droite - w, cy - 11.0), vec2(w, 22.0)), OPEN, 13.0);
+}
+
+/// Racks et scènes du projet ouvert, sur deux colonnes : hauteur d'une ligne, lignes montrées.
+#[derive(Clone, Copy, Debug)]
+struct Contenu {
+    rack: (f32, usize),
+    scene: (f32, usize),
+}
+
+/// Titre d'une partie du contenu, et l'écart entre les deux.
+const TITRE: f32 = 26.0;
+const ENTRE: f32 = 10.0;
+
+fn contenu(place: f32, racks: usize, scenes: usize) -> Contenu {
+    const RACK: f32 = 32.0;
+    const SCENE: f32 = 24.0;
+    let libre = place - 2.0 * TITRE - ENTRE;
+    let (lr, ls) = (racks.div_ceil(2), scenes.div_ceil(2).max(1));
+    let voulu = lr as f32 * RACK + ls as f32 * SCENE;
+    if voulu <= libre {
+        // Tout tient : les lignes prennent un peu de hauteur, sans s'étirer.
+        let k = (libre / voulu).min(1.4);
+        return Contenu { rack: ((RACK * k).floor(), lr), scene: ((SCENE * k).floor().min(30.0), ls) };
+    }
+    // Trop de monde : deux tiers de la place aux racks, ce qu'ils laissent aux scènes, et l'inverse.
+    let tient = |h: f32, pas: f32| (h / pas).max(0.0) as usize;
+    let r = lr.min(tient(libre * 0.66, RACK).max(4)).min(tient(libre - SCENE, RACK));
+    let s = ls.min(tient(libre - r as f32 * RACK, SCENE)).max(1);
+    let r = lr.min(tient(libre - s as f32 * SCENE, RACK));
+    Contenu { rack: (RACK, r), scene: (SCENE, s) }
 }
 
 fn largeur(p: &Painter, t: &str, f: &FontId) -> f32 {
@@ -299,7 +336,7 @@ fn lien(ui: &mut egui::Ui, ancre: Align2, at: egui::Pos2, id: &str, texte: &str,
 /// Le bouton de droite d'une fenêtre : son texte, sa couleur et son encre, sa largeur.
 struct Oui<'a>(&'a str, Color32, Color32, f32);
 
-const ROUGE: (Color32, Color32) = (ua::RED, Color32::WHITE);
+const ROUGE: (Color32, Color32) = (ua::RED, ua::INK);
 
 /// Fenêtre des projets. `contenu` rend vrai pour valider au clavier. `Some(true)` : oui ;
 /// `Some(false)` : annulé (Annuler, Échap ou clic à côté) ; `None` : encore ouverte.
@@ -307,10 +344,10 @@ fn fenetre(ctx: &egui::Context, id: &str, titre: &str, oui: Oui, permis: bool, c
     let cadre = Frame::NONE.fill(hex(0x232528)).stroke(Stroke::new(1.0, EDGE)).corner_radius(8).inner_margin(Margin::same(22));
     let mut res = None;
     let rep = egui::Modal::new(egui::Id::unique(("projet_fenetre", id))).frame(cadre).show(ctx, |ui| {
-        ui.set_width(440.0);
+        ui.set_width(480.0);
         ui.spacing_mut().item_spacing = vec2(8.0, 10.0);
-        let f = FontId::new(20.0, strong());
-        let t = fit(ui.painter(), titre, &f, 440.0);
+        let f = FontId::new(22.0, strong());
+        let t = fit(ui.painter(), titre, &f, 480.0);
         ui.label(RichText::new(t).font(f).color(ua::INK_D));
         if contenu(ui) && permis {
             res = Some(true);
@@ -318,16 +355,16 @@ fn fenetre(ctx: &egui::Context, id: &str, titre: &str, oui: Oui, permis: bool, c
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             let Oui(texte, couleur, encre, l) = oui;
-            let l = l.max(largeur(ui.painter(), texte, &caps(12.0)) + 36.0);
-            let (a, _) = ui.allocate_exact_size(vec2(l, 34.0), Sense::hover());
-            if ua::button(ui, a, egui::Id::unique(("projet_oui", id)), Label::Text(texte), Some(couleur), encre, true, 12.0).clicked() && permis {
+            let l = l.max(largeur(ui.painter(), texte, &caps(14.0)) + 36.0);
+            let (a, _) = ui.allocate_exact_size(vec2(l, 38.0), Sense::hover());
+            if ua::button(ui, a, egui::Id::unique(("projet_oui", id)), Label::Text(texte), Some(couleur), encre, true, 14.0).clicked() && permis {
                 res = Some(true);
             }
             if !permis {
                 ui.painter().rect_filled(a.expand(3.0), 6.0, Color32::from_black_alpha(150));
             }
-            let (b, _) = ui.allocate_exact_size(vec2(130.0, 34.0), Sense::hover());
-            if ua::button(ui, b, egui::Id::unique(("projet_non", id)), Label::Text("ANNULER"), None, LIT_INK, true, 12.0).clicked() {
+            let (b, _) = ui.allocate_exact_size(vec2(130.0, 38.0), Sense::hover());
+            if ua::button(ui, b, egui::Id::unique(("projet_non", id)), Label::Text("ANNULER"), None, LIT_INK, true, 14.0).clicked() {
                 res = Some(false);
             }
         });
@@ -339,7 +376,7 @@ fn fenetre(ctx: &egui::Context, id: &str, titre: &str, oui: Oui, permis: bool, c
 }
 
 fn phrase(ui: &mut egui::Ui, t: &str, c: Color32) {
-    let g = para(ui.painter(), t, 14.0, c, ui.available_width());
+    let g = para(ui.painter(), t, 15.0, c, ui.available_width());
     ui.label(g);
 }
 
@@ -752,7 +789,7 @@ impl App {
         .into_iter()
         .enumerate()
         {
-            if dark_button(ui, Rect::from_min_size(pos2(x, y), vec2(w, 34.0)), egui::Id::unique(("projet_a", i)), t, true, 12.0).hint(aide).clicked() {
+            if dark_button(ui, Rect::from_min_size(pos2(x, y), vec2(w, 34.0)), egui::Id::unique(("projet_a", i)), t, true, 13.0).hint(aide).clicked() {
                 self.bouton_projet(i);
                 fermer = true;
             }
@@ -813,7 +850,7 @@ impl App {
         }
         let cy = r.center().y;
         let droite = r.right() - 10.0;
-        let date = droite - 66.0 - 14.0 - 126.0;
+        let date = droite - 72.0 - 14.0 - 126.0;
         let contenu = date - 14.0 - 150.0;
         let (f, g) = (FontId::new(15.0, strong()), regular(13.0));
         p.text(pos2(r.left() + 12.0, cy), Align2::LEFT_CENTER, fit(&p, &l.nom, &f, contenu - 14.0 - r.left() - 12.0), f, LIT);
@@ -822,11 +859,11 @@ impl App {
         let mut fermer = false;
         match rr {
             None => {
-                p.text(pos2(droite, cy), Align2::RIGHT_CENTER, "OUVERT", caps(11.0), ua::GREEN);
+                ouvert_tag(&p, droite, cy);
                 resp.hint(format!("{} · c'est le projet ouvert", l.nom));
             }
             Some(rr) => {
-                p.text(pos2(droite, cy), Align2::RIGHT_CENTER, "RETIRER…", caps(11.0), if rr.hovered() { hex(0xFFB4AE) } else { REMOVE_INK });
+                p.text(pos2(droite, cy), Align2::RIGHT_CENTER, "RETIRER…", caps(13.0), if rr.hovered() { hex(0xFFB4AE) } else { REMOVE_INK });
                 if resp.hint(format!("{} · clic : ouvrir ce projet", l.nom)).clicked() {
                     self.lire_projet(l.fichier.clone());
                     fermer = true;
@@ -847,61 +884,53 @@ impl App {
         let area = ui.max_rect();
         let nav = Rect::from_min_size(area.min, vec2(NAV_W, area.height()));
         self.ua_nav(ui, nav, actions, Menu::Pages);
-        let rest = Rect::from_min_max(pos2(nav.right(), area.top()), area.max).shrink(GAP);
-        let p = ui.painter().clone();
-        let t = p.text(pos2(rest.left() + 2.0, rest.top() + 20.0), Align2::LEFT_CENTER, "Projets", FontId::new(26.0, strong()), LIT);
-        let f = regular(14.0);
-        let sous = fit(&p, "Les racks, les plugins, le routing, le MIDI et les scènes, dans un seul fichier", &f, rest.right() - t.right() - 18.0);
-        p.text(pos2(t.right() + 16.0, rest.top() + 22.0), Align2::LEFT_CENTER, sous, f, GREY);
-        let body = Rect::from_min_max(pos2(rest.left(), rest.top() + 34.0 + GAP), rest.max);
-        let lw = ((body.width() - GAP) * 0.46).clamp(440.0, 600.0);
+        let rest = Rect::from_min_max(pos2(nav.right(), area.top()), area.max);
+        let (marge, gap) = if rest.width() < 1282.0 || rest.height() < 730.0 { (10.0, 8.0) } else { (14.0, 12.0) };
+        let body = rest.shrink(marge);
+        let lw = (body.width() * 0.42).clamp(446.0, 640.0);
         let gauche = Rect::from_min_size(body.min, vec2(lw, body.height()));
         self.carte_ouvert(ui, gauche, actions);
-        self.carte_liste(ui, Rect::from_min_max(pos2(gauche.right() + GAP, body.top()), body.max));
+        self.carte_liste(ui, Rect::from_min_max(pos2(gauche.right() + gap, body.top()), body.max));
     }
 
     fn carte_ouvert(&mut self, ui: &mut egui::Ui, r: Rect, actions: &mut Vec<Action>) {
         let p = ui.painter().clone();
-        let mut y = card(&p, r, "Projet ouvert", "", 16.0);
-        let (x0, x1) = (r.left() + 18.0, r.right() - 18.0);
+        ua::dark_panel(&p, r);
+        panel_title(&p, r, "PROJET OUVERT", "");
+        let (x0, x1) = (r.left() + 14.0, r.right() - 14.0);
         let w = x1 - x0;
+        let mut y = r.top() + HEAD - 2.0;
         let ew = largeur(&p, &self.etat_projet(true).2, &FontId::new(13.0, strong())) + 18.0;
         self.champ_nom(ui, Rect::from_min_size(pos2(x0, y), vec2(w - ew - 14.0, 40.0)), actions);
         let g = Rect::from_min_size(pos2(x1 - ew, y), vec2(ew, 40.0));
         self.etat_dessine(&p, g.left(), g.center().y, true);
         ui.interact(g, egui::Id::unique("projet_etat_b"), Sense::hover()).hint(self.etat_aide());
-        y += 40.0 + 14.0;
-        let demi = (w - 10.0) / 2.0;
-        let deux = |ui: &mut egui::Ui, k: usize, y: f32, h: f32, t: &str, aide: &str, on: bool| {
-            let b = Rect::from_min_size(pos2(x0 + k as f32 * (demi + 10.0), y), vec2(demi, h));
-            dark_button(ui, b, egui::Id::unique(("projet_b", t.split(' ').next().unwrap_or(t).to_string())), t, on, 12.0).hint(aide).clicked() && on
+        y += 40.0 + 12.0;
+
+        // Au pied : où est le fichier, et ce qu'on peut en faire.
+        let demi = (w - 8.0) / 2.0;
+        let bas = r.bottom() - 14.0;
+        let deux = |ui: &mut egui::Ui, k: usize, l: usize, t: &str, aide: &str, on: bool| {
+            let b = Rect::from_min_size(pos2(x0 + k as f32 * (demi + 8.0), bas - 34.0 - (1 - l) as f32 * 42.0), vec2(demi, 34.0));
+            dark_button(ui, b, egui::Id::unique(("projet_b", t.split(' ').next().unwrap_or(t).to_string())), t, on, 13.0).hint(aide).clicked() && on
         };
-        if deux(ui, 0, y, 36.0, "ENREGISTRER SOUS…", "Continuer dans un autre fichier ; celui-ci reste comme il est", true) {
+        if deux(ui, 0, 0, "ENREGISTRER SOUS…", "Continuer dans un autre fichier ; celui-ci reste comme il est", true) {
             self.bouton_projet(2);
         }
-        if deux(ui, 1, y, 36.0, "EXPORTER…", "Donner une copie : ton projet ouvert ne change pas", true) {
+        if deux(ui, 1, 0, "EXPORTER…", "Donner une copie : ton projet ouvert ne change pas", true) {
             self.bouton_projet(3);
         }
-        y += 36.0 + 14.0;
-        let titre = |y: f32, t: &str| section(&p, Rect::from_min_size(pos2(x0, y), vec2(w, 24.0)), t, "");
-        titre(y, "CONTENU");
-        y += 24.0;
-        let c = self.rack.fiche_projet();
-        let racks = match c.entrees {
-            0 => format!("{}, sans entrée", c.racks),
-            n => format!("{}, dont {n} avec une entrée", c.racks),
-        };
-        let nombre = |n: usize, aucun: &str| if n == 0 { aucun.to_string() } else { n.to_string() };
-        for (k, v) in [("Racks", racks), ("Plugins", nombre(c.plugins, "aucun")), ("Scènes", nombre(c.scenes, "aucune")), ("MIDI", assignations(c.midi))] {
-            p.text(pos2(x0, y + 17.0), Align2::LEFT_CENTER, k, regular(14.0), SUB);
-            let f = FontId::new(14.0, strong());
-            p.text(pos2(x0 + 144.0, y + 17.0), Align2::LEFT_CENTER, fit(&p, &v, &f, w - 144.0), f, ua::INK_D);
-            p.rect_filled(Rect::from_min_size(pos2(x0, y + 33.0), vec2(w, 1.0)), 0.0, hex(0x26282B));
-            y += 34.0;
+        if deux(ui, 0, 1, "MONTRER LE DOSSIER", "Montrer le fichier du projet ouvert", true) {
+            self.montrer_projet();
         }
-        y += 14.0;
-        titre(y, "FICHIER");
-        y += 24.0 + 10.0;
+        let retour = self.texte_retour();
+        // L'heure, si elle tient dans le bouton ; elle est toujours dans l'aide et dans la question posée.
+        let t = retour.as_ref().map(|t| t.to_uppercase()).filter(|t| largeur(&p, t, &caps(13.0)) < demi - 16.0).unwrap_or("REVENIR À L'OUVERTURE…".into());
+        let aide = retour.as_ref().map_or("L'état de l'ouverture n'a pas pu être gardé".to_string(), |t| format!("{} Le projet redevient comme à ce moment-là (une confirmation est demandée)", t.replace('…', ".")));
+        if deux(ui, 1, 1, &t, &aide, retour.is_some()) {
+            self.projets.revenir = true;
+        }
+        let yf = bas - 76.0 - 10.0 - 20.0;
         if let Some(o) = &self.rack.session.projet {
             let f = regular(14.0);
             let mut m = chemin_lisible(&o.fichier, dirs::document_dir().as_deref());
@@ -912,84 +941,140 @@ impl App {
                     m.insert(1, "…".into());
                 }
             }
-            p.text(pos2(x0, y + 10.0), Align2::LEFT_CENTER, fit(&p, &m.join(" › "), &f, w), f, SOFT);
-            ui.interact(Rect::from_min_size(pos2(x0, y), vec2(w, 20.0)), egui::Id::unique("projet_chemin"), Sense::hover()).hint(o.fichier.display().to_string());
+            p.text(pos2(x0, yf + 10.0), Align2::LEFT_CENTER, fit(&p, &m.join(" › "), &f, w), f, SOFT);
+            ui.interact(Rect::from_min_size(pos2(x0, yf), vec2(w, 20.0)), egui::Id::unique("projet_chemin"), Sense::hover()).hint(o.fichier.display().to_string());
         }
-        y += 20.0 + 10.0;
-        if deux(ui, 0, y, 34.0, "MONTRER LE DOSSIER", "Montrer le fichier du projet ouvert", true) {
-            self.montrer_projet();
+        self.carte_contenu(ui, Rect::from_min_max(pos2(x0, y), pos2(x1, yf - 10.0)));
+    }
+
+    /// Les racks et les scènes du projet ouvert, par leur nom ; un clic sur un rack l'ouvre.
+    fn carte_contenu(&mut self, ui: &mut egui::Ui, r: Rect) {
+        let p = ui.painter().with_clip_rect(r.expand(2.0));
+        let c = self.rack.fiche_projet();
+        let (nr, ns) = (self.rack.session.racks.len(), self.rack.session.snapshots.len());
+        let z = contenu(r.height(), nr, ns);
+        let col = (r.width() - 8.0) / 2.0;
+        let titre = |y: f32, t: &str, n: usize, droite: String| {
+            let a = p.text(pos2(r.left(), y + TITRE / 2.0 - 2.0), Align2::LEFT_CENTER, t, caps(13.0), ua::SOFT);
+            p.text(pos2(a.right() + 8.0, a.center().y), Align2::LEFT_CENTER, n.to_string(), caps(13.0), ua::SOFT);
+            p.text(pos2(r.right(), a.center().y), Align2::RIGHT_CENTER, droite, regular(13.0), ua::SOFT);
+        };
+        // Place de la case `i` ; la dernière dit combien il en reste.
+        let case = |y: f32, h: f32, i: usize| Rect::from_min_size(pos2(r.left() + (i % 2) as f32 * (col + 8.0), y + (i / 2) as f32 * h), vec2(col, h - 4.0));
+        let montrees = |n: usize, lignes: usize| if n > lignes * 2 { (lignes * 2).saturating_sub(1) } else { n };
+
+        titre(r.top(), "RACKS", nr, compte(c.plugins, "plugin", "aucun"));
+        let y = r.top() + TITRE;
+        let vus = montrees(nr, z.rack.1);
+        let mut va = None;
+        for k in 0..vus {
+            let cfg = &self.rack.session.racks[k];
+            let n = self.rack.chains[k].plugins.len();
+            let b = case(y, z.rack.0, k);
+            let resp = ui.interact(b, egui::Id::unique(("projet_rack", self.rack.chains[k].id)), Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Rack {}", cfg.name)));
+            rack_plate(&p, b, &cfg.name, rack_color(cfg.color), &if n == 0 { "vide".into() } else { compte(n, "plugin", "") }, resp.hovered());
+            if resp.hint(format!("{} · clic : ouvrir ce rack", cfg.name)).clicked() {
+                va = Some(k);
+            }
         }
-        let retour = self.texte_retour();
-        let t = retour.as_ref().map_or("REVENIR À L'OUVERTURE…".into(), |t| t.to_uppercase());
-        let aide = if retour.is_some() { "Le projet redevient comme quand tu l'as ouvert (une confirmation est demandée)" } else { "L'état de l'ouverture n'a pas pu être gardé" };
-        if deux(ui, 1, y, 34.0, &t, aide, retour.is_some()) {
-            self.projets.revenir = true;
+        let reste = |b: Rect, n: usize| p.text(pos2(b.left() + 15.0, b.center().y), Align2::LEFT_CENTER, format!("+ {n} autres"), FontId::new(14.0, strong()), ua::SOFT);
+        if vus < nr {
+            reste(case(y, z.rack.0, vus), nr - vus);
+        }
+
+        let y = y + z.rack.0 * z.rack.1 as f32 + ENTRE;
+        titre(y, "SCÈNES", ns, if c.midi > 0 { format!("MIDI : {}", assignations(c.midi)) } else { String::new() });
+        let y = y + TITRE;
+        if ns == 0 {
+            p.text(pos2(r.left(), y + 11.0), Align2::LEFT_CENTER, "Aucune scène dans ce projet", regular(14.0), SOFT);
+        }
+        let vues = montrees(ns, z.scene.1);
+        for (i, s) in self.rack.session.snapshots.iter().take(vues).enumerate() {
+            let b = case(y, z.scene.0, i);
+            p.text(pos2(b.left() + 22.0, b.center().y), Align2::RIGHT_CENTER, (i + 1).to_string(), FontId::new(14.0, strong()), ua::SOFT);
+            let f = FontId::new(14.0, strong());
+            p.text(pos2(b.left() + 32.0, b.center().y), Align2::LEFT_CENTER, fit(&p, &s.name, &f, b.width() - 36.0), f, ua::INK_D);
+        }
+        if vues < ns {
+            reste(case(y, z.scene.0, vues), ns - vues);
+        }
+        if let Some(k) = va {
+            self.rack.set_current(k);
+            self.view = View::Rack;
         }
     }
 
     fn carte_liste(&mut self, ui: &mut egui::Ui, r: Rect) {
         let lignes = self.mes_projets();
         let p = ui.painter().clone();
-        let y = card(&p, r, "Mes projets", &lignes.len().to_string(), 16.0);
-        let (x0, w) = (r.left() + 18.0, r.width() - 36.0);
-        if dark_button(ui, Rect::from_min_size(pos2(x0, y), vec2(160.0, 36.0)), egui::Id::unique("projet_b_nouveau"), "NOUVEAU…", true, 12.0)
-            .hint("Un projet vide, ou une copie de celui-ci")
-            .clicked()
-        {
-            self.bouton_projet(0);
+        ua::dark_panel(&p, r);
+        panel_title(&p, r, "MES PROJETS", &lignes.len().to_string());
+        let mut x = r.right() - 10.0;
+        for (i, t, w, id, aide) in [
+            (1, "OUVRIR UN FICHIER…", 176.0, "projet_b_ouvrir", "Ouvrir un fichier projet, sur une clé par exemple"),
+            (0, "NOUVEAU…", 108.0, "projet_b_nouveau", "Un projet vide, ou une copie de celui-ci"),
+        ] {
+            let b = Rect::from_min_size(pos2(x - w, r.top() + 8.0), vec2(w, 30.0));
+            if dark_button(ui, b, egui::Id::unique(id), t, true, 13.0).hint(aide).clicked() {
+                self.bouton_projet(i);
+            }
+            x -= w + 8.0;
         }
-        if dark_button(ui, Rect::from_min_size(pos2(x0 + 170.0, y), vec2(200.0, 36.0)), egui::Id::unique("projet_b_ouvrir"), "OUVRIR UN FICHIER…", true, 12.0)
-            .hint("Ouvrir un fichier projet, sur une clé par exemple")
-            .clicked()
-        {
-            self.bouton_projet(1);
-        }
-        let zone = Rect::from_min_max(pos2(x0, y + 36.0 + 14.0), pos2(x0 + w, r.bottom() - 14.0));
-        ui.scope_builder(UiBuilder::new().max_rect(zone), |ui| {
-            egui::ScrollArea::vertical().id_salt("projet_liste_b").auto_shrink([false, false]).show(ui, |ui| {
-                let (z, _) = ui.allocate_exact_size(vec2(ui.available_width(), lignes.len() as f32 * 66.0 - 8.0), Sense::hover());
+        let zone = Rect::from_min_max(pos2(r.left() + 10.0, r.top() + HEAD), pos2(r.right() - 10.0, r.bottom() - 10.0));
+        const PAS: f32 = 64.0;
+        let haut = lignes.len() as f32 * PAS - 6.0;
+        let seul = lignes.len() < 2;
+        let out = ui.scope_builder(UiBuilder::new().max_rect(zone), |ui| {
+            egui::ScrollArea::vertical().id_salt("projet_liste_b").auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+                let (z, _) = ui.allocate_exact_size(vec2(ui.available_width(), haut), Sense::hover());
                 for (i, (l, ouvert)) in lignes.iter().enumerate() {
-                    self.ligne_b(ui, Rect::from_min_size(pos2(z.left(), z.top() + i as f32 * 66.0), vec2(z.width(), 58.0)), l, *ouvert);
+                    self.ligne_b(ui, Rect::from_min_size(pos2(z.left(), z.top() + i as f32 * PAS), vec2(z.width(), PAS - 6.0)), l, *ouvert);
                 }
-            });
+            })
         });
+        let track = Rect::from_min_max(pos2(r.right() - 7.0, zone.top()), pos2(r.right() - 3.0, zone.bottom()));
+        ua::scroll_mark(&p, track, out.inner.state.clamped_offset().y, zone.height(), haut);
+        if seul {
+            let c = pos2(zone.center().x, zone.top() + haut + (zone.height() - haut) * 0.45);
+            p.text(c, Align2::CENTER_CENTER, "Un projet par concert, par groupe, par stream", FontId::new(18.0, strong()), ua::INK_D);
+            p.text(c + vec2(0.0, 26.0), Align2::CENTER_CENTER, "NOUVEAU… en crée un autre : il s'ajoute à cette liste.", regular(14.0), SOFT);
+        }
     }
 
     fn ligne_b(&mut self, ui: &mut egui::Ui, r: Rect, l: &Ligne, ouvert: bool) {
         let p = ui.painter().clone();
-        p.rect_filled(r, 5.0, hex(0x1B1C1F));
-        if ouvert {
-            p.rect_stroke(r, 5.0, Stroke::new(2.0, LIT), StrokeKind::Inside);
-        }
+        p.rect_filled(r, 5.0, hex(0x1E2023));
+        p.rect_stroke(r, 5.0, if ouvert { Stroke::new(2.0, LIT) } else { Stroke::new(1.0, EDGE) }, StrokeKind::Inside);
         let id = l.fichier.to_string_lossy().into_owned();
         let cy = r.center().y;
         // Fenêtre étroite : la date passe sous le nom.
         let large = r.width() >= 640.0;
-        let bw = if large { 250.0 } else { 220.0 };
-        let droite = r.right() - 14.0;
-        let gauche = droite - bw;
+        let (bo, br) = if large { (120.0, 110.0) } else { (92.0, 96.0) };
+        let droite = r.right() - 10.0;
+        let gauche = droite - bo - br - 8.0;
         let mut fin = gauche - 16.0;
         let g = regular(13.0);
         if large {
-            fin -= 140.0;
+            fin -= 130.0;
             p.text(pos2(fin, cy), Align2::LEFT_CENTER, quand(l.date), g.clone(), SUB);
             fin -= 16.0;
         }
         let x = r.left() + 14.0;
-        let f = FontId::new(16.0, strong());
-        p.text(pos2(x, r.top() + 20.0), Align2::LEFT_CENTER, fit(&p, &l.nom, &f, fin - x), f, LIT);
+        let f = FontId::new(17.0, strong());
+        p.text(pos2(x, r.top() + 19.0), Align2::LEFT_CENTER, fit(&p, &l.nom, &f, fin - x), f, LIT);
         let sous = if large { resume(l.fiche.as_ref()) } else { format!("{} · {}", resume(l.fiche.as_ref()), quand(l.date)) };
-        p.text(pos2(x, r.top() + 40.0), Align2::LEFT_CENTER, fit(&p, &sous, &g, fin - x), g, if l.fiche.is_some() { SUB } else { ua::AMBER });
+        p.text(pos2(x, r.bottom() - 17.0), Align2::LEFT_CENTER, fit(&p, &sous, &g, fin - x), g, if l.fiche.is_some() { SUB } else { ua::AMBER });
         if ouvert {
-            p.text(pos2(droite, cy), Align2::RIGHT_CENTER, "OUVERT", caps(12.0), ua::GREEN);
+            ouvert_tag(&p, droite, cy);
             return;
         }
-        let b = Rect::from_min_max(pos2(droite - 110.0, cy - 16.0), pos2(droite, cy + 16.0));
-        let a = Rect::from_min_max(pos2(gauche, cy - 16.0), pos2(b.left() - 8.0, cy + 16.0));
-        if dark_button(ui, a, egui::Id::unique(("projet_ouvrir", &id)), "OUVRIR", true, 12.0).hint(format!("Ouvrir « {} »", l.nom)).clicked() {
+        let a = Rect::from_min_size(pos2(gauche, cy - 16.0), vec2(bo, 32.0));
+        let b = Rect::from_min_size(pos2(droite - br, cy - 16.0), vec2(br, 32.0));
+        if dark_button(ui, a, egui::Id::unique(("projet_ouvrir", &id)), "OUVRIR", true, 13.0).hint(format!("Ouvrir « {} »", l.nom)).clicked() {
             self.lire_projet(l.fichier.clone());
         }
-        if ua::button_ink(ui, b, egui::Id::unique(("projet_retirer", &id)), "RETIRER…", REMOVE_INK, 12.0)
+        if ua::button_ink(ui, b, egui::Id::unique(("projet_retirer", &id)), "RETIRER…", REMOVE_INK, 13.0)
             .hint(format!("Retirer « {} » : son fichier part à la corbeille (une confirmation est demandée)", l.nom))
             .clicked()
         {
@@ -1007,8 +1092,8 @@ impl App {
 
         if let Some(mut n) = self.projets.nouveau.take() {
             let permis = !n.nom.trim().is_empty();
-            let rep = fenetre(ctx, "nouveau", "Nouveau projet", Oui("CRÉER", ua::GREEN, GREEN_INK, 130.0), permis, |ui| {
-                ui.label(RichText::new("NOM").font(caps(11.0)).color(GREY));
+            let rep = fenetre(ctx, "nouveau", "Nouveau projet", Oui("CRÉER", LIT, LIT_INK, 130.0), permis, |ui| {
+                ui.label(RichText::new("NOM").font(caps(13.0)).color(GREY));
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
                 let id = egui::Id::unique("projet_nouveau_nom");
                 let resp = champ(ui, r, &mut n.nom, id);
@@ -1019,7 +1104,7 @@ impl App {
                     s.store(ui.ctx(), id);
                 }
                 ui.add_space(4.0);
-                ui.label(RichText::new("DÉPART").font(caps(11.0)).color(GREY));
+                ui.label(RichText::new("DÉPART").font(caps(13.0)).color(GREY));
                 if depart(ui, "vide", !n.copie, "Vide", "8 racks sans entrée, aucune scène") {
                     n.copie = false;
                 }
@@ -1122,6 +1207,25 @@ mod tests {
     use super::*;
     use crate::session::{RackConfig, SlotConfig};
     use crate::vst::essai;
+
+    /// Aux trois tailles, avec et sans bandeau : les racks et les scènes tiennent dans la carte ;
+    /// huit racks et six scènes se lisent tous.
+    #[test]
+    fn the_open_project_shows_its_racks_and_scenes() {
+        // Fenêtre 1200×640 avec le bandeau, puis de plus en plus grande.
+        for place in [262.0f32, 322.0, 402.0, 602.0, 700.0] {
+            for (racks, scenes) in [(1, 0), (8, 6), (8, 1), (16, 12), (32, 60), (2, 40)] {
+                let c = contenu(place, racks, scenes);
+                let pris = 2.0 * TITRE + ENTRE + c.rack.0 * c.rack.1 as f32 + c.scene.0 * c.scene.1 as f32;
+                assert!(pris <= place + 0.5, "{place} {racks}/{scenes} : {c:?} prend {pris}");
+                assert!(c.rack.0 >= 32.0 && c.rack.1 >= racks.div_ceil(2).min(4), "{place} {racks}/{scenes} : {c:?}");
+                assert!(c.scene.0 >= 24.0 && c.scene.1 >= 1, "{place} {racks}/{scenes} : {c:?}");
+                if racks <= 8 && scenes <= 6 {
+                    assert!(c.rack.1 * 2 >= racks && c.scene.1 * 2 >= scenes, "{place} : tout se lit, {c:?}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn counts_read_well() {

@@ -1,28 +1,62 @@
-//! Page Réglages façon UA (planche 14 validée le 21/12) : la carte son à gauche ; à droite
-//! l'affichage (le haut de la Console), les plugins, le renvoi vers la page MIDI et le diagnostic.
-//! Mêmes réglages et mêmes mots que l'ancienne fenêtre « Réglages audio ».
+//! Page Réglages : une partie à la fois, choisie dans le menu de gauche (carte son, affichage,
+//! plugins, diagnostic), chacune entière à l'écran, sans défiler.
 
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Painter, Rect, Sense, Stroke, UiBuilder};
 
-use super::baie::{dark_button, regular, section, SEC_INK};
+use super::baie::{dark_button, panel_title, rack_plate, regular, HEAD, SEC_INK};
 use super::console::{Menu, LIT, LIT_INK, NAV_W};
 use super::racks::fit;
 use super::routage::{menu_row, para};
+use super::scenes::REMOVE_INK;
 use super::ua::{self, caps, hex, Label};
 use super::{Action, App, View};
 use crate::session::{config_dir, ConsoleTop};
-use crate::ui::theme::strong;
+use crate::ui::theme::{rack_color, strong};
 use crate::ui::widgets::{Hint, MeterState};
 
-const GAP: f32 = 12.0;
 const SOFT: Color32 = hex(0xC9CBCF);
-const SUB: Color32 = hex(0x9A9DA3);
-/// En dessous, la page défile.
-const MIN_H: f32 = 880.0;
-/// Hauteur la plus petite de la carte Diagnostic (avec quelques lignes du journal).
-const DIAG_MIN_H: f32 = 250.0;
-const LABEL_W: f32 = 170.0;
-const FIELD_H: f32 = 34.0;
+const EDGE: Color32 = hex(0x3A3D42);
+const TILE: Color32 = hex(0x1E2023);
+/// Nom d'un réglage, à gauche de sa valeur.
+const LABEL_W: f32 = 92.0;
+
+/// Parties de la page, dans l'ordre du menu de gauche.
+const CARTE: usize = 0;
+const AFFICHAGE: usize = 1;
+const PLUGINS: usize = 2;
+
+/// Mesures de la carte « Carte son » : hauteur d'un champ, écart entre les lignes, bouton du bas.
+#[derive(Clone, Copy, Debug)]
+struct Fiche {
+    champ: f32,
+    ecart: f32,
+    bouton: f32,
+}
+
+impl Fiche {
+    /// `h` : hauteur du panneau ; `etat` : bloc d'état ; `note` : phrase sous le pilote.
+    fn of(h: f32, etat: f32, note: f32) -> Fiche {
+        let mesure = |k: f32| Fiche { champ: 30.0 + 10.0 * k, ecart: 6.0 + 10.0 * k, bouton: 36.0 + 8.0 * k };
+        let (serre, ample) = (mesure(0.0).total(etat, note), mesure(1.0).total(etat, note));
+        mesure(((h - serre) / (ample - serre)).clamp(0.0, 1.0))
+    }
+    /// Tout ce qui est posé dans le panneau : l'état, cinq champs, la phrase, l'interrupteur, le bouton.
+    fn total(self, etat: f32, note: f32) -> f32 {
+        HEAD - 2.0 + etat + note + 5.0 * self.champ + 24.0 + self.bouton + 7.0 * self.ecart + 14.0
+    }
+}
+
+/// Partie Affichage : hauteur du panneau du haut, et de la petite console dessinée dans chaque choix.
+fn affichage(h: f32, w: f32, sub: f32) -> (f32, f32) {
+    let autour = HEAD + CHOIX + sub + 12.0;
+    let large = (w - 28.0 - 24.0) / 3.0 - 24.0;
+    let mini = (h - 12.0 - RACKS_H - autour).min(large * 0.45);
+    (autour + mini, mini)
+}
+/// Autour de la petite console dans un choix : marges, nom.
+const CHOIX: f32 = 12.0 + 12.0 + 20.0 + 8.0 + 14.0;
+/// Le panneau des racks : titre, boutons, phrase.
+const RACKS_H: f32 = HEAD + 36.0 + 10.0 + 20.0 + 14.0;
 
 /// « 48 000 Hz », ou « Auto ».
 pub(super) fn hz_text(sr: u32) -> String {
@@ -45,10 +79,12 @@ pub(super) fn buffer_text(b: u32, sr: u32) -> String {
     }
 }
 
-/// Liste déroulante : un puits avec la valeur et une flèche.
-fn dropdown(ui: &mut egui::Ui, r: Rect, id: egui::Id, text: &str) -> egui::Response {
+/// Un réglage : son nom, puis un puits avec la valeur et une flèche.
+fn dropdown(ui: &mut egui::Ui, r: Rect, id: egui::Id, name: &str, text: &str) -> egui::Response {
     let resp = ui.interact(r, id, Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, format!("{name} : {text}")));
     let p = ui.painter();
+    p.text(pos2(r.left() - LABEL_W, r.center().y), Align2::LEFT_CENTER, name, regular(15.0), SOFT);
     ua::well(p, r, false);
     if resp.hovered() {
         p.rect_stroke(r, 3.0, Stroke::new(1.0, Color32::from_white_alpha(50)), egui::StrokeKind::Inside);
@@ -59,58 +95,28 @@ fn dropdown(ui: &mut egui::Ui, r: Rect, id: egui::Id, text: &str) -> egui::Respo
     resp
 }
 
-/// Fond d'une carte et son titre ; rend le haut du contenu.
-pub(super) fn card(p: &Painter, r: Rect, title: &str, right: &str, pad_top: f32) -> f32 {
-    ua::dark_panel(p, r);
-    let ty = r.top() + pad_top + 12.0;
-    let t = p.text(pos2(r.left() + 18.0, ty), Align2::LEFT_CENTER, title, FontId::new(20.0, strong()), LIT);
-    if !right.is_empty() {
-        let f = regular(13.0);
-        let w = r.right() - 18.0 - t.right() - 20.0;
-        p.text(pos2(r.right() - 18.0, ty + 2.0), Align2::RIGHT_CENTER, fit(p, right, &f, w), f, SEC_INK);
-    }
-    r.top() + pad_top + 24.0 + 14.0
-}
-
-/// Case à cocher verte et sa phrase.
-fn check_row(ui: &mut egui::Ui, r: Rect, id: egui::Id, on: bool, text: &str) -> egui::Response {
-    let resp = ui.interact(r, id, Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, text));
-    let p = ui.painter();
-    let b = Rect::from_min_size(pos2(r.left(), r.center().y - 10.0), vec2(20.0, 20.0));
-    if on {
-        p.rect_filled(b.expand(2.0), 6.0, ua::GREEN.gamma_multiply(0.18));
-        ua::vgrad_rounded(p, b, hex(0x3BE771), hex(0x1FB84E));
-        let c = b.center();
-        p.line_segment([c + vec2(-5.0, 0.0), c + vec2(-1.5, 4.0)], Stroke::new(2.4, hex(0x04140A)));
-        p.line_segment([c + vec2(-1.5, 4.0), c + vec2(5.5, -4.5)], Stroke::new(2.4, hex(0x04140A)));
-    } else {
-        p.rect_filled(b, 4.0, ua::WELL_BG);
-        p.rect_stroke(b, 4.0, Stroke::new(1.5, hex(0x6C7076)), egui::StrokeKind::Inside);
-    }
-    if resp.hovered() {
-        p.rect_stroke(b.expand(1.0), 5.0, Stroke::new(1.0, Color32::from_white_alpha(60)), egui::StrokeKind::Outside);
-    }
-    let f = regular(14.0);
-    p.text(pos2(b.right() + 10.0, r.center().y), Align2::LEFT_CENTER, fit(p, text, &f, r.right() - b.right() - 10.0), f, ua::INK_D);
-    resp
+/// Phrase à droite du titre d'un panneau, jusqu'à `x`.
+fn title_note(p: &Painter, r: Rect, x: f32, text: &str) {
+    let f = regular(13.0);
+    p.text(pos2(x, r.top() + HEAD / 2.0), Align2::RIGHT_CENTER, fit(p, text, &f, (x - r.left()) * 0.6), f, ua::SOFT);
 }
 
 /// Petite console dessinée, pour choisir le haut de la Console.
 fn mini_console(p: &Painter, r: Rect, kind: ConsoleTop) {
+    let k = r.height() / 92.0;
     p.rect_filled(r.expand(1.0), 5.0, Color32::BLACK);
     let mut body = r;
     if kind != ConsoleTop::Rien {
-        let top = Rect::from_min_size(r.min, vec2(r.width(), 16.0));
+        let top = Rect::from_min_size(r.min, vec2(r.width(), 16.0 * k));
         p.rect_filled(top, 0.0, ua::BAR_BG);
-        let inner = top.shrink(3.0);
+        let inner = top.shrink(3.0 * k);
         match kind {
             ConsoleTop::Scenes => {
-                let gw = 20.0;
-                let cw = (inner.width() - gw - 4.0 * 3.0) / 4.0;
+                let (gw, g) = (20.0 * k, 3.0 * k);
+                let cw = (inner.width() - gw - 4.0 * g) / 4.0;
                 let fills = [hex(0x232528), hex(0x3A3410), hex(0x2E3034), hex(0x2E3034)];
                 for (j, f) in fills.into_iter().enumerate() {
-                    let c = Rect::from_min_size(pos2(inner.left() + j as f32 * (cw + 3.0), inner.top()), vec2(cw, inner.height()));
+                    let c = Rect::from_min_size(pos2(inner.left() + j as f32 * (cw + g), inner.top()), vec2(cw, inner.height()));
                     p.rect_filled(c, 1.0, f);
                     if j == 1 {
                         p.rect_stroke(c, 1.0, Stroke::new(1.0, ua::YELLOW), egui::StrokeKind::Inside);
@@ -119,31 +125,31 @@ fn mini_console(p: &Painter, r: Rect, kind: ConsoleTop) {
                 p.rect_filled(Rect::from_min_max(pos2(inner.right() - gw, inner.top()), inner.max), 1.0, ua::GREEN);
             }
             _ => {
-                let mw = 56.0;
+                let mw = 56.0 * k;
                 let cols = [ua::RED, ua::YELLOW, ua::RED, hex(0x7C8086), ua::BAR_BG];
                 let cw = (inner.width() - mw) / cols.len() as f32;
                 for (j, c) in cols.into_iter().enumerate() {
                     let x = inner.left() + j as f32 * cw;
-                    p.rect_filled(Rect::from_min_size(pos2(x, inner.top() + 1.0), vec2(cw * 0.6, 2.0)), 0.0, hex(0x6F737A));
-                    p.rect_filled(Rect::from_min_size(pos2(x, inner.top() + 5.0), vec2(cw * 0.4, 3.0)), 0.0, c);
+                    p.rect_filled(Rect::from_min_size(pos2(x, inner.top() + k), vec2(cw * 0.6, 2.0 * k)), 0.0, hex(0x6F737A));
+                    p.rect_filled(Rect::from_min_size(pos2(x, inner.top() + 5.0 * k), vec2(cw * 0.4, 3.0 * k)), 0.0, c);
                 }
-                p.rect_filled(Rect::from_center_size(pos2(inner.right() - mw / 2.0, inner.center().y), vec2(30.0, 5.0)), 0.0, ua::YELLOW);
+                p.rect_filled(Rect::from_center_size(pos2(inner.right() - mw / 2.0, inner.center().y), vec2(30.0, 5.0) * k), 0.0, ua::YELLOW);
             }
         }
         body.min.y = top.bottom();
     }
     // Cinq tranches en argent, deux sorties, le maître.
-    let mw = 26.0;
-    let ow = 16.0;
+    let mw = 26.0 * k;
+    let ow = 16.0 * k;
     let sw = (body.width() - mw - 2.0 * ow) / 5.0;
     let colors = [ua::CYAN, ua::MAGENTA, ua::YELLOW, ua::GREEN, hex(0x2F6BFF)];
     for (j, c) in colors.into_iter().enumerate() {
         let s = Rect::from_min_size(pos2(body.left() + j as f32 * sw, body.top()), vec2(sw, body.height()));
         p.rect_filled(s, 0.0, hex(0xC4C7CB));
         p.line_segment([s.right_top(), s.right_bottom()], Stroke::new(1.0, hex(0x8A8D92)));
-        p.rect_filled(Rect::from_min_size(s.min, vec2(sw, 3.0)), 0.0, c);
-        let fh = (body.height() * 0.45).min(34.0);
-        p.rect_filled(Rect::from_min_size(pos2(s.center().x - 1.5, s.bottom() - 6.0 - fh), vec2(3.0, fh)), 1.0, hex(0x0D0E0F));
+        p.rect_filled(Rect::from_min_size(s.min, vec2(sw, 3.0 * k)), 0.0, c);
+        let fh = body.height() * 0.45;
+        p.rect_filled(Rect::from_min_size(pos2(s.center().x - 1.5 * k, s.bottom() - 6.0 * k - fh), vec2(3.0 * k, fh)), 1.0, hex(0x0D0E0F));
     }
     for j in 0..2 {
         let o = Rect::from_min_size(pos2(body.left() + 5.0 * sw + j as f32 * ow, body.top()), vec2(ow, body.height()));
@@ -157,16 +163,17 @@ fn mini_console(p: &Painter, r: Rect, kind: ConsoleTop) {
 fn channel_well(p: &Painter, well: Rect, states: &[MeterState], empty: &str, running: bool) {
     ua::well(p, well, false);
     if !running || states.is_empty() {
-        p.text(well.center(), Align2::CENTER_CENTER, empty, regular(13.0), SEC_INK);
+        let f = regular(15.0);
+        p.text(well.center(), Align2::CENTER_CENTER, fit(p, empty, &f, well.width() - 24.0), f, SOFT);
         return;
     }
     let inner = well.shrink2(vec2(14.0, 12.0));
-    let slot = (inner.width() / states.len() as f32).min(28.0);
-    let bw = (slot * 0.5).clamp(3.0, 14.0);
-    let small = slot < 22.0;
-    let num_h = if small { 14.0 } else { 18.0 };
+    // Peu de canaux : des barres larges, réparties sur toute la largeur.
+    let slot = (inner.width() / states.len() as f32).min(120.0);
+    let bw = (slot * 0.5).clamp(3.0, 26.0);
+    let num_h = 18.0;
     // Beaucoup de canaux : un numéro sur deux, sur quatre… pour rester lisible.
-    let step = [1, 2, 4, 8].into_iter().find(|s| slot * *s as f32 >= 16.0).unwrap_or(16);
+    let step = [1, 2, 4, 8].into_iter().find(|s| slot * *s as f32 >= 22.0).unwrap_or(16);
     for (c, m) in states.iter().enumerate() {
         let cx = inner.left() + slot * (c as f32 + 0.5);
         let bar = Rect::from_min_max(pos2(cx - bw / 2.0, inner.top()), pos2(cx + bw / 2.0, inner.bottom() - num_h - 4.0));
@@ -174,7 +181,7 @@ fn channel_well(p: &Painter, well: Rect, states: &[MeterState], empty: &str, run
         if c % step == 0 {
             // Le numéro suit le trait de crête : il ne clignote pas entre deux syllabes.
             let ink = if m.hold > -50.0 { LIT } else { SEC_INK };
-            p.text(pos2(cx, inner.bottom() - num_h / 2.0), Align2::CENTER_CENTER, (c + 1).to_string(), FontId::new(if small { 10.0 } else { 13.0 }, strong()), ink);
+            p.text(pos2(cx, inner.bottom() - num_h / 2.0), Align2::CENTER_CENTER, (c + 1).to_string(), FontId::new(if slot >= 40.0 { 15.0 } else { 13.0 }, strong()), ink);
         }
     }
 }
@@ -188,102 +195,112 @@ impl App {
         self.view = View::Settings;
     }
 
+    /// La même, sur la carte son : depuis le bandeau d'une panne.
+    pub(super) fn open_audio_settings(&mut self) {
+        self.settings_part = CARTE;
+        self.open_settings();
+    }
+
     pub(super) fn settings_page(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         if self.devices_host != self.draft.host {
             self.refresh_devices();
         }
         let area = ui.max_rect();
-        // Hauteur voulue par la colonne de droite à l'image précédente (le journal garde sa place).
-        let need_id = egui::Id::unique("reg_need_h");
-        let need = ui.ctx().data(|d| d.get_temp::<f32>(need_id)).unwrap_or(0.0);
-        let h = area.height().max(MIN_H).max(need).floor();
-        // Le menu reste en place ; seul le contenu défile quand la fenêtre est basse.
         let nav = Rect::from_min_size(area.min, vec2(NAV_W, area.height()));
-        self.ua_nav(ui, nav, actions, Menu::Pages);
-        let content = Rect::from_min_max(pos2(nav.right(), area.top()), area.max);
-        ui.scope_builder(UiBuilder::new().max_rect(content), |ui| {
-            egui::ScrollArea::vertical().id_salt("reg_v").auto_shrink([false, false]).show(ui, |ui| {
-                let (full, _) = ui.allocate_exact_size(vec2(content.width(), h), Sense::hover());
-                let rest = full.shrink(GAP);
-                let p = ui.painter().clone();
-                let t = p.text(pos2(rest.left() + 2.0, rest.top() + 20.0), Align2::LEFT_CENTER, "Réglages", FontId::new(26.0, strong()), LIT);
-                let f = regular(14.0);
-                p.text(
-                    pos2(t.right() + 16.0, rest.top() + 22.0),
-                    Align2::LEFT_CENTER,
-                    fit(&p, "La carte son, l'affichage, les plugins et l'aide en cas de souci", &f, rest.right() - t.right() - 18.0),
-                    f,
-                    SEC_INK,
-                );
-                let body = Rect::from_min_max(pos2(rest.left(), rest.top() + 34.0 + GAP), rest.max);
-                let lw = ((body.width() - GAP) * 0.5).clamp(460.0, 640.0);
-                let left = Rect::from_min_size(body.min, vec2(lw, body.height()));
-                let right = Rect::from_min_max(pos2(left.right() + GAP, body.top()), body.max);
-                // Bas de la fenêtre quand la page n'est pas défilée : les deux rangées de vumètres y tiennent si possible.
-                let fold = full.top() + area.height() - GAP;
-                let left_need = self.audio_card(ui, left, fold, actions);
-                let mut y = right.top();
-                y += self.display_card(ui, right.left(), y, right.width(), actions) + GAP;
-                y += self.plugins_card(ui, right.left(), y, right.width(), actions) + GAP;
-                y += self.midi_card(ui, right.left(), y, right.width()) + GAP;
-                ui.ctx().data_mut(|d| d.insert_temp(need_id, (y + DIAG_MIN_H).max(left_need) + GAP - full.top()));
-                self.diag_card(ui, Rect::from_min_max(pos2(right.left(), y), right.max));
-            });
-        });
+        self.ua_nav(ui, nav, actions, Menu::Settings);
+        let rest = Rect::from_min_max(pos2(nav.right(), area.top()), area.max);
+        let (pad, gap) = if rest.width() < 1282.0 || rest.height() < 730.0 { (10.0, 8.0) } else { (14.0, 12.0) };
+        let body = rest.shrink(pad);
+        // Deux panneaux côte à côte, celui de gauche entre `min` et `max`.
+        let split = |share: f32, min: f32, max: f32| {
+            let l = Rect::from_min_size(body.min, vec2((body.width() * share).clamp(min, max), body.height()));
+            (l, Rect::from_min_max(pos2(l.right() + gap, body.top()), body.max))
+        };
+        match self.settings_part {
+            CARTE => {
+                let (l, r) = split(0.42, 470.0, 620.0);
+                self.audio_card(ui, l, actions);
+                self.channels(ui, r, gap);
+            }
+            AFFICHAGE => self.display_part(ui, body, gap, actions),
+            PLUGINS => {
+                let (l, r) = split(0.5, 470.0, 760.0);
+                self.folders_card(ui, l, actions);
+                self.found_card(ui, r, actions);
+            }
+            _ => {
+                let (l, r) = split(0.46, 470.0, 760.0);
+                self.diag_card(ui, l);
+                self.journal_card(ui, r);
+            }
+        }
     }
 
     // -----------------------------------------------------------------------
     // Carte son
     // -----------------------------------------------------------------------
-    /// Renvoie le bas voulu de la carte, pour que les vumètres gardent une hauteur lisible.
-    fn audio_card(&mut self, ui: &mut egui::Ui, r: Rect, fold: f32, actions: &mut Vec<Action>) -> f32 {
+    fn audio_card(&mut self, ui: &mut egui::Ui, r: Rect, actions: &mut Vec<Action>) {
         let p = ui.painter().clone();
-        let running = self.rack.engine.running.as_ref().map(|n| (n.out_device.clone(), n.sample_rate, n.buffer));
-        let head = running.as_ref().map(|r| r.0.clone()).or_else(|| self.draft.output.clone()).unwrap_or_default();
-        let mut y = card(&p, r, "Carte son", &head, 16.0);
-        let x0 = r.left() + 18.0;
-        let x1 = r.right() - 18.0;
+        ua::dark_panel(&p, r);
+        panel_title(&p, r, "CARTE SON", "");
+        let ab = Rect::from_min_size(pos2(r.right() - 10.0 - 118.0, r.top() + 8.0), vec2(118.0, 30.0));
+        if dark_button(ui, ab, egui::Id::unique("reg_refresh"), "ACTUALISER", true, 13.0).hint("Relire les cartes son branchées").clicked() {
+            self.refresh_devices();
+        }
+        let (x0, x1) = (r.left() + 14.0, r.right() - 14.0);
         let w = x1 - x0;
 
-        // État de l'audio.
-        let sr = Rect::from_min_size(pos2(x0, y), vec2(w, 62.0));
+        // État de l'audio, avec toute l'explication en cas d'erreur.
+        let running = self.rack.engine.running.as_ref().map(|n| (n.out_device.clone(), n.sample_rate, n.buffer));
         let error = if running.is_none() { self.rack.engine.error.lock().clone() } else { None };
-        let (tint, title, sub) = match &running {
-            Some((_, rate, buf)) => {
+        let (title, sub) = match &running {
+            Some((dev, rate, buf)) => {
                 let b = match buf {
                     cpal::BufferSize::Fixed(b) => buffer_text(*b, *rate),
                     cpal::BufferSize::Default => "tampon du pilote".to_string(),
                 };
-                (Some(ua::GREEN), "Audio en marche", format!("{} · {b}", hz_text(*rate)))
+                (dev.clone(), format!("Audio en marche · {} · {b}", hz_text(*rate)))
             }
-            None => match &error {
-                Some(e) => (Some(ua::RED), "Audio arrêté", e.clone()),
-                None => (None, "Audio arrêté", "Choisis le pilote et la sortie, puis Appliquer et démarrer".to_string()),
-            },
+            None => ("Audio arrêté".to_string(), error.clone().unwrap_or_else(|| "Choisis le pilote et la sortie, puis Appliquer et démarrer".into())),
         };
-        match tint {
-            Some(c) => {
-                p.rect_filled(sr, 5.0, c.gamma_multiply(0.08));
-                p.rect_stroke(sr, 5.0, Stroke::new(1.0, c.gamma_multiply(0.4)), egui::StrokeKind::Inside);
-            }
-            None => {
-                p.rect_filled(sr, 5.0, hex(0x232528));
-                p.rect_stroke(sr, 5.0, Stroke::new(1.0, hex(0x3A3D42)), egui::StrokeKind::Inside);
-            }
-        }
-        ua::led(&p, pos2(sr.left() + 20.0, sr.center().y), 6.0, if running.is_some() { ua::GREEN } else { ua::RED }, true);
         let label = if running.is_some() { "ARRÊTER L'AUDIO" } else { "DÉMARRER L'AUDIO" };
-        let bw = p.layout_no_wrap(label.into(), caps(12.0), LIT_INK).size().x + 40.0;
-        let br = Rect::from_min_size(pos2(sr.right() - 14.0 - bw, sr.center().y - 17.0), vec2(bw, 34.0));
-        let tx = sr.left() + 38.0;
-        let tw = br.left() - 14.0 - tx;
-        p.text(pos2(tx, sr.center().y - 10.0), Align2::LEFT_CENTER, title, FontId::new(16.0, strong()), LIT);
-        let sf = regular(13.0);
-        p.text(pos2(tx, sr.center().y + 11.0), Align2::LEFT_CENTER, fit(&p, &sub, &sf, tw), sf, if error.is_some() { ua::RED_INK } else { SUB });
-        if let Some(e) = &error {
-            ui.interact(Rect::from_min_max(sr.min, pos2(br.left(), sr.bottom())), egui::Id::unique("reg_err"), Sense::hover()).hint(e.clone());
+        let bw = p.layout_no_wrap(label.into(), caps(13.0), LIT_INK).size().x + 28.0;
+        let g = p.layout_job({
+            let ink = if error.is_some() { ua::RED_INK } else { SEC_INK };
+            let mut job = egui::text::LayoutJob::simple(sub.clone(), regular(13.0), ink, w - 34.0 - 14.0 - bw - 12.0);
+            job.wrap.max_rows = 3;
+            job
+        });
+        let state_h = (g.size().y + 38.0).max(54.0);
+        let asio = self.draft.host.eq_ignore_ascii_case("asio");
+        // ASIO n'existe pas sur Mac.
+        let note = (!cfg!(target_os = "macos")).then(|| {
+            let t = if asio {
+                "Latence minimale. La fréquence et le tampon du pilote passent en priorité : règle-les aussi dans le panneau de ta carte."
+            } else if !self.hosts.iter().any(|h| h.eq_ignore_ascii_case("asio")) {
+                "Pilote ASIO non inclus dans cet exécutable."
+            } else {
+                "Si ta carte a un pilote ASIO, choisis-le : latence minimale."
+            };
+            para(&p, t, 13.0, ua::SOFT, w - LABEL_W)
+        });
+        let note_h = note.as_ref().map_or(0.0, |g| g.size().y + 4.0);
+        let z = Fiche::of(r.height(), state_h, note_h);
+
+        let mut y = r.top() + HEAD - 2.0;
+        let sr = Rect::from_min_size(pos2(x0, y), vec2(w, state_h));
+        p.rect_filled(sr, 5.0, TILE);
+        p.rect_stroke(sr, 5.0, Stroke::new(1.0, if error.is_some() { ua::RED } else { EDGE }), egui::StrokeKind::Inside);
+        ua::led(&p, pos2(sr.left() + 18.0, sr.top() + 19.0), 5.0, if running.is_some() { ua::GREEN } else { ua::RED }, true);
+        let br = Rect::from_min_size(pos2(sr.right() - 10.0 - bw, sr.center().y - 17.0), vec2(bw, 34.0));
+        let tf = FontId::new(16.0, strong());
+        p.text(pos2(sr.left() + 34.0, sr.top() + 18.0), Align2::LEFT_CENTER, fit(&p, &title, &tf, br.left() - 12.0 - sr.left() - 34.0), tf, LIT);
+        if g.elided {
+            // Encore trop long : le texte entier au survol, et dans le diagnostic.
+            ui.interact(Rect::from_min_max(sr.min, pos2(br.left(), sr.bottom())), egui::Id::unique("reg_err"), Sense::hover()).hint(sub);
         }
-        let bresp = dark_button(ui, br, egui::Id::unique("reg_run"), label, true, 12.0);
+        p.galley(pos2(sr.left() + 34.0, sr.top() + 31.0), g, SEC_INK);
+        let bresp = dark_button(ui, br, egui::Id::unique("reg_run"), label, true, 13.0);
         if running.is_some() {
             if bresp.hint("Arrêter le son (Rack Live ne redémarrera pas tout seul)").clicked() {
                 self.draft.autostart = false;
@@ -294,22 +311,14 @@ impl App {
             self.draft.autostart = true;
             actions.push(Action::StartAudio);
         }
-        y = sr.bottom() + 14.0;
+        y = sr.bottom() + z.ecart;
 
-        let fx = x0 + LABEL_W + 14.0;
+        let fx = x0 + LABEL_W;
         let fw = x1 - fx;
-        let kf = regular(14.0);
-        let field = |y: f32| Rect::from_min_size(pos2(fx, y), vec2(fw, FIELD_H));
-        let hint_below = |p: &Painter, y: f32, text: &str| -> f32 {
-            let g = para(p, text, 12.0, SEC_INK, fw);
-            let h = g.size().y;
-            p.galley(pos2(fx, y + FIELD_H + 8.0), g, SEC_INK);
-            FIELD_H + 8.0 + h + 14.0
-        };
+        let field = |y: f32| Rect::from_min_size(pos2(fx, y), vec2(fw, z.champ));
 
         // Pilote.
-        p.text(pos2(x0, y + FIELD_H / 2.0), Align2::LEFT_CENTER, "Pilote", kf.clone(), SOFT);
-        let resp = dropdown(ui, field(y), egui::Id::unique("reg_host"), &self.draft.host.clone());
+        let resp = dropdown(ui, field(y), egui::Id::unique("reg_host"), "Pilote", &self.draft.host.clone());
         let before = self.draft.host.clone();
         let hosts = self.hosts.clone();
         egui::Popup::menu(&resp).width(fw).show(|ui| {
@@ -325,20 +334,18 @@ impl App {
             self.draft.output = None;
             self.draft.input = Some(String::new());
         }
-        // ASIO n'existe pas sur Mac.
-        y += if cfg!(target_os = "macos") {
-            FIELD_H + 14.0
-        } else {
-            hint_below(&p, y, "ASIO : latence minimale ; la fréquence et le tampon du pilote passent en priorité (règle-les aussi dans le panneau de ta carte)")
-        };
+        y += z.champ;
+        if let Some(g) = note {
+            p.galley(pos2(fx, y + 4.0), g, ua::SOFT);
+            y += note_h;
+        }
+        y += z.ecart;
 
         let (ins, outs) = self.devices.clone();
-        let asio = self.draft.host.eq_ignore_ascii_case("asio");
 
         // Sortie.
-        p.text(pos2(x0, y + FIELD_H / 2.0), Align2::LEFT_CENTER, "Sortie", kf.clone(), SOFT);
         let shown = self.draft.output.clone().unwrap_or_else(|| if asio { "Choisir…".into() } else { "Par défaut".into() });
-        let resp = dropdown(ui, field(y), egui::Id::unique("reg_out"), &shown);
+        let resp = dropdown(ui, field(y), egui::Id::unique("reg_out"), "Sortie", &shown);
         let resp = if asio { resp.hint("Le pilote ASIO de ta carte : il sert aussi pour les entrées") } else { resp };
         let mut pick_out: Option<Option<String>> = None;
         egui::Popup::menu(&resp).width(fw).show(|ui| {
@@ -356,10 +363,9 @@ impl App {
         if let Some(o) = pick_out {
             self.draft.output = o;
         }
-        y += FIELD_H + 14.0;
+        y += z.champ + z.ecart;
 
         // Entrée.
-        p.text(pos2(x0, y + FIELD_H / 2.0), Align2::LEFT_CENTER, "Entrée", kf.clone(), SOFT);
         let mut pick_in: Option<Option<String>> = None;
         if asio {
             // Un seul pilote ASIO à la fois : l'entrée vient forcément du même pilote.
@@ -371,7 +377,7 @@ impl App {
                 (None, _) => "Entrées du pilote ASIO".to_string(),
             };
             let shown = if self.draft.input.is_some() { with.clone() } else { "Aucune".to_string() };
-            let resp = dropdown(ui, field(y), egui::Id::unique("reg_in"), &shown);
+            let resp = dropdown(ui, field(y), egui::Id::unique("reg_in"), "Entrée", &shown).hint("Utiliser les entrées du pilote ASIO choisi en sortie");
             egui::Popup::menu(&resp).width(fw).show(|ui| {
                 if menu_row(ui, &with, "") {
                     pick_in = Some(Some(String::new()));
@@ -380,17 +386,13 @@ impl App {
                     pick_in = Some(None);
                 }
             });
-            if let Some(i) = pick_in.take() {
-                self.draft.input = i;
-            }
-            y += hint_below(&p, y, "Utiliser les entrées du pilote ASIO choisi en sortie");
         } else {
             let shown = match self.draft.input.as_deref() {
                 None => "Aucune".to_string(),
                 Some("") => "Par défaut".to_string(),
                 Some(n) => n.to_string(),
             };
-            let resp = dropdown(ui, field(y), egui::Id::unique("reg_in"), &shown);
+            let resp = dropdown(ui, field(y), egui::Id::unique("reg_in"), "Entrée", &shown);
             egui::Popup::menu(&resp).width(fw).show(|ui| {
                 egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                     if menu_row(ui, "Aucune", "") {
@@ -406,15 +408,14 @@ impl App {
                     }
                 });
             });
-            if let Some(i) = pick_in {
-                self.draft.input = i;
-            }
-            y += FIELD_H + 14.0;
         }
+        if let Some(i) = pick_in {
+            self.draft.input = i;
+        }
+        y += z.champ + z.ecart;
 
         // Fréquence.
-        p.text(pos2(x0, y + FIELD_H / 2.0), Align2::LEFT_CENTER, "Fréquence", kf.clone(), SOFT);
-        let resp = dropdown(ui, field(y), egui::Id::unique("reg_sr"), &hz_text(self.draft.sample_rate));
+        let resp = dropdown(ui, field(y), egui::Id::unique("reg_sr"), "Fréquence", &hz_text(self.draft.sample_rate));
         egui::Popup::menu(&resp).width(fw).show(|ui| {
             for sr in [0, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 32_000] {
                 if menu_row(ui, &hz_text(sr), "") {
@@ -422,11 +423,10 @@ impl App {
                 }
             }
         });
-        y += FIELD_H + 14.0;
+        y += z.champ + z.ecart;
 
         // Tampon.
-        p.text(pos2(x0, y + FIELD_H / 2.0), Align2::LEFT_CENTER, "Tampon", kf, SOFT);
-        let resp = dropdown(ui, field(y), egui::Id::unique("reg_buf"), &buffer_text(self.draft.buffer, self.draft.sample_rate));
+        let resp = dropdown(ui, field(y), egui::Id::unique("reg_buf"), "Tampon", &buffer_text(self.draft.buffer, self.draft.sample_rate));
         let resp = resp.hint("Plus petit : moins de retard, mais plus de risque de coupures");
         egui::Popup::menu(&resp).width(fw).show(|ui| {
             for b in [0, 32, 64, 128, 256, 512, 1024, 2048] {
@@ -435,160 +435,132 @@ impl App {
                 }
             }
         });
-        y += FIELD_H + 14.0;
+        y += z.champ + z.ecart;
 
         // Démarrage automatique.
-        let cr = Rect::from_min_size(pos2(x0, y), vec2(w, 22.0));
-        if check_row(ui, cr, egui::Id::unique("reg_auto"), self.draft.autostart, "Démarrer l'audio automatiquement (et relancer après une coupure)").clicked() {
+        let auto = "Démarrer l'audio automatiquement";
+        let sw = ua::switch(ui, Rect::from_min_size(pos2(x0, y + 1.0), vec2(40.0, 22.0)), egui::Id::unique("reg_auto"), self.draft.autostart);
+        sw.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, self.draft.autostart, auto));
+        let t = p.text(pos2(x0 + 50.0, y + 12.0), Align2::LEFT_CENTER, auto, FontId::new(15.0, strong()), ua::INK_D);
+        let f = regular(13.0);
+        p.text(pos2(t.right() + 10.0, y + 12.0), Align2::LEFT_CENTER, fit(&p, "et après une coupure", &f, x1 - t.right() - 10.0), f, ua::SOFT);
+        if sw.hint("Au lancement de Rack Live, et de nouveau quand la carte son revient après une coupure").clicked() {
             self.draft.autostart = !self.draft.autostart;
         }
-        y += 22.0 + 14.0;
 
-        // Appliquer, actualiser.
-        let a = Rect::from_min_size(pos2(x0, y), vec2(210.0_f32.min(w * 0.45), 36.0));
-        if ua::button(ui, a, egui::Id::unique("reg_apply"), Label::Text("APPLIQUER ET DÉMARRER"), Some(LIT), LIT_INK, true, 12.0)
+        // Appliquer, au pied du panneau.
+        let a = Rect::from_min_max(pos2(x0, r.bottom() - 14.0 - z.bouton), pos2(x1, r.bottom() - 14.0));
+        if ua::button(ui, a, egui::Id::unique("reg_apply"), Label::Text("APPLIQUER ET DÉMARRER"), Some(LIT), LIT_INK, true, 15.0)
             .hint("Enregistrer ces réglages et (re)démarrer l'audio")
             .clicked()
         {
             actions.push(Action::ApplySettings(self.draft.clone()));
         }
-        let b = Rect::from_min_max(pos2(a.right() + 10.0, y), pos2((a.right() + 10.0 + 250.0).min(x1), y + 36.0));
-        if dark_button(ui, b, egui::Id::unique("reg_refresh"), "ACTUALISER LES PÉRIPHÉRIQUES", true, 12.0)
-            .hint("Relire les cartes son branchées")
-            .clicked()
-        {
-            self.refresh_devices();
-        }
-        y += 36.0;
-        if cfg!(windows) && !asio && !self.hosts.iter().any(|h| h.eq_ignore_ascii_case("asio")) {
-            p.text(pos2(x0, y + 14.0), Align2::LEFT_CENTER, "Pilote ASIO non inclus dans cet exécutable.", regular(12.0), SEC_INK);
-            y += 20.0;
-        }
-        y += 14.0;
-        p.line_segment([pos2(x0, y), pos2(x1, y)], Stroke::new(1.0, hex(0x3A3D42)));
-        y += 14.0;
+    }
 
-        // Signal reçu par canal.
-        section(&p, Rect::from_min_size(pos2(x0, y), vec2(w, 18.0)), "SIGNAL REÇU PAR CANAL", "");
-        let rf = FontId::new(12.0, strong());
-        p.text(pos2(x1 - 2.0, y + 9.0), Align2::RIGHT_CENTER, fit(&p, "Parle ou joue pour repérer le canal de ton micro", &rf, w * 0.55), rf, SEC_INK);
-        y += 18.0 + 10.0;
-        let note = para(&p, "Les canaux de chaque rack se choisissent dans la page Routing.", 13.0, SEC_INK, w);
-        // Deux puits de même hauteur : les entrées, puis les sorties.
-        const BETWEEN: f32 = 16.0 + 18.0 + 10.0;
-        const WELL_MIN: f32 = 110.0;
-        let foot = 14.0 + note.size().y + 16.0;
-        let wh = ((r.bottom().min(fold) - foot - BETWEEN - y) / 2.0).clamp(WELL_MIN, 170.0);
+    /// Signal de chaque canal de la carte : les entrées en haut, les sorties en bas.
+    fn channels(&mut self, ui: &mut egui::Ui, r: Rect, gap: f32) {
+        let p = ui.painter().clone();
+        let running = self.rack.engine.running.is_some();
         let stopped = "Démarre l'audio pour voir le signal de chaque canal";
-        let well = Rect::from_min_size(pos2(x0, y), vec2(w, wh));
-        channel_well(&p, well, &self.card_in, if running.is_some() { "Aucune entrée ouverte : choisis-en une ci-dessus" } else { stopped }, running.is_some());
-
-        let hy = well.bottom() + 16.0;
-        section(&p, Rect::from_min_size(pos2(x0, hy), vec2(w, 18.0)), "SIGNAL ENVOYÉ PAR CANAL", "");
-        let rf = FontId::new(12.0, strong());
-        p.text(pos2(x1 - 2.0, hy + 9.0), Align2::RIGHT_CENTER, fit(&p, "Sorties de la carte, après les volumes", &rf, w * 0.55), rf, SEC_INK);
-        let well2 = well.translate(vec2(0.0, wh + BETWEEN));
-        channel_well(&p, well2, &self.card_out, stopped, running.is_some());
-        p.galley(pos2(x0, well2.bottom() + 14.0), note, SEC_INK);
-        y + 2.0 * WELL_MIN + BETWEEN + foot
+        let h = (r.height() - gap) / 2.0;
+        for (i, (title, note, foot)) in [
+            ("SIGNAL REÇU PAR CANAL", "Parle ou joue pour repérer le canal de ton micro", "Les canaux de chaque rack se choisissent dans la page Routing."),
+            ("SIGNAL ENVOYÉ PAR CANAL", "Sorties de la carte, après les volumes", ""),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let q = Rect::from_min_size(pos2(r.left(), r.top() + i as f32 * (h + gap)), vec2(r.width(), h));
+            ua::dark_panel(&p, q);
+            panel_title(&p, q, title, "");
+            title_note(&p, q, q.right() - 14.0, note);
+            let foot_h = if foot.is_empty() { 0.0 } else { 24.0 };
+            let well = Rect::from_min_max(pos2(q.left() + 14.0, q.top() + HEAD - 2.0), pos2(q.right() - 14.0, q.bottom() - 14.0 - foot_h));
+            let (states, empty) = if i == 0 { (&self.card_in, "Aucune entrée ouverte : choisis-en une dans Entrée") } else { (&self.card_out, stopped) };
+            channel_well(&p, well, states, if running { empty } else { stopped }, running);
+            if !foot.is_empty() {
+                p.text(pos2(well.left(), q.bottom() - 19.0), Align2::LEFT_CENTER, foot, regular(13.0), ua::SOFT);
+            }
+        }
     }
 
     // -----------------------------------------------------------------------
-    // Affichage : le haut de la Console
+    // Affichage : le haut de la Console, le nombre de racks
     // -----------------------------------------------------------------------
-    fn display_card(&mut self, ui: &mut egui::Ui, x: f32, y: f32, w: f32, actions: &mut Vec<Action>) -> f32 {
+    fn display_part(&mut self, ui: &mut egui::Ui, body: Rect, gap: f32, actions: &mut Vec<Action>) {
         let p = ui.painter().clone();
         let choices = [
             (ConsoleTop::Scenes, "Scènes", "Le conducteur : passée, en cours, suivante. Un clic pour sauter, GO à droite.", "Le conducteur des scènes en haut de la Console ; la scène et GO quittent le maître"),
             (ConsoleTop::Etat, "État", "Au-dessus de chaque rack : CPU, retard ajouté, alertes. L'heure et la durée du concert.", "La bande d'état en haut de la Console (choix de départ)"),
             (ConsoleTop::Rien, "Rien", "Les faders prennent toute la hauteur.", "Rien en haut de la Console : les faders sont plus grands"),
         ];
-        let tw = (w - 36.0 - 2.0 * 12.0) / 3.0;
-        let subs: Vec<_> = choices.iter().map(|c| para(&p, c.2, 12.0, SUB, tw - 24.0)).collect();
+        let tw = (body.width() - 28.0 - 2.0 * 12.0) / 3.0;
+        let subs: Vec<_> = choices.iter().map(|c| para(&p, c.2, 14.0, SOFT, tw - 24.0)).collect();
         let sub_h = subs.iter().map(|g| g.size().y).fold(0.0, f32::max);
-        let th = 12.0 + 92.0 + 10.0 + 18.0 + 10.0 + sub_h + 12.0;
-        let n_racks = self.rack.chains.len();
-        let n_used = (0..n_racks).filter(|k| !self.rack.is_empty_rack(*k)).count();
-        let note_txt = if n_racks <= 1 {
-            "Il faut garder au moins un rack."
-        } else if n_used == n_racks {
-            "Tous les racks servent : choisis lequel retirer dans la Console."
-        } else {
-            "« − » et les raccourcis ne retirent que des racks vides, jamais un rack qui sert."
-        };
-        let note = para(&p, note_txt, 12.0, SUB, w - 36.0);
-        let racks_h = 22.0 + 16.0 + 10.0 + 34.0 + 10.0 + note.size().y;
-        let h = 16.0 + 24.0 + 14.0 + 16.0 + 10.0 + th + racks_h + 16.0;
-        let r = Rect::from_min_size(pos2(x, y), vec2(w, h));
-        let top = card(&p, r, "Affichage", "", 16.0);
-        let x0 = r.left() + 18.0;
-        section(&p, Rect::from_min_size(pos2(x0, top), vec2(w - 36.0, 16.0)), "EN HAUT DE LA CONSOLE", "");
-        let ty = top + 26.0;
+        let (top_h, mini_h) = affichage(body.height(), body.width(), sub_h);
+        let r = Rect::from_min_size(body.min, vec2(body.width(), top_h));
+        ua::dark_panel(&p, r);
+        panel_title(&p, r, "EN HAUT DE LA CONSOLE", "");
         let cur = self.rack.session.console_top;
         for (j, ((kind, label, _, hint), sub)) in choices.into_iter().zip(subs).enumerate() {
-            let tr = Rect::from_min_size(pos2(x0 + j as f32 * (tw + 12.0), ty), vec2(tw, th));
+            let tr = Rect::from_min_size(pos2(r.left() + 14.0 + j as f32 * (tw + 12.0), r.top() + HEAD - 2.0), vec2(tw, top_h - HEAD + 2.0 - 14.0));
             let resp = ui.interact(tr, egui::Id::unique(("reg_top", j)), Sense::click());
             let sel = cur == kind;
-            if sel {
-                p.rect_filled(tr.expand(4.0), 10.0, Color32::from_white_alpha(8));
-                ua::vgrad_rounded(&p, tr, hex(0x3A3D42), hex(0x2E3034));
-                p.rect_stroke(tr, 6.0, Stroke::new(2.0, LIT), egui::StrokeKind::Inside);
-            } else {
-                p.rect_filled(tr, 6.0, if resp.hovered() { hex(0x2A2C30) } else { hex(0x232528) });
-                p.rect_stroke(tr, 6.0, Stroke::new(1.0, hex(0x3A3D42)), egui::StrokeKind::Inside);
-            }
-            let mini = Rect::from_min_size(tr.min + vec2(12.0, 12.0), vec2(tw - 24.0, 92.0));
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, sel, label));
+            p.rect_filled(tr, 6.0, if resp.hovered() && !sel { hex(0x2A2C30) } else { TILE });
+            p.rect_stroke(tr, 6.0, if sel { Stroke::new(2.0, LIT) } else { Stroke::new(1.0, EDGE) }, egui::StrokeKind::Inside);
+            let mini = Rect::from_min_size(tr.min + vec2(12.0, 12.0), vec2(tw - 24.0, mini_h));
             mini_console(&p, mini, kind);
-            let ry = mini.bottom() + 10.0 + 9.0;
+            let ry = mini.bottom() + 12.0 + 10.0;
             let rc = pos2(tr.left() + 21.0, ry);
             if sel {
                 p.circle_filled(rc, 9.0, LIT);
                 p.circle_filled(rc, 4.0, hex(0x101113));
             } else {
-                p.circle_stroke(rc, 8.0, Stroke::new(2.0, hex(0x6C7076)));
+                p.circle_stroke(rc, 8.0, Stroke::new(2.0, hex(0x8C9096)));
             }
-            p.text(pos2(rc.x + 17.0, ry), Align2::LEFT_CENTER, label, FontId::new(15.0, strong()), LIT);
+            p.text(pos2(rc.x + 18.0, ry), Align2::LEFT_CENTER, label, FontId::new(17.0, strong()), LIT);
             if kind == ConsoleTop::Etat {
-                let cf = caps(11.0);
-                let cwid = p.layout_no_wrap("PAR DÉFAUT".into(), cf.clone(), SUB).size().x + 12.0;
-                let chip = Rect::from_min_size(pos2(tr.right() - 12.0 - cwid, ry - 9.0), vec2(cwid, 18.0));
-                if chip.left() > rc.x + 17.0 + 40.0 {
-                    p.rect_filled(chip, 3.0, hex(0x1B1C1E));
-                    p.text(chip.center(), Align2::CENTER_CENTER, "PAR DÉFAUT", cf, SUB);
-                }
+                p.text(pos2(tr.right() - 14.0, ry), Align2::RIGHT_CENTER, "Par défaut", regular(13.0), ua::SOFT);
             }
-            p.galley(pos2(tr.left() + 12.0, ry + 9.0 + 10.0), sub, SUB);
+            p.galley(pos2(tr.left() + 12.0, ry + 10.0 + 8.0), sub, SOFT);
             if resp.hint(hint).clicked() && !sel {
                 self.rack.session.console_top = kind;
                 self.rack.mark_dirty();
             }
         }
+        self.racks_card(ui, Rect::from_min_max(pos2(body.left(), r.bottom() + gap), body.max), actions);
+    }
 
-        // Nombre de racks du projet : « − nombre + », puis les raccourcis.
-        let sy = ty + th + 22.0;
-        section(&p, Rect::from_min_size(pos2(x0, sy), vec2(w - 36.0, 16.0)), "RACKS DANS LE PROJET", &format!("{n_used} UTILISÉ{}", if n_used > 1 { "S" } else { "" }));
-        let by = sy + 16.0 + 10.0;
+    /// Nombre de racks du projet : « − nombre + », les raccourcis, et les racks eux-mêmes.
+    fn racks_card(&mut self, ui: &mut egui::Ui, r: Rect, actions: &mut Vec<Action>) {
+        let p = ui.painter().clone();
+        ua::dark_panel(&p, r);
+        let n_racks = self.rack.chains.len();
+        let used: Vec<bool> = (0..n_racks).map(|k| !self.rack.is_empty_rack(k)).collect();
+        let n_used = used.iter().filter(|u| **u).count();
+        panel_title(&p, r, "RACKS DANS LE PROJET", "");
+        title_note(&p, r, r.right() - 14.0, &format!("{n_used} utilisé{} sur {n_racks}", if n_used > 1 { "s" } else { "" }));
+        let x0 = r.left() + 14.0;
+        let y = r.top() + HEAD - 2.0;
         let less = n_racks > 1 && n_used < n_racks;
-        let at = |x: f32, w: f32| Rect::from_min_size(pos2(x0 + x, by), vec2(w, 34.0));
+        let at = |x: f32, w: f32| Rect::from_min_size(pos2(x0 + x, y), vec2(w, 36.0));
         let hint = if less { "Un rack de moins : le dernier rack vide" } else if n_racks > 1 { "Tous les racks servent : choisis lequel retirer dans la Console" } else { "Il faut garder au moins un rack" };
-        if dark_button(ui, at(0.0, 40.0), egui::Id::unique("reg_racks_less"), "−", less, 18.0).hint(hint).clicked() && less {
+        if dark_button(ui, at(0.0, 48.0), egui::Id::unique("reg_racks_less"), "−", less, 20.0).hint(hint).clicked() && less {
             actions.push(Action::SetBaseRacks(n_racks - 1));
         }
-        let nb = at(48.0, 56.0);
+        let nb = at(56.0, 64.0);
         ua::well(&p, nb, false);
-        p.text(nb.center(), Align2::CENTER_CENTER, n_racks.to_string(), FontId::new(18.0, strong()), LIT);
+        p.text(nb.center(), Align2::CENTER_CENTER, n_racks.to_string(), FontId::new(20.0, strong()), LIT);
         let more = n_racks < crate::engine::MAX_RACKS;
         let hint = if more { "Un rack de plus : vide, sans entrée et éteint".to_string() } else { format!("{} racks au plus", crate::engine::MAX_RACKS) };
-        if dark_button(ui, at(112.0, 40.0), egui::Id::unique("reg_racks_more"), "+", more, 18.0).hint(hint).clicked() && more {
+        if dark_button(ui, at(128.0, 48.0), egui::Id::unique("reg_racks_more"), "+", more, 20.0).hint(hint).clicked() && more {
             actions.push(Action::SetBaseRacks(n_racks + 1));
         }
-        let choices = crate::session::RACK_CHOICES;
-        let sx = 112.0 + 40.0 + 20.0;
-        let bw = ((w - 36.0 - sx - (choices.len() - 1) as f32 * 8.0) / choices.len() as f32).min(48.0);
-        for (j, n) in choices.into_iter().enumerate() {
-            let br = at(sx + j as f32 * (bw + 8.0), bw);
+        let mut x = 128.0 + 48.0 + 24.0;
+        for n in crate::session::RACK_CHOICES {
             let on = n_racks == n;
-            let t = n.to_string();
             let hint = if on {
                 format!("Le projet a {n} racks")
             } else if n < n_racks {
@@ -596,102 +568,172 @@ impl App {
             } else {
                 format!("{n} racks : ceux ajoutés sont vides, sans entrée et éteints")
             };
-            if ua::button(ui, br, egui::Id::unique(("reg_racks", n)), Label::Text(&t), on.then_some(LIT), LIT_INK, true, 14.0).hint(hint).clicked() && !on {
+            if ua::button(ui, at(x, 56.0), egui::Id::unique(("reg_racks", n)), Label::Text(&n.to_string()), on.then_some(LIT), LIT_INK, true, 16.0).hint(hint).clicked() && !on {
                 actions.push(Action::SetBaseRacks(n));
             }
+            x += 56.0 + 8.0;
         }
-        p.galley(pos2(x0, by + 34.0 + 10.0), note, SUB);
-        h
+        let note = if n_racks <= 1 {
+            "Il faut garder au moins un rack."
+        } else if n_used == n_racks {
+            "Tous les racks servent : choisis lequel retirer dans la Console."
+        } else {
+            "« − » et les raccourcis ne retirent que des racks vides, jamais un rack qui sert."
+        };
+        let f = regular(14.0);
+        p.text(pos2(x0, y + 36.0 + 10.0 + 10.0), Align2::LEFT_CENTER, fit(&p, note, &f, r.width() - 28.0), f, SOFT);
+
+        // La place qui reste : les racks, pour voir lesquels sont vides.
+        let list = Rect::from_min_max(pos2(x0, r.top() + RACKS_H - 2.0), pos2(r.right() - 14.0, r.bottom() - 10.0));
+        let rows = (list.height() / 38.0).max(0.0) as usize;
+        let cols = (list.width() / 240.0) as usize;
+        if rows == 0 || rows * cols < n_racks {
+            return;
+        }
+        let cw = (list.width() - (cols - 1) as f32 * 8.0) / cols as f32;
+        for (k, cfg) in self.rack.session.racks.iter().enumerate().take(n_racks) {
+            let b = Rect::from_min_size(pos2(list.left() + (k % cols) as f32 * (cw + 8.0), list.top() + (k / cols) as f32 * 38.0), vec2(cw, 32.0));
+            rack_plate(&p, b, &cfg.name, rack_color(cfg.color), if used[k] { "utilisé" } else { "vide" }, false);
+            if !used[k] {
+                p.rect_filled(b, 4.0, Color32::from_black_alpha(70));
+            }
+        }
     }
 
     // -----------------------------------------------------------------------
     // Plugins
     // -----------------------------------------------------------------------
-    fn plugins_card(&mut self, ui: &mut egui::Ui, x: f32, y: f32, w: f32, actions: &mut Vec<Action>) -> f32 {
+    /// Dossiers où Rack Live cherche les plugins.
+    fn folders_card(&mut self, ui: &mut egui::Ui, r: Rect, actions: &mut Vec<Action>) {
         let p = ui.painter().clone();
-        let iw = w - 36.0;
-        let note = para(&p, "Le dossier VST3 commun de Windows est toujours lu. Les plugins VST2 (.dll) et 32 bits ne sont pas pris en charge.", 13.0, SEC_INK, iw);
-        let paths = self.rack.session.extra_vst3_paths.clone();
-        let h = 16.0 + 24.0 + 14.0 + 16.0 + 8.0 + paths.len() as f32 * (38.0 + 8.0) + FIELD_H + 14.0 + note.size().y + 16.0;
-        let r = Rect::from_min_size(pos2(x, y), vec2(w, h));
-        let mut yy = card(&p, r, "Plugins", "", 16.0);
-        let x0 = r.left() + 18.0;
-        let x1 = r.right() - 18.0;
-        section(&p, Rect::from_min_size(pos2(x0, yy), vec2(iw, 16.0)), "DOSSIERS VST3 SUPPLÉMENTAIRES", "");
-        yy += 24.0;
-        let mut remove = None;
-        for (k, path) in paths.iter().enumerate() {
-            let rr = Rect::from_min_size(pos2(x0, yy), vec2(iw, 38.0));
-            ua::well(&p, rr, false);
-            let xr = Rect::from_center_size(pos2(rr.right() - 18.0, rr.center().y), vec2(24.0, 24.0));
-            let f = FontId::new(14.0, strong());
-            let text = path.display().to_string();
-            p.text(pos2(rr.left() + 12.0, rr.center().y), Align2::LEFT_CENTER, fit(&p, &text, &f, xr.left() - rr.left() - 20.0), f, ua::LCD);
-            let xresp = ui.interact(xr, egui::Id::unique(("reg_vst_rm", k)), Sense::click());
-            p.text(xr.center(), Align2::CENTER_CENTER, "×", FontId::new(17.0, strong()), if xresp.hovered() { ua::RED_INK } else { hex(0x6C7076) });
-            if xresp.hint(format!("Ne plus lire {text}")).clicked() {
-                remove = Some(k);
-            }
-            yy += 38.0 + 8.0;
-        }
-        if let Some(k) = remove {
-            self.rack.session.extra_vst3_paths.remove(k);
-            self.rack.mark_dirty();
-        }
-        let bw = 110.0;
-        let er = Rect::from_min_max(pos2(x0, yy), pos2(x1 - bw - 10.0, yy + FIELD_H));
+        ua::dark_panel(&p, r);
+        let base = crate::vst::scan::search_paths(&[]);
+        let extra = self.rack.session.extra_vst3_paths.clone();
+        panel_title(&p, r, "DOSSIERS VST3", &(base.len() + extra.len()).to_string());
+        let (x0, x1) = (r.left() + 14.0, r.right() - 14.0);
+
+        // Au pied : ajouter un dossier.
+        let note = para(&p, "Les plugins VST2 (.dll) et 32 bits ne sont pas pris en charge.", 13.0, ua::SOFT, x1 - x0);
+        let ny = r.bottom() - 12.0 - note.size().y;
+        p.galley(pos2(x0, ny), note, ua::SOFT);
+        let ey = ny - 10.0 - 36.0;
+        let ar = Rect::from_min_size(pos2(x1 - 110.0, ey), vec2(110.0, 36.0));
+        let er = Rect::from_min_max(pos2(x0, ey), pos2(ar.left() - 8.0, ey + 36.0));
         ua::well(&p, er, false);
         if self.new_path.is_empty() {
-            // Exemple en gris foncé (la couleur du texte d'aide d'egui est imposée par son thème).
-            p.text(pos2(er.left() + 12.0, er.center().y), Align2::LEFT_CENTER, r"D:\Plugins\VST3", regular(14.0), hex(0x5C6066));
+            p.text(pos2(er.left() + 12.0, er.center().y), Align2::LEFT_CENTER, r"D:\Plugins\VST3", regular(15.0), ua::SCALE_INK);
         }
         let mut enter = false;
-        ui.scope_builder(UiBuilder::new().max_rect(er.shrink2(vec2(10.0, 6.0))), |ui| {
+        ui.scope_builder(UiBuilder::new().max_rect(er.shrink2(vec2(12.0, 6.0))), |ui| {
             let te = ui.add(
                 egui::TextEdit::singleline(&mut self.new_path)
                     .frame(egui::Frame::NONE)
-                    .font(regular(14.0))
+                    .font(regular(15.0))
                     .text_color(ua::LCD)
                     .desired_width(f32::INFINITY)
                     .align(egui::Align2::LEFT_CENTER),
             );
             enter = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         });
-        let ar = Rect::from_min_size(pos2(x1 - bw, yy), vec2(bw, FIELD_H));
-        let add = dark_button(ui, ar, egui::Id::unique("reg_vst_add"), "AJOUTER", true, 12.0).hint("Ajouter ce dossier, puis chercher les plugins qu'il contient").clicked();
+        let add = dark_button(ui, ar, egui::Id::unique("reg_vst_add"), "AJOUTER", true, 13.0).hint("Ajouter ce dossier, puis chercher les plugins qu'il contient").clicked();
         if (add || enter) && !self.new_path.trim().is_empty() {
             self.rack.session.extra_vst3_paths.push(self.new_path.trim().into());
             self.new_path.clear();
             self.rack.mark_dirty();
             actions.push(Action::Rescan(false));
         }
-        yy += FIELD_H + 14.0;
-        p.galley(pos2(x0, yy), note, SEC_INK);
-        h
+
+        const ROW: f32 = 44.0;
+        let zone = Rect::from_min_max(pos2(x0, r.top() + HEAD), pos2(x1, ey - 10.0));
+        let full = (base.len() + extra.len()) as f32 * ROW;
+        let mut remove = None;
+        let out = ui.scope_builder(UiBuilder::new().max_rect(zone), |ui| {
+            egui::ScrollArea::vertical().id_salt("reg_vst").auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+                let (c, _) = ui.allocate_exact_size(vec2(ui.available_width(), full), Sense::hover());
+                let p = ui.painter().clone();
+                for (i, path) in base.iter().chain(&extra).enumerate() {
+                    let b = Rect::from_min_size(pos2(c.left(), c.top() + i as f32 * ROW), vec2(c.width(), ROW - 6.0));
+                    p.rect_filled(b, 5.0, TILE);
+                    p.rect_stroke(b, 5.0, Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
+                    let text = path.display().to_string();
+                    let right = if i < base.len() {
+                        p.text(pos2(b.right() - 12.0, b.center().y), Align2::RIGHT_CENTER, "toujours lu", regular(13.0), ua::SOFT).left()
+                    } else {
+                        let k = i - base.len();
+                        let xr = Rect::from_min_size(pos2(b.right() - 6.0 - 88.0, b.center().y - 14.0), vec2(88.0, 28.0));
+                        if ua::button_ink(ui, xr, egui::Id::unique(("reg_vst_rm", k)), "RETIRER", REMOVE_INK, 13.0).hint(format!("Ne plus lire {text}")).clicked() {
+                            remove = Some(k);
+                        }
+                        xr.left()
+                    };
+                    let f = FontId::new(15.0, strong());
+                    p.text(pos2(b.left() + 12.0, b.center().y), Align2::LEFT_CENTER, fit(&p, &text, &f, right - 12.0 - b.left() - 12.0), f, ua::INK_D);
+                }
+            })
+        });
+        let track = Rect::from_min_max(pos2(r.right() - 7.0, zone.top()), pos2(r.right() - 3.0, zone.bottom()));
+        ua::scroll_mark(&p, track, out.inner.state.clamped_offset().y, zone.height(), full);
+        if let Some(k) = remove {
+            self.rack.session.extra_vst3_paths.remove(k);
+            self.rack.mark_dirty();
+        }
     }
 
-    // -----------------------------------------------------------------------
-    // MIDI : renvoi vers sa page
-    // -----------------------------------------------------------------------
-    fn midi_card(&mut self, ui: &mut egui::Ui, x: f32, y: f32, w: f32) -> f32 {
+    /// Ce que l'analyse a trouvé, et les fichiers qu'elle a ignorés, avec la raison.
+    fn found_card(&mut self, ui: &mut egui::Ui, r: Rect, actions: &mut Vec<Action>) {
         let p = ui.painter().clone();
-        let label = "OUVRIR LA PAGE MIDI ›";
-        let bw = p.layout_no_wrap(label.into(), caps(12.0), LIT_INK).size().x + 40.0;
-        let x0 = x + 18.0;
-        let x1 = x + w - 18.0;
-        let g = para(&p, "Appareils, Program change et assignations : tout est dans la page MIDI.", 14.0, SOFT, x1 - bw - 16.0 - x0 - 22.0);
-        let row_h = g.size().y.max(32.0);
-        let h = 14.0 + 24.0 + 14.0 + row_h + 14.0;
-        let r = Rect::from_min_size(pos2(x, y), vec2(w, h));
-        let top = card(&p, r, "MIDI", "", 14.0);
-        let cy = top + row_h / 2.0;
-        ua::led(&p, pos2(x0 + 5.0, cy), 5.0, ua::AMBER, true);
-        let br = Rect::from_min_size(pos2(x1 - bw, cy - 16.0), vec2(bw, 32.0));
-        p.galley(pos2(x0 + 22.0, cy - g.size().y / 2.0), g, SOFT);
-        if dark_button(ui, br, egui::Id::unique("reg_midi"), label, true, 12.0).hint("Page MIDI (F5)").clicked() {
-            self.view = View::Midi;
+        ua::dark_panel(&p, r);
+        panel_title(&p, r, "PLUGINS TROUVÉS", &self.classes.len().to_string());
+        let idle = self.scan_rx.is_none();
+        let mut x = r.right() - 10.0;
+        for (all, t, w, hint) in [
+            (true, "TOUT RÉANALYSER", 158.0, "Réanalyse tous les fichiers, même ceux déjà connus"),
+            (false, "NOUVEAUX", 104.0, "Cherche les plugins installés depuis la dernière analyse"),
+        ] {
+            let b = Rect::from_min_size(pos2(x - w, r.top() + 8.0), vec2(w, 30.0));
+            if dark_button(ui, b, egui::Id::unique(("reg_scan", all)), t, idle, 13.0).hint(hint).clicked() && idle {
+                actions.push(Action::Rescan(all));
+            }
+            x -= w + 8.0;
         }
-        h
+        let (x0, x1) = (r.left() + 14.0, r.right() - 14.0);
+        let mut y = r.top() + HEAD;
+        if let Some((d, t, name)) = &self.scan_progress {
+            ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_size(pos2(x0, y), vec2(x1 - x0, 40.0))), |ui| {
+                crate::ui::widgets::progress(ui, if *t > 0 { *d as f32 / *t as f32 } else { 0.0 }, &format!("Analyse des plugins : {d} sur {t} ({name})"));
+            });
+            y += 48.0;
+        }
+        let fails = self.cache.failures();
+        let head = Rect::from_min_size(pos2(x0, y), vec2(x1 - x0, 24.0));
+        let t = p.text(head.left_center(), Align2::LEFT_CENTER, "FICHIERS IGNORÉS", caps(13.0), ua::SOFT);
+        p.text(pos2(t.right() + 8.0, t.center().y), Align2::LEFT_CENTER, fails.len().to_string(), caps(13.0), ua::SOFT);
+        let zone = Rect::from_min_max(pos2(x0, head.bottom() + 6.0), pos2(x1, r.bottom() - 14.0));
+        if fails.is_empty() {
+            p.text(pos2(x0, zone.top() + 12.0), Align2::LEFT_CENTER, "Aucun : tous les plugins trouvés s'ouvrent.", regular(15.0), SOFT);
+            return;
+        }
+        const ROW: f32 = 60.0;
+        let full = fails.len() as f32 * ROW;
+        let out = ui.scope_builder(UiBuilder::new().max_rect(zone), |ui| {
+            egui::ScrollArea::vertical().id_salt("reg_fails").auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+                let (c, _) = ui.allocate_exact_size(vec2(ui.available_width(), full), Sense::hover());
+                let p = ui.painter().clone();
+                for (i, (path, why)) in fails.iter().enumerate() {
+                    let b = Rect::from_min_size(pos2(c.left(), c.top() + i as f32 * ROW), vec2(c.width(), ROW - 6.0));
+                    p.rect_filled(b, 5.0, TILE);
+                    p.rect_stroke(b, 5.0, Stroke::new(1.0, EDGE), egui::StrokeKind::Inside);
+                    let w = b.width() - 24.0;
+                    let (f, g) = (FontId::new(15.0, strong()), regular(13.0));
+                    let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+                    p.text(pos2(b.left() + 12.0, b.top() + 18.0), Align2::LEFT_CENTER, fit(&p, &name, &f, w), f, ua::INK_D);
+                    p.text(pos2(b.left() + 12.0, b.top() + 38.0), Align2::LEFT_CENTER, fit(&p, why, &g, w), g, ua::SOFT);
+                    ui.interact(b, egui::Id::unique(("reg_fail", i)), Sense::hover()).hint(format!("{} : {why}", path.display()));
+                }
+            })
+        });
+        let track = Rect::from_min_max(pos2(r.right() - 7.0, zone.top()), pos2(r.right() - 3.0, zone.bottom()));
+        ua::scroll_mark(&p, track, out.inner.state.clamped_offset().y, zone.height(), full);
     }
 
     // -----------------------------------------------------------------------
@@ -699,32 +741,44 @@ impl App {
     // -----------------------------------------------------------------------
     fn diag_card(&mut self, ui: &mut egui::Ui, r: Rect) {
         let p = ui.painter().clone();
-        let mut y = card(&p, r, "Diagnostic", "", 16.0);
-        let x0 = r.left() + 18.0;
-        let x1 = r.right() - 18.0;
+        ua::dark_panel(&p, r);
+        panel_title(&p, r, "DIAGNOSTIC", "");
+        let (x0, x1) = (r.left() + 14.0, r.right() - 14.0);
         let w = x1 - x0;
-        let g = para(&p, "Ce texte décrit le trajet du signal. Copie-le et colle-le dans la conversation d'assistance.", 13.0, SUB, w);
+        let g = para(&p, "Ce texte décrit le trajet du signal. Copie-le et colle-le dans la conversation d'assistance.", 14.0, SOFT, w);
+        let mut y = r.top() + HEAD - 2.0;
         let gh = g.size().y;
-        p.galley(pos2(x0, y), g, SUB);
-        y += gh + 12.0;
-        let a = Rect::from_min_size(pos2(x0, y), vec2(200.0_f32.min(w * 0.47), 34.0));
-        if ua::button(ui, a, egui::Id::unique("reg_diag_copy"), Label::Text("COPIER LE DIAGNOSTIC"), Some(LIT), LIT_INK, true, 12.0)
+        p.galley(pos2(x0, y), g, SOFT);
+        y += gh + 10.0;
+        let a = Rect::from_min_size(pos2(x0, y), vec2((w - 8.0) / 2.0, 36.0));
+        // Relu une fois par seconde : il suit le son sans se reconstruire à chaque image.
+        let id = egui::Id::unique("reg_diag_text");
+        let now = ui.input(|i| i.time);
+        let kept: Option<(f64, std::sync::Arc<str>)> = ui.data(|d| d.get_temp(id));
+        let report = match kept {
+            Some((t, s)) if now - t < 1.0 => s,
+            _ => {
+                let s: std::sync::Arc<str> = self.diag.report(&self.rack).into();
+                ui.data_mut(|d| d.insert_temp(id, (now, s.clone())));
+                s
+            }
+        };
+        if ua::button(ui, a, egui::Id::unique("reg_diag_copy"), Label::Text("COPIER LE DIAGNOSTIC"), Some(LIT), LIT_INK, true, 13.0)
             .hint("Copie le trajet du signal : colle-le avec Ctrl+V")
             .clicked()
         {
-            let report = self.diag.report(&self.rack);
-            ui.ctx().copy_text(report);
+            ui.ctx().copy_text(self.diag.report(&self.rack));
             self.rack.info("Diagnostic copié : colle-le avec Ctrl+V");
         }
-        let b = Rect::from_min_max(pos2(a.right() + 10.0, y), pos2((a.right() + 10.0 + 220.0).min(x1), y + 34.0));
-        if dark_button(ui, b, egui::Id::unique("reg_diag_save"), "ENREGISTRER SUR LE BUREAU", true, 12.0)
+        let b = a.translate(vec2(a.width() + 8.0, 0.0));
+        if dark_button(ui, b, egui::Id::unique("reg_diag_save"), "ENREGISTRER SUR LE BUREAU", true, 13.0)
             .hint("Crée Gaudio-Rack-Live-diagnostic.txt, à glisser dans la conversation")
             .clicked()
         {
-            let report = self.diag.report(&self.rack);
-            let dir = dirs::desktop_dir().unwrap_or_else(config_dir);
+            // Essais : dans leur propre dossier, jamais sur le vrai Bureau.
+            let dir = dirs::desktop_dir().filter(|_| !cfg!(test)).unwrap_or_else(config_dir);
             let path = dir.join("Gaudio-Rack-Live-diagnostic.txt");
-            match std::fs::write(&path, &report) {
+            match std::fs::write(&path, self.diag.report(&self.rack)) {
                 Ok(()) => {
                     self.rack.info(format!("Diagnostic enregistré : {}", path.display()));
                     // Dossier ouvert sur le fichier, prêt à être glissé.
@@ -733,42 +787,65 @@ impl App {
                 Err(e) => self.rack.info(format!("Enregistrement impossible : {e}")),
             }
         }
-        y += 34.0 + 12.0;
+        let well = Rect::from_min_max(pos2(x0, a.bottom() + 10.0), pos2(x1, r.bottom() - 14.0));
+        ua::well(&p, well, false);
+        ui.scope_builder(UiBuilder::new().max_rect(well.shrink2(vec2(12.0, 8.0))), |ui| {
+            let out = egui::ScrollArea::vertical().id_salt("reg_diag").auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+                let g = para(ui.painter(), &report, 13.0, hex(0xD9DADD), ui.available_width() - 6.0);
+                let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+                ui.painter().galley(r.min, g, SOFT);
+            });
+            let track = Rect::from_min_max(pos2(well.right() - 7.0, well.top() + 4.0), pos2(well.right() - 3.0, well.bottom() - 4.0));
+            ua::scroll_mark(ui.painter(), track, out.state.clamped_offset().y, out.inner_rect.height(), out.content_size.y);
+        });
+    }
 
-        // Journal.
-        let cb = Rect::from_min_size(pos2(x1 - 90.0, y), vec2(90.0, 28.0));
-        let mb = Rect::from_min_size(pos2(cb.left() - 10.0 - 160.0, y), vec2(160.0, 28.0));
-        p.text(pos2(x0 + 2.0, y + 14.0), Align2::LEFT_CENTER, "JOURNAL · JOURNAL.TXT", caps(12.0), SEC_INK);
-        if dark_button(ui, mb, egui::Id::unique("reg_log_show"), "MONTRER LE FICHIER", true, 11.0).hint("Ouvrir le dossier de journal.txt").clicked() {
+    /// Ce qui s'est passé depuis le lancement, le plus récent en haut.
+    fn journal_card(&mut self, ui: &mut egui::Ui, r: Rect) {
+        let p = ui.painter().clone();
+        ua::dark_panel(&p, r);
+        panel_title(&p, r, "JOURNAL", &self.rack.journal.len().to_string());
+        let cb = Rect::from_min_size(pos2(r.right() - 10.0 - 90.0, r.top() + 8.0), vec2(90.0, 30.0));
+        let mb = Rect::from_min_size(pos2(cb.left() - 8.0 - 176.0, r.top() + 8.0), vec2(176.0, 30.0));
+        if dark_button(ui, mb, egui::Id::unique("reg_log_show"), "MONTRER LE FICHIER", true, 13.0).hint("Ouvrir le dossier de journal.txt").clicked() {
             show_file(&config_dir().join("journal.txt"));
         }
-        if dark_button(ui, cb, egui::Id::unique("reg_log_copy"), "COPIER", true, 11.0).hint("Copier tout le journal").clicked() {
+        if dark_button(ui, cb, egui::Id::unique("reg_log_copy"), "COPIER", true, 13.0).hint("Copier tout le journal").clicked() {
             let text: String = self.rack.journal.iter().map(|(t, m)| format!("{t}  {m}\n")).collect();
             ui.ctx().copy_text(text);
             self.rack.info("Journal copié : colle-le avec Ctrl+V");
         }
-        y += 28.0 + 6.0;
-        // Hauteur en lignes entières de 24 px (aucune ligne coupée en bas).
-        let rows_h = (((r.bottom() - 10.0 - y - 12.0) / 24.0 + 0.01).floor().max(1.0)) * 24.0;
-        let jr = Rect::from_min_size(pos2(x0, y), vec2(w, rows_h + 12.0));
-        ua::well(&p, jr, false);
-        let rows: Vec<(String, String)> = self.rack.journal.iter().rev().map(|(t, m)| (t.chars().take(5).collect(), m.clone())).collect();
-        ui.scope_builder(UiBuilder::new().max_rect(jr.shrink2(vec2(12.0, 6.0))), |ui| {
-            egui::ScrollArea::vertical().id_salt("reg_log").auto_shrink([false, false]).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
+        const ROW: f32 = 26.0;
+        let room = Rect::from_min_max(pos2(r.left() + 14.0, r.top() + HEAD), pos2(r.right() - 14.0, r.bottom() - 14.0));
+        // Des lignes entières : aucune ligne coupée en bas.
+        let rows_h = ((room.height() - 12.0) / ROW).floor() * ROW;
+        let well = Rect::from_min_size(room.min, vec2(room.width(), rows_h + 12.0));
+        ua::well(&p, well, false);
+        let n = self.rack.journal.len();
+        ui.scope_builder(UiBuilder::new().max_rect(well.shrink2(vec2(12.0, 6.0))), |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let out = egui::ScrollArea::vertical().id_salt("reg_log").auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show_rows(ui, ROW, n.max(1), |ui, rows| {
                 let w = ui.available_width();
-                if rows.is_empty() {
-                    let (rr, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
-                    ui.painter().text(rr.left_center(), Align2::LEFT_CENTER, "Rien pour l'instant", regular(13.0), SEC_INK);
+                if n == 0 {
+                    let (rr, _) = ui.allocate_exact_size(vec2(w, ROW), Sense::hover());
+                    ui.painter().text(rr.left_center(), Align2::LEFT_CENTER, "Rien pour l'instant", regular(14.0), SEC_INK);
+                    return;
                 }
-                for (t, m) in &rows {
-                    let (rr, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
+                for (t, m) in self.rack.journal.iter().rev().skip(rows.start).take(rows.len()) {
+                    let (rr, resp) = ui.allocate_exact_size(vec2(w, ROW), Sense::hover());
                     let p = ui.painter();
-                    p.text(rr.left_center(), Align2::LEFT_CENTER, t, regular(12.0), hex(0x7C8086));
-                    let f = regular(13.0);
-                    p.text(rr.left_center() + vec2(56.0, 0.0), Align2::LEFT_CENTER, fit(p, m, &f, w - 56.0), f, hex(0xD9DADD));
+                    p.text(rr.left_center(), Align2::LEFT_CENTER, t.get(..5).unwrap_or(t), regular(14.0), ua::SCALE_INK);
+                    let f = regular(14.0);
+                    let short = fit(p, m, &f, w - 62.0);
+                    let cut = short != *m;
+                    p.text(rr.left_center() + vec2(56.0, 0.0), Align2::LEFT_CENTER, short, f, hex(0xD9DADD));
+                    if cut {
+                        resp.hint(m.clone());
+                    }
                 }
             });
+            let track = Rect::from_min_max(pos2(well.right() - 7.0, well.top() + 4.0), pos2(well.right() - 3.0, well.bottom() - 4.0));
+            ua::scroll_mark(ui.painter(), track, out.state.clamped_offset().y, out.inner_rect.height(), out.content_size.y);
         });
     }
 }
@@ -794,7 +871,37 @@ pub(super) fn show_file(path: &std::path::Path) {
 
 #[cfg(test)]
 mod tests {
-    use super::{buffer_text, hz_text};
+    use super::{affichage, buffer_text, hz_text, Fiche, CHOIX, RACKS_H};
+    use crate::app::baie::HEAD;
+
+    /// Hauteurs utiles : 1200×640 avec le bandeau, sans, 1280×720, 1600×1000.
+    const HAUTEURS: [f32; 4] = [490.0, 550.0, 630.0, 902.0];
+
+    #[test]
+    fn the_sound_card_part_fits_without_scrolling() {
+        for h in HAUTEURS {
+            // Une erreur sur trois lignes, la phrase d'ASIO sur deux.
+            for (etat, note) in [(54.0, 0.0), (54.0, 48.0), (96.0, 48.0)] {
+                let z = Fiche::of(h, etat, note);
+                assert!(z.total(etat, note) <= h + 0.5, "{h} {etat}/{note} : {z:?} prend {}", z.total(etat, note));
+                assert!(z.champ >= 30.0 && z.ecart >= 6.0 && z.bouton >= 36.0, "{h} {etat}/{note} : {z:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_display_part_fits_without_scrolling() {
+        for h in HAUTEURS {
+            for w in [1062.0f32, 1142.0, 1454.0, 1774.0] {
+                for sub in [20.0, 40.0, 60.0] {
+                    let (haut, mini) = affichage(h, w, sub);
+                    assert!((HEAD + CHOIX + sub + mini + 12.0 - haut).abs() < 0.5, "{h}×{w} : {haut} pour {mini}");
+                    assert!(haut + 12.0 + RACKS_H <= h + 0.5, "{h}×{w} : le haut prend {haut}");
+                    assert!(mini >= 92.0, "{h}×{w} : petite console de {mini}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn settings_read_like_the_mockup() {

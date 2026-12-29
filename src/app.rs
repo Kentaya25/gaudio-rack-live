@@ -175,6 +175,10 @@ struct App {
     route_extra_in: Vec<(usize, usize)>,
     route_extra_out: Vec<session::OutPair>,
     route_all: bool,
+    /// Défilement de côté de la grille : ses titres suivent.
+    route_dx: f32,
+    /// Partie de la page Réglages à l'écran (CARTE SON, AFFICHAGE, PLUGINS, DIAGNOSTIC).
+    settings_part: usize,
     unlock_since: Option<std::time::Instant>,
     diag_tab: usize,
     /// Aide de l'élément survolé, affichée sur la ligne du bas.
@@ -337,6 +341,8 @@ impl App {
             route_extra_in: Vec::new(),
             route_extra_out: Vec::new(),
             route_all: false,
+            route_dx: 0.0,
+            settings_part: 0,
             unlock_since: None,
             diag_tab: 0,
             hint: None,
@@ -738,7 +744,7 @@ impl eframe::App for App {
             if self.show_settings {
                 // Les anciens boutons « Réglages audio » mènent à la page Réglages.
                 self.show_settings = false;
-                self.open_settings();
+                self.open_audio_settings();
             }
             if matches!(self.view, View::Overview | View::Rack | View::Show | View::Routing | View::Midi | View::Projects | View::Settings) {
                 // Pages façon UA : leur propre barre de titre, leur menu et leur barre d'infos.

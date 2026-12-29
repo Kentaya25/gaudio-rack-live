@@ -9,7 +9,7 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Frame, Margin, Rec
 use super::baie::{dark_button, regular, SEC_INK};
 use super::console::LIT_INK;
 use super::racks::fit;
-use super::routage::{caps_fit, para, tick_box, SOFT};
+use super::routage::{tick_box, SOFT};
 use super::ua::{self, caps, hex, Label};
 use super::{Action, App};
 use crate::engine::MAX_MICROS;
@@ -33,12 +33,20 @@ struct Formulaire {
     nom: String,
 }
 
+/// Hauteur d'une sortie installée dans le panneau.
+pub(super) const LIGNE: f32 = 28.0;
+
+/// Place des sorties en plus de la première.
+pub(super) fn n_extra(n: usize) -> f32 {
+    n.saturating_sub(1) as f32 * LIGNE
+}
+
 const NOM_PAR_DEFAUT: &str = "Gaudio Rack Live";
 
 /// Bouton d'une fenêtre, posé dans le flux.
 fn bouton(ui: &mut egui::Ui, id: &str, texte: &str, allume: Option<Color32>, encre: Color32, w: f32) -> egui::Response {
     let (r, _) = ui.allocate_exact_size(vec2(w, 34.0), Sense::hover());
-    ua::button(ui, r, egui::Id::unique(("micro_btn", id)), Label::Text(texte), allume, encre, true, 12.0)
+    ua::button(ui, r, egui::Id::unique(("micro_btn", id)), Label::Text(texte), allume, encre, true, 13.0)
 }
 
 impl App {
@@ -117,31 +125,51 @@ impl App {
         self.micro.formulaire = Some(Formulaire { entrees, choix, nom });
     }
 
-    /// Panneau « Sortie Windows » de la page Routing. Au large (vue Grille), les boutons
-    /// montent à droite du titre et la case « Silence » se range au bout de la ligne.
+    /// Panneau « Sortie Windows », en bas de la page Routing : le titre et ses boutons, puis une ligne
+    /// par sortie installée.
     pub(super) fn micro_panel(&mut self, ui: &mut egui::Ui, r: Rect, actions: &mut Vec<Action>) {
         let p = ui.painter().with_clip_rect(r);
         ua::dark_panel(&p, r);
-        let inner = r.shrink2(vec2(16.0, 14.0));
-        let large = inner.width() >= 600.0;
+        let bas = r.height() < 110.0 + n_extra(self.rack.micros.len());
+        let inner = r.shrink2(vec2(14.0, if bas { 10.0 } else { 14.0 }));
         let occupe = self.micro.travail.is_some();
         let marche = self.rack.engine.is_running();
         let n = self.rack.micros.len();
-
-        let titre_h = if large { 30.0 } else { 20.0 };
-        p.text(pos2(inner.left(), inner.top() + titre_h / 2.0), Align2::LEFT_CENTER, "Sortie Windows pour Discord, OBS, jeux", FontId::new(16.0, strong()), ua::INK_D);
-        let mut y = inner.top() + titre_h + 10.0;
-        // La phrase d'explication, s'il reste la place (sinon elle est au survol du titre).
+        let tete = Rect::from_min_size(inner.min, vec2(inner.width(), 30.0));
+        let titre = "Sortie Windows pour Discord, OBS, jeux";
         let phrase = "Envoie un rack dans une entrée Windows : les applis la choisissent comme un micro.";
-        let g = para(&p, phrase, 14.0, SOFT, inner.width());
-        let lignes = n as f32 * if large { 28.0 } else { 56.0 };
-        let besoin = titre_h + 10.0 + g.size().y + 8.0 + lignes + if large { 0.0 } else { 30.0 };
-        if besoin <= inner.height() + 2.0 {
-            let h = g.size().y;
-            p.galley(pos2(inner.left(), y - 2.0), g, SOFT);
-            y += h + 8.0;
+        if let Some((d, _)) = &self.micro.travail {
+            // Windows attend une réponse : la consigne prend toute la ligne.
+            let quoi = if matches!(d, Demande::Installer { .. }) { "Installation" } else { "Retrait" };
+            let sp = Rect::from_center_size(pos2(tete.left() + 10.0, tete.center().y), vec2(18.0, 18.0));
+            ui.put(sp, egui::Spinner::new().size(16.0).color(ua::AMBER));
+            let f = FontId::new(16.0, strong());
+            let t = format!("{quoi} en cours : réponds Oui à la demande de Windows");
+            p.text(pos2(sp.right() + 8.0, tete.center().y), Align2::LEFT_CENTER, fit(&p, &t, &f, tete.right() - sp.right() - 8.0), f, ua::AMBER);
         } else {
-            ui.interact(Rect::from_min_size(inner.min, vec2(inner.width().min(320.0), titre_h)), egui::Id::unique("micro_titre"), Sense::hover()).hint(phrase);
+            let rm = Rect::from_min_max(pos2(tete.right() - 96.0, tete.top()), tete.max);
+            let add = Rect::from_min_max(pos2(rm.left() - 8.0 - 164.0, tete.top()), pos2(rm.left() - 8.0, tete.bottom()));
+            let f = FontId::new(17.0, strong());
+            p.text(tete.left_center(), Align2::LEFT_CENTER, fit(&p, titre, &f, add.left() - 12.0 - tete.left()), f, ua::INK_D);
+            ui.interact(Rect::from_min_max(tete.min, pos2(add.left() - 12.0, tete.bottom())), egui::Id::unique("micro_titre"), Sense::hover()).hint(phrase);
+            let plein = n >= MAX_MICROS;
+            let aresp = dark_button(ui, add, egui::Id::unique("micro_add"), "+ SORTIE WINDOWS", !plein, 13.0);
+            if plein {
+                aresp.hint(format!("{MAX_MICROS} sorties Windows au maximum"));
+            } else if aresp.hint("Choisir l'entrée Windows qui portera le son traité").clicked() {
+                self.ouvrir_formulaire();
+            }
+            let rresp = dark_button(ui, rm, egui::Id::unique("micro_rm"), "RETIRER…", n > 0, 13.0);
+            if n > 0 && rresp.hint("Rendre l'entrée à Windows comme avant").clicked() {
+                self.micro.retirer = Some(if n == 1 { self.rack.micros[0].info.id.clone() } else { String::new() });
+            }
+        }
+        let mut y = tete.bottom() + if bas { 9.0 } else { 6.0 };
+        // La phrase d'explication, s'il reste la place (sinon elle est au survol du titre).
+        if y + 24.0 + n as f32 * LIGNE <= inner.bottom() + 4.0 {
+            let f = regular(14.0);
+            p.text(pos2(inner.left(), y + 10.0), Align2::LEFT_CENTER, fit(&p, phrase, &f, inner.width()), f, SOFT);
+            y += 28.0;
         }
 
         for i in 0..n {
@@ -174,8 +202,8 @@ impl App {
             let mut droite = row.right();
             // Réparer, mettre à jour : au bout de la ligne.
             if let (Some(t), false) = (reparer, occupe) {
-                let br = Rect::from_min_max(pos2(droite - 120.0, cy - 12.0), pos2(droite, cy + 12.0));
-                if ua::button(ui, br, egui::Id::unique(("micro_fix", place)), Label::Text(t), Some(ua::AMBER), hex(0x1B1200), true, 10.0)
+                let br = Rect::from_min_max(pos2(droite - 136.0, cy - 12.0), pos2(droite, cy + 12.0));
+                if ua::button(ui, br, egui::Id::unique(("micro_fix", place)), Label::Text(t), Some(ua::AMBER), hex(0x1B1200), true, 13.0)
                     .hint("Windows demande ton accord, puis son audio se coupe environ une seconde")
                     .clicked()
                 {
@@ -190,10 +218,11 @@ impl App {
                 tick_box(&p, b, silence.unwrap_or(false), resp.hovered());
                 let f = regular(13.0);
                 p.text(pos2(b.right() + 8.0, at.center().y), Align2::LEFT_CENTER, fit(&p, case_texte, &f, at.width() - 22.0), f, hex(0xC9CBCF));
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, silence.unwrap_or(false), case_texte));
                 resp.hint("Coché : les applis n'entendent rien sans Rack Live · décoché : elles entendent le micro brut, sans traitement").clicked()
             };
             let mut basculer = false;
-            if large && silence.is_some() {
+            if silence.is_some() {
                 let cw = 22.0 + p.layout_no_wrap(case_texte.to_string(), regular(13.0), Color32::WHITE).size().x;
                 let at = Rect::from_min_max(pos2(droite - cw, cy - 10.0), pos2(droite, cy + 10.0));
                 basculer = case(ui, at);
@@ -207,50 +236,12 @@ impl App {
                 p.text(pos2(nr.right() + 10.0, cy), Align2::LEFT_CENTER, fit(&p, &carte, &f, droite - nr.right() - 10.0), f, SEC_INK);
             }
             ui.interact(Rect::from_min_max(row.min, pos2(droite, row.bottom())), egui::Id::unique(("micro_row", place)), Sense::hover()).hint(format!("{nom} : {etat}"));
-            y += 20.0 + 8.0;
-            if !large && silence.is_some() {
-                let at = Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), 18.0));
-                basculer = case(ui, at);
-                y += 18.0 + 10.0;
-            }
+            y += LIGNE;
             if basculer {
                 if let (Some(l), Some(s)) = (&self.rack.micros[i].lien, silence) {
                     l.regler_secours(!s);
                 }
             }
-        }
-
-        // Boutons : en haut à droite au large, en bas sinon.
-        let br = if large {
-            Rect::from_min_max(pos2(inner.right() - 300.0, inner.top()), pos2(inner.right(), inner.top() + 30.0))
-        } else {
-            let top = (inner.bottom() - 30.0).max(y);
-            Rect::from_min_max(pos2(inner.left(), top), pos2(inner.right(), top + 30.0))
-        };
-        if let Some((d, _)) = &self.micro.travail {
-            let quoi = if matches!(d, Demande::Installer { .. }) { "Installation" } else { "Retrait" };
-            let sp = Rect::from_center_size(pos2(br.left() + 10.0, br.center().y), vec2(18.0, 18.0));
-            ui.put(sp, egui::Spinner::new().size(16.0).color(ua::AMBER));
-            let f = regular(13.0);
-            let t = format!("{quoi} en cours : réponds Oui à la demande de Windows");
-            p.text(pos2(sp.right() + 8.0, br.center().y), Align2::LEFT_CENTER, fit(&p, &t, &f, br.right() - sp.right() - 8.0), f, ua::AMBER);
-            return;
-        }
-        let rw = 100.0;
-        let plein = n >= MAX_MICROS;
-        let add = Rect::from_min_max(br.min, pos2(br.right() - rw - 6.0, br.bottom()));
-        let rm = Rect::from_min_max(pos2(br.right() - rw, br.top()), br.max);
-        let label = "+ SORTIE WINDOWS";
-        let size = caps_fit(&p, label, add.width() - 14.0, 11.0);
-        let aresp = dark_button(ui, add, egui::Id::unique("micro_add"), label, !plein, size);
-        if plein {
-            aresp.hint(format!("{MAX_MICROS} sorties Windows au maximum"));
-        } else if aresp.hint("Choisir l'entrée Windows qui portera le son traité").clicked() {
-            self.ouvrir_formulaire();
-        }
-        let rresp = dark_button(ui, rm, egui::Id::unique("micro_rm"), "RETIRER…", n > 0, 11.0);
-        if n > 0 && rresp.hint("Rendre l'entrée à Windows comme avant").clicked() {
-            self.micro.retirer = Some(if n == 1 { self.rack.micros[0].info.id.clone() } else { String::new() });
         }
     }
 
@@ -276,7 +267,7 @@ impl App {
                     return;
                 }
                 let titre = |e: &Entree| if e.carte.is_empty() || e.nom.contains(&e.carte) { e.nom.clone() } else { format!("{} ({})", e.nom, e.carte) };
-                ui.label(RichText::new("ENTRÉE WINDOWS À UTILISER").font(caps(11.0)).color(SEC_INK));
+                ui.label(RichText::new("ENTRÉE WINDOWS À UTILISER").font(caps(13.0)).color(SEC_INK));
                 egui::ComboBox::from_id_salt("micro_entree").selected_text(titre(&f.entrees[f.choix])).width(540.0).show_ui(ui, |ui| {
                     for (i, e) in f.entrees.iter().enumerate() {
                         ui.selectable_value(&mut f.choix, i, titre(e));
@@ -288,7 +279,7 @@ impl App {
                     ui.label(RichText::new("C'est le micro que Rack Live écoute : il garde son nom, et les applis y entendront le son traité.").font(regular(14.0)).color(SOFT));
                 } else {
                     ui.add_space(4.0);
-                    ui.label(RichText::new("NOM DANS LES APPLIS").font(caps(11.0)).color(SEC_INK));
+                    ui.label(RichText::new("NOM DANS LES APPLIS").font(caps(13.0)).color(SEC_INK));
                     ui.add(egui::TextEdit::singleline(&mut f.nom).desired_width(300.0).char_limit(48).font(FontId::new(15.0, strong())));
                     ui.label(RichText::new("Choisis une entrée dont tu ne te sers pas dans Windows : ce qui y est branché ne sera plus entendu par les applis.").font(regular(13.0)).color(SOFT));
                 }

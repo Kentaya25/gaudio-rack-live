@@ -175,7 +175,7 @@ impl Diag {
         for (k, (cfg, ch)) in rack.session.racks.iter().zip(&rack.chains).enumerate() {
         let outs: Vec<String> = cfg.outs.iter().map(|o| crate::rack::pair_label(o.l, o.r)).collect();
         line(format!(
-            "Rack {} « {} » : entrée {} → sorties {} · gain {:.1} dB · volume {:.1} dB · {}{}{} · latence {:.1} ms · retard d'alignement {:?} · CPU {:.0} % · {} plugin(s)",
+            "Rack {} « {} » : entrée {} › sorties {} · gain {:.1} dB · volume {:.1} dB · {}{}{} · latence {:.1} ms · retard d'alignement {:?} · CPU {:.0} % · {} plugin(s)",
             k + 1,
             cfg.name,
             crate::rack::pair_label(cfg.in_l, cfg.in_r),

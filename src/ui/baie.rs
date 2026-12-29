@@ -37,12 +37,25 @@ pub(super) fn regular(size: f32) -> FontId {
     FontId::new(size, egui::FontFamily::Proportional)
 }
 
-/// Titre de section : capitales grises, une valeur à droite.
-pub(super) fn section(p: &Painter, r: Rect, left: &str, right: &str) {
-    p.text(r.left_center() + vec2(2.0, 0.0), Align2::LEFT_CENTER, left, caps(12.0), SEC_INK);
-    if !right.is_empty() {
-        p.text(r.right_center() - vec2(2.0, 0.0), Align2::RIGHT_CENTER, right, caps(12.0), SEC_INK);
-    }
+/// Hauteur du titre d'un panneau, avec ses boutons à droite.
+pub(super) const HEAD: f32 = 46.0;
+
+/// Titre d'un panneau, et ce qu'il compte.
+pub(super) fn panel_title(p: &Painter, r: Rect, title: &str, count: &str) {
+    let t = p.text(pos2(r.left() + 14.0, r.top() + HEAD / 2.0), Align2::LEFT_CENTER, title, caps(14.0), ua::INK_D);
+    p.text(pos2(t.right() + 10.0, t.center().y), Align2::LEFT_CENTER, count, caps(14.0), ua::SOFT);
+}
+
+/// Plaque d'argent d'un rack, sur une ligne : sa couleur, son nom, et `info` à droite.
+pub(super) fn rack_plate(p: &Painter, b: Rect, name: &str, color: Color32, info: &str, hot: bool) {
+    p.rect_filled(b.translate(vec2(0.0, 1.5)), 4.0, Color32::from_black_alpha(110));
+    p.rect_filled(b, 4.0, hex(0xA9ACB1));
+    p.rect_filled(b.shrink(1.0), 3.0, if hot { hex(0xDDDFE2) } else { hex(0xC4C7CB) });
+    p.rect_filled(Rect::from_min_size(b.min, vec2(7.0, b.height())), CornerRadius { nw: 4, sw: 4, ne: 0, se: 0 }, color);
+    let info = p.text(pos2(b.right() - 9.0, b.center().y), Align2::RIGHT_CENTER, info, regular(13.0), hex(0x33363A));
+    let f = FontId::new(15.0, strong());
+    let x = b.left() + 15.0;
+    p.text(pos2(x, b.center().y), Align2::LEFT_CENTER, fit(p, name, &f, info.left() - 8.0 - x), f, ua::INK);
 }
 
 /// Titre d'une colonne de la page Rack.
@@ -85,17 +98,17 @@ fn code_tag(p: &Painter, left_center: Pos2, code: &str, w: f32) -> Rect {
 }
 
 /// Un état en toutes lettres : texte, fond, contour, encre (voir `Tag::look`).
-type Look = (&'static str, Color32, Option<Color32>, Color32);
+pub(super) type Look = (&'static str, Color32, Option<Color32>, Color32);
 const FAULTED: Look = ("EN ERREUR", ua::RED, None, ua::INK);
 const INVALID: Look = ("VALEURS INVALIDES", ua::AMBER, None, ua::INK);
 const MISSING: Look = ("INTROUVABLE", ua::AMBER, None, ua::INK);
 const ASIDE: Look = ("MIS DE CÔTÉ", ua::AMBER, None, ua::INK);
 
-fn look_w(p: &Painter, l: Look, size: f32, pad: f32) -> f32 {
+pub(super) fn look_w(p: &Painter, l: Look, size: f32, pad: f32) -> f32 {
     (width(p, l.0, &caps(size)) + 2.0 * pad).ceil()
 }
 
-fn draw_look(p: &Painter, r: Rect, (text, fill, edge, ink): Look, size: f32) {
+pub(super) fn draw_look(p: &Painter, r: Rect, (text, fill, edge, ink): Look, size: f32) {
     p.rect_filled(r, 3.0, fill);
     if let Some(c) = edge {
         p.rect_stroke(r, 3.0, Stroke::new(2.0, c), StrokeKind::Inside);

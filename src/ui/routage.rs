@@ -1,18 +1,19 @@
-//! Page Routing façon Universal Audio (maquettes validées le 21/12) : deux vues du même réglage.
+//! Page Routing : deux vues du même réglage, choisies dans le menu de gauche.
 //! Grille : une ligne par rack, une case par entrée (une seule) et par sortie (une ou plusieurs).
 //! Câbles : on tire un câble d'une entrée de la carte vers un rack, puis du rack vers une sortie ;
-//! on clique un câble pour le choisir, régler son niveau ou le retirer.
-//! En bas : aligner les sorties, le câble choisi (vue Câbles), la sortie Windows.
+//! on clique un câble pour le choisir : son niveau, son retard et RETIRER sont au pied des câbles.
+//! En bas : aligner les sorties, la sortie Windows (`micros.rs`).
 
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, RichText, Sense, Stroke, UiBuilder};
 
-use super::baie::{dark_button, regular, section, SEC_INK};
-use super::console::{Menu, LIT, LIT_INK, NAV_W};
+use super::baie::{draw_look, look_w, regular, SEC_INK};
+use super::console::{rack_tag, Menu, Tag, LIT_INK, NAV_W};
+use super::micros::n_extra;
 use super::racks::{fit, ms};
 use super::ua::{self, caps, hex, Label};
 use super::{Action, App};
 use crate::rack::pair_label;
-use crate::session::{toggle_out, OutPair, RackConfig};
+use crate::session::{toggle_out, OutPair};
 use crate::ui::theme::{rack_color, strong};
 use crate::ui::widgets::{self, Hint};
 
@@ -79,8 +80,9 @@ fn input_label(l: usize, r: usize) -> (String, &'static str) {
 /// Hauteur voulue d'une carte qui ne sert à aucun rack : la mettre à la suite.
 const UNUSED: f32 = 1.0e9;
 
-/// Place des cartes d'une colonne : au plus près de la hauteur voulue, sans chevauchement.
-fn spread(wanted: &mut [(f32, usize)], top: f32, step: f32) -> Vec<f32> {
+/// Place des cartes d'une colonne : au plus près de la hauteur voulue, sans chevauchement, et sans
+/// dépasser `bottom` tant qu'il reste de la place au-dessus.
+fn spread(wanted: &mut [(f32, usize)], top: f32, bottom: f32, step: f32) -> Vec<f32> {
     wanted.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut ys = vec![0.0; wanted.len()];
     let mut next = top;
@@ -90,26 +92,122 @@ fn spread(wanted: &mut [(f32, usize)], top: f32, step: f32) -> Vec<f32> {
         ys[*i] = y;
         next = y + step;
     }
+    // Trop bas : on remonte ce qu'il faut, sans jamais passer au-dessus du haut.
+    let mut low = bottom.max(top + wanted.len().saturating_sub(1) as f32 * step);
+    for (_, i) in wanted.iter().rev() {
+        ys[*i] = ys[*i].min(low);
+        low = ys[*i] - step;
+    }
     ys
 }
 
 // ---------------------------------------------------------------------------
-// Mesures et petits dessins
+// Ce qui tient dans la fenêtre
 // ---------------------------------------------------------------------------
 
-const GAP: f32 = 12.0;
-const HEAD_H: f32 = 39.0;
-/// Grille : hauteur d'une ligne, colonnes du nom, d'une entrée, d'une sortie, écart entre les deux groupes.
-const ROW_H: f32 = 62.0;
-const NAME_W: f32 = 300.0;
-const IN_W: f32 = 110.0;
-const OUT_W: f32 = 150.0;
-const MID_GAP: f32 = 40.0;
-/// Câbles : hauteur des cartes (entrée, rack, sortie) et pas entre deux racks.
-const IN_H: f32 = 76.0;
-const RACK_H: f32 = 76.0;
-const OUT_H: f32 = 104.0;
-const RACK_STEP: f32 = 90.0;
+/// Marge entre le panneau et ce qu'il contient.
+const GRID_PAD: f32 = 8.0;
+/// Écart entre les entrées et les sorties.
+const MID_GAP: f32 = 24.0;
+/// Entre deux lignes de la grille.
+const ROW_GAP: f32 = 4.0;
+/// Câbles : titres des colonnes, et le pied (câble choisi, autre entrée, autre sortie).
+const BAY_HEAD: f32 = 28.0;
+const BAR_BIG: f32 = 56.0;
+const BAR_SMALL: f32 = 42.0;
+
+/// Mesures de la page : la grille ou les câbles, puis la bande du bas.
+#[derive(Clone, Copy, Debug)]
+struct Fit {
+    small: bool,
+    pad: f32,
+    gap: f32,
+    main: f32,
+    panels: f32,
+}
+
+impl Fit {
+    /// `w`, `h` : la page ; `window` : la hauteur de la fenêtre, qui choisit la taille des textes ;
+    /// `micros` : les sorties Windows installées, une ligne chacune dans la bande du bas.
+    fn of(w: f32, h: f32, window: f32, micros: usize) -> Self {
+        let small = w < 1400.0 || window < 860.0;
+        let (pad, gap) = if small { (10.0, 8.0) } else { (14.0, 12.0) };
+        let panels = if small { 92.0 } else { 122.0 } + n_extra(micros);
+        Fit { small, pad, gap, main: h - 2.0 * pad - gap - panels, panels }
+    }
+    fn or(&self, big: f32, small: f32) -> f32 {
+        if self.small { small } else { big }
+    }
+}
+
+/// Mesures de la grille.
+#[derive(Clone, Copy, Debug)]
+struct GridFit {
+    head: f32,
+    /// D'une ligne à la suivante.
+    row: f32,
+    name: f32,
+    in_w: f32,
+    out_w: f32,
+    /// Colonne du bouton « + », au bout des entrées et au bout des sorties.
+    add: f32,
+    /// Largeur totale : plus que la place, la grille défile de côté.
+    width: f32,
+}
+
+fn grid_fit(room: egui::Vec2, n: usize, ins: usize, outs: usize, small: bool) -> GridFit {
+    const IN: f32 = 104.0;
+    const OUT: f32 = 132.0;
+    let head = if small { 62.0 } else { 86.0 };
+    let row = ((room.y - head) / n.max(1) as f32).floor().clamp(38.0, 72.0);
+    let least = if small { 230.0 } else { 280.0 };
+    let cols = (ins as f32 * IN + outs as f32 * OUT).max(1.0);
+    // Les boutons s'écrivent en entier quand les colonnes ont déjà leur largeur.
+    let add = if room.x - least - MID_GAP - cols >= 2.0 * 100.0 { 100.0 } else { 44.0 };
+    let s = ((room.x - least - MID_GAP - 2.0 * add) / cols).clamp(0.76, 1.3);
+    let (in_w, out_w) = (IN * s, OUT * s);
+    let rest = room.x - cols * s - MID_GAP - 2.0 * add;
+    let name = rest.clamp(least, 420.0);
+    GridFit { head, row, name, in_w, out_w, add, width: name + cols * s + MID_GAP + 2.0 * add }
+}
+
+/// Mesures des câbles : hauteur des cartes et pas de chaque colonne.
+#[derive(Clone, Copy, Debug)]
+struct BayFit {
+    rack: (f32, f32),
+    input: (f32, f32),
+    output: (f32, f32),
+}
+
+/// Colonnes des câbles : début et largeur.
+#[derive(Clone, Copy, Debug)]
+struct Columns {
+    input: (f32, f32),
+    rack: (f32, f32),
+    output: (f32, f32),
+}
+
+impl Columns {
+    fn of(w: f32) -> Self {
+        let in_w = (w * 0.171).clamp(180.0, 260.0);
+        let rack_w = (w * 0.262).clamp(270.0, 400.0);
+        let out_w = (w * 0.225).clamp(236.0, 340.0);
+        let x_out = w - 6.0 - out_w;
+        let x_rack = 6.0 + in_w + ((x_out - 6.0 - in_w - rack_w) * 0.5).max(40.0);
+        Columns { input: (6.0, in_w), rack: (x_rack, rack_w), output: (x_out, out_w) }
+    }
+}
+
+fn bay_fit(room: f32, n: usize, ins: usize, outs: usize) -> BayFit {
+    let share = |count: usize, least: f32, most: f32, gap: f32, tallest: f32| {
+        let step = (room / count.max(1) as f32).floor().clamp(least, most);
+        ((step - gap).min(tallest), step)
+    };
+    // Huit racks tiennent toujours ; au-delà, la baie défile.
+    let (_, step) = share(n, 38.0, 96.0, 4.0, 72.0);
+    BayFit { rack: ((step - 4.0 - ((step - 38.0) * 0.35).min(10.0)).min(72.0), step), input: share(ins, 38.0, 96.0, (room / ins.max(1) as f32 * 0.12).clamp(6.0, 12.0), 66.0), output: share(outs, 48.0, 136.0, 12.0, 112.0) }
+}
+
 /// Phrases des panneaux du bas.
 pub(super) const SOFT: Color32 = hex(0xB4B7BC);
 const CHIP_INK: Color32 = hex(0xC9CBCF);
@@ -121,15 +219,6 @@ pub(super) fn para(p: &Painter, text: &str, size: f32, color: Color32, width: f3
     p.layout_job(job)
 }
 
-/// Taille de capitales qui tient dans `w` (de `max` à 8,5 points).
-pub(super) fn caps_fit(p: &Painter, text: &str, w: f32, max: f32) -> f32 {
-    let mut s = max;
-    while s > 8.5 && p.layout_no_wrap(text.to_string(), caps(s), Color32::WHITE).size().x > w {
-        s -= 0.5;
-    }
-    s
-}
-
 /// Niveau envoyé, écrit comme sur la maquette : « 0,0 dB », « −6,0 dB ».
 fn send_text(db: f32) -> String {
     if db.abs() < 0.05 {
@@ -139,40 +228,28 @@ fn send_text(db: f32) -> String {
     }
 }
 
-/// État d'un rack : mot et couleur (rien quand il joue normalement).
-fn rack_state(cfg: &RackConfig) -> (&'static str, Color32) {
-    if !cfg.on {
-        ("ÉTEINT", hex(0x7C8086))
-    } else if cfg.mute {
-        ("MUET", ua::RED)
-    } else if cfg.solo {
-        ("SOLO", ua::YELLOW)
-    } else {
-        ("", ua::GREEN)
-    }
-}
-
 /// Case de la grille : allumée (cyan, magenta) ou éteinte.
 fn cell(p: &Painter, r: Rect, lit: Option<Color32>, hot: bool) {
     match lit {
         Some(c) => {
-            p.rect_filled(r.expand(5.0), 8.0, c.gamma_multiply(0.08));
-            p.rect_filled(r.expand(2.5), 6.0, c.gamma_multiply(0.2));
-            let top = if hot { ua::lerp(c, Color32::WHITE, 0.14) } else { c };
-            ua::vgrad_rounded(p, r, top, ua::lerp(c, Color32::BLACK, 0.2));
+            p.rect_filled(r.expand(3.0), 6.0, c.gamma_multiply(0.18));
+            let top = if hot { ua::lerp(c, Color32::WHITE, 0.18) } else { c };
+            ua::vgrad_rounded(p, r, top, ua::lerp(c, Color32::BLACK, 0.1));
             p.rect_stroke(r, 4.0, Stroke::new(1.0, Color32::from_black_alpha(150)), egui::StrokeKind::Inside);
             p.line_segment([r.left_top() + vec2(3.0, 1.0), r.right_top() + vec2(-3.0, 1.0)], Stroke::new(1.0, Color32::from_white_alpha(100)));
         }
         None => {
-            let (a, b) = if hot { (hex(0x484B50), hex(0x35373B)) } else { (hex(0x3A3D42), hex(0x2A2C30)) };
-            ua::vgrad_rounded(p, r, a, b);
-            p.rect_stroke(r, 4.0, Stroke::new(1.0, hex(0x17181A)), egui::StrokeKind::Inside);
-            p.line_segment([r.left_top() + vec2(3.0, 1.0), r.right_top() + vec2(-3.0, 1.0)], Stroke::new(1.0, Color32::from_white_alpha(20)));
+            // En creux : une place libre, pas un bouton de plus.
+            p.rect_filled(r, 4.0, if hot { hex(0x3A3D42) } else { hex(0x1A1B1D) });
+            p.rect_stroke(r, 4.0, Stroke::new(1.0, if hot { hex(0xC3C5C9) } else { hex(0x4A4D52) }), egui::StrokeKind::Inside);
         }
     }
 }
 
-/// Carte en argent (racks de la vue Câbles), coins arrondis et ombre.
+/// Magenta des sorties, assez clair pour que l'encre noire s'y lise (5 pour 1).
+const OUT_LIT: Color32 = hex(0xF24FAE);
+
+/// Carte en argent d'un rack, coins arrondis et ombre.
 fn silver_card(p: &Painter, r: Rect) {
     p.rect_filled(r.translate(vec2(0.0, 2.0)), 5.0, Color32::from_black_alpha(120));
     p.rect_filled(r, 5.0, hex(0xA9ACB1));
@@ -219,59 +296,84 @@ pub(super) fn tick_box(p: &Painter, r: Rect, on: bool, hot: bool) {
 impl App {
     pub(super) fn routing(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let area = ui.max_rect();
+        let z = Fit::of(area.width(), area.height(), ui.ctx().content_rect().height(), self.rack.micros.len());
         let nav = Rect::from_min_size(area.min, vec2(NAV_W, area.height()));
-        self.ua_nav(ui, nav, actions, Menu::Pages);
-        let body = Rect::from_min_max(pos2(nav.right(), area.top()), area.max).shrink(GAP);
-        let cables = self.rack.session.routing_cables;
-        let head = Rect::from_min_size(body.min, vec2(body.width(), HEAD_H));
-        self.rt_head(ui, head, cables);
-        // Panneaux du bas : deux en grille (150 de haut), trois en câbles (200).
-        let n_panels = if cables { 3.0 } else { 2.0 };
-        let panel_w = (body.width() - GAP * (n_panels - 1.0)) / n_panels;
-        let panels_h = if cables { 200.0 } else { 150.0 };
-        let panels = Rect::from_min_max(pos2(body.left(), body.bottom() - panels_h), body.max);
-        let main = Rect::from_min_max(pos2(body.left(), head.bottom() + GAP), pos2(body.right(), panels.top() - GAP));
-        if cables {
-            self.rt_bay(ui, main, actions);
+        self.ua_nav(ui, nav, actions, Menu::Routing);
+        let body = Rect::from_min_max(pos2(nav.right(), area.top()), area.max).shrink(z.pad);
+        let main = Rect::from_min_size(body.min, vec2(body.width(), z.main));
+        if self.rack.session.routing_cables {
+            self.rt_bay(ui, main, &z, actions);
         } else {
-            self.rt_grid(ui, main, actions);
+            self.rt_grid(ui, main, &z, actions);
         }
-        let rects: Vec<Rect> = (0..n_panels as usize).map(|i| Rect::from_min_size(pos2(body.left() + i as f32 * (panel_w + GAP), panels.top()), vec2(panel_w, panels_h))).collect();
-        self.rt_align_panel(ui, rects[0], actions);
-        if cables {
-            self.rt_cable_panel(ui, rects[1], actions);
-        }
-        self.micro_panel(ui, *rects.last().unwrap(), actions);
+        // La sortie Windows a plus à dire que l'alignement.
+        let foot = Rect::from_min_max(pos2(body.left(), body.bottom() - z.panels), body.max);
+        let (left, right) = foot.split_left_right_at_x(foot.left() + (foot.width() * 0.38).round());
+        self.rt_align_panel(ui, left.with_max_x(left.right() - z.gap / 2.0), &z, actions);
+        self.micro_panel(ui, right.with_min_x(right.left() + z.gap / 2.0), actions);
         let ctx = ui.ctx().clone();
         self.micro_dialogs(&ctx, actions);
     }
 
-    /// Titre, onglets Grille / Câbles, une phrase.
-    fn rt_head(&mut self, ui: &mut egui::Ui, r: Rect, cables: bool) {
-        let p = ui.painter().clone();
-        let y = r.center().y;
-        let t = p.text(pos2(r.left() + 2.0, y), Align2::LEFT_CENTER, "Routing", FontId::new(26.0, strong()), ua::INK_D);
-        let well = Rect::from_min_size(pos2(t.right() + 16.0, y - 18.0), vec2(96.0 * 2.0 + 4.0 + 6.0, 36.0));
-        p.rect_filled(well, 6.0, ua::BAR_BG);
-        p.line_segment([well.left_top() + vec2(4.0, 0.5), well.right_top() + vec2(-4.0, 0.5)], Stroke::new(1.0, Color32::BLACK));
-        for (i, (label, on)) in [("GRILLE", !cables), ("CÂBLES", cables)].into_iter().enumerate() {
-            let br = Rect::from_min_size(well.min + vec2(3.0 + i as f32 * 100.0, 3.0), vec2(96.0, 30.0));
-            let resp = ua::button(ui, br, egui::Id::unique(("rt_tab", i)), Label::Text(label), on.then_some(LIT), LIT_INK, true, 12.0);
-            let tip = if i == 0 { "Routing en grille : une ligne par rack, une case par entrée et par sortie" } else { "Routing en câbles : les mêmes branchements, à tirer d'un point à un autre" };
-            if resp.hint(tip).clicked() && !on {
-                self.rack.session.routing_cables = i == 1;
-                self.rack.mark_dirty();
-                self.route_drag = None;
-            }
+    /// Grille (0) ou câbles (1), depuis le menu de gauche.
+    pub(super) fn routing_view(&mut self, i: usize) {
+        self.rack.session.routing_cables = i == 1;
+        self.rack.mark_dirty();
+        self.route_drag = None;
+    }
+
+    /// Plaque d'argent d'un rack : sa couleur, son nom, son état avec les mots de la Console, puis
+    /// `info` et son niveau, jusqu'à `right`. Sur une seule ligne quand la place manque.
+    fn rt_plate(&self, p: &Painter, r: Rect, k: usize, info: &str, right: f32) {
+        let cfg = &self.rack.session.racks[k];
+        silver_card(p, r);
+        p.rect_filled(Rect::from_min_size(r.min, vec2(10.0, r.height())), CornerRadius { nw: 5, sw: 5, ne: 0, se: 0 }, rack_color(cfg.color));
+        let tag = self.rt_tag(k);
+        let two = r.height() >= 46.0;
+        let x = r.left() + 20.0;
+        let y = if two { r.center().y - 10.0 } else { r.top() + r.height() * 0.40 };
+        let mut end = right;
+        if let Some(t) = tag {
+            let l = t.look();
+            let w = look_w(p, l, 13.0, 7.0);
+            draw_look(p, Rect::from_center_size(pos2(right - w / 2.0, y), vec2(w, 19.0)), l, 13.0);
+            end = right - w - 8.0;
         }
-        let text = if cables {
-            "Tire un câble d'un point à un autre pour brancher · clique un câble pour le choisir ou le retirer"
-        } else {
-            "Une ligne par rack : d'où vient le son, où il part. Même réglage que la vue Câbles et que le choix de sortie de la console."
+        let nf = FontId::new(17.0, strong());
+        p.text(pos2(x, y), Align2::LEFT_CENTER, fit(p, &cfg.name, &nf, end - x), nf, ua::INK);
+        let live = self.rack.engine.running.is_some() && !matches!(tag, Some(Tag::Muted | Tag::BySolo));
+        let level = self.rack_meters.get(&cfg.id).filter(|_| live).map_or(widgets::NO_LEVEL, |s| widgets::loudest(s[2].bar(), s[3].bar()));
+        let bar = |x0: f32, y: f32, h: f32| {
+            if right - x0 >= 50.0 {
+                ua::hmeter(p, Rect::from_min_max(pos2(x0, y - h / 2.0), pos2(right, y + h / 2.0)), &[level], true);
+            }
         };
-        let x = well.right() + 16.0;
-        let f = regular(14.0);
-        p.text(pos2(x, y), Align2::LEFT_CENTER, fit(&p, text, &f, r.right() - x), f, SEC_INK);
+        if two {
+            let y2 = r.center().y + 12.0;
+            let f = regular(13.0);
+            let t = p.text(pos2(x, y2), Align2::LEFT_CENTER, fit(p, info, &f, right - x), f, ua::INK_S2);
+            bar(t.right() + 10.0, y2, 9.0);
+        } else {
+            bar(x, r.top() + r.height() * 0.84, 7.0);
+        }
+    }
+
+    fn rt_tag(&self, k: usize) -> Option<Tag> {
+        let racks = &self.rack.session.racks;
+        let c = &racks[k];
+        let clip = self.rack.engine.running.is_some() && self.rack_meters.get(&c.id).is_some_and(|s| s[2].clip || s[3].clip);
+        rack_tag(c.on, c.mute, c.solo, racks.iter().any(|r| r.solo), clip)
+    }
+
+    /// Niveau reçu sur une entrée de la carte.
+    fn rt_in_level(&self, l: usize, r: usize) -> (f32, f32) {
+        let at = |c: usize| self.card_in.get(c).map_or(widgets::NO_LEVEL, |m| m.bar());
+        widgets::loudest(at(l), at(r))
+    }
+
+    fn rt_out_level(&self, o: &OutPair) -> (f32, f32) {
+        let live = self.rack.engine.running.is_some();
+        self.out_meters.get(&(o.l, o.r)).filter(|_| live).map_or(widgets::NO_LEVEL, |m| widgets::loudest(m[0].bar(), m[1].bar()))
     }
 
     /// Entrées et sorties à montrer : celles qui servent, celles qu'on vient d'ajouter, ou toutes.
@@ -355,7 +457,7 @@ impl App {
         }
         egui::Popup::menu(resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
             ui.set_width(260.0);
-            ui.label(RichText::new("MONTRER UNE AUTRE ENTRÉE").font(caps(11.0)).color(SEC_INK));
+            ui.label(RichText::new("MONTRER UNE AUTRE ENTRÉE").font(caps(13.0)).color(SEC_INK));
             ui.add_space(4.0);
             egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
                 for (io, name, kind) in rows {
@@ -384,181 +486,204 @@ impl App {
                 ui.close();
             }
             ui.add_space(4.0);
-            ui.label(RichText::new("Sortie Windows : panneau en bas à droite").font(regular(12.0)).color(SEC_INK));
+            ui.label(RichText::new("Sortie Windows : panneau en bas à droite").font(regular(13.0)).color(SEC_INK));
         });
     }
 
     // -----------------------------------------------------------------------
     // Vue Grille
     // -----------------------------------------------------------------------
-    fn rt_grid(&mut self, ui: &mut egui::Ui, r: Rect, actions: &mut Vec<Action>) {
+    fn rt_grid(&mut self, ui: &mut egui::Ui, r: Rect, z: &Fit, actions: &mut Vec<Action>) {
         let p = ui.painter().clone();
         ua::dark_panel(&p, r);
-        let (mut ins, outs) = self.route_nodes(false);
+        let (mut ins, outs) = self.route_nodes(self.route_all);
         ins.sort_by_key(|(l, rr)| (l != rr, *l, *rr));
-        let racks = self.rack.session.racks.clone();
-        let n = racks.len().min(self.rack.chains.len());
+        let n = self.rack.session.racks.len().min(self.rack.chains.len());
         if n == 0 {
             p.text(r.center(), Align2::CENTER_CENTER, "Aucun rack : crée-le dans la page Rack", regular(15.0), ua::INK_D2);
             return;
         }
-        let running = self.rack.engine.running.is_some();
-        let (n_in, n_out) = self.channel_counts();
+        let inner = r.shrink(GRID_PAD);
+        let g = grid_fit(inner.size(), n, ins.len(), outs.len(), z.small);
+        let head = Rect::from_min_size(inner.min, vec2(inner.width(), g.head));
+        let body = Rect::from_min_max(pos2(inner.left(), head.bottom()), inner.max);
 
-        // Colonnes : à l'étroit, le nom rétrécit, puis les cases ; au-delà, on fait défiler.
-        let avail = r.width() - 32.0;
-        let cols = ins.len() as f32 * IN_W + outs.len() as f32 * OUT_W;
-        let name_w = (avail - cols - MID_GAP).clamp(200.0, NAME_W);
-        let s = ((avail - name_w - MID_GAP) / cols.max(1.0)).clamp(0.72, 1.0);
-        let (in_w, out_w) = (IN_W * s, OUT_W * s);
-        let content_w = (32.0 + name_w + ins.len() as f32 * in_w + MID_GAP + outs.len() as f32 * out_w).max(r.width());
+        // Colonne sous la souris : éclairée de haut en bas, pour suivre une case jusqu'à son titre.
+        let dx = self.route_dx;
+        let x_in = inner.left() + g.name - dx;
+        let x_out = x_in + ins.len() as f32 * g.in_w + g.add + MID_GAP;
+        let left_edge = inner.left() + g.name;
+        let hover = ui.ctx().pointer_hover_pos().filter(|m| inner.contains(*m) && m.x > left_edge && ui.ctx().layer_id_at(*m) == Some(ui.layer_id()));
+        let column = |m: Pos2| -> Option<Rect> {
+            let (x0, w, n) = if m.x < x_out - MID_GAP - g.add { (x_in, g.in_w, ins.len()) } else { (x_out, g.out_w, outs.len()) };
+            let i = ((m.x - x0) / w).floor();
+            (i >= 0.0 && (i as usize) < n).then(|| Rect::from_min_max(pos2(x0 + i * w, inner.top()), pos2(x0 + (i + 1.0) * w, inner.bottom())))
+        };
+        let clip = p.with_clip_rect(Rect::from_min_max(pos2(left_edge, inner.top()), inner.max));
+        if let Some(c) = hover.and_then(column) {
+            clip.rect_filled(c.shrink2(vec2(2.0, 0.0)), 4.0, Color32::from_white_alpha(14));
+        }
 
-        let head = Rect::from_min_max(pos2(r.left(), r.top() + 16.0), pos2(r.right(), r.top() + 82.0));
-        let body = Rect::from_min_max(pos2(r.left(), head.bottom()), pos2(r.right(), r.bottom() - 10.0));
-        let mut add_in: Option<egui::Response> = None;
-        let mut add_out: Option<egui::Response> = None;
         let out = ui
             .scope_builder(UiBuilder::new().max_rect(body), |ui| {
-                egui::ScrollArea::both().id_salt("rt_grid").auto_shrink([false, false]).show(ui, |ui| {
-                    let total_h = n as f32 * (ROW_H + 4.0) + 6.0 + 30.0 + 4.0;
-                    let (cr, _) = ui.allocate_exact_size(vec2(content_w, total_h), Sense::hover());
-                    let clip = ui.clip_rect();
-                    let p = ui.painter().clone();
-                    for (k, cfg) in racks.iter().enumerate().take(n) {
-                        let row = Rect::from_min_size(pos2(cr.left(), cr.top() + k as f32 * (ROW_H + 4.0)), vec2(content_w, ROW_H));
-                        self.rt_grid_row(ui, &p, row, k, cfg, &ins, &outs, name_w, in_w, out_w, actions);
-                    }
-                    let by = cr.top() + n as f32 * (ROW_H + 4.0) + 6.0;
-                    let b1 = Rect::from_min_size(pos2(cr.left() + 16.0, by), vec2(160.0, 30.0));
-                    let b2 = b1.translate(vec2(170.0, 0.0));
-                    add_in = Some(ua::button(ui, b1, egui::Id::unique("rt_gadd_in"), Label::Text("+ AUTRE ENTRÉE"), None, LIT_INK, true, 11.0).hint("Ajouter une colonne : une autre entrée de la carte"));
-                    add_out = Some(ua::button(ui, b2, egui::Id::unique("rt_gadd_out"), Label::Text("+ AUTRE SORTIE"), None, LIT_INK, true, 11.0).hint("Ajouter une colonne : une autre sortie de la carte"));
-                    let tip = "Clic : brancher ou débrancher · le chiffre = niveau envoyé (clic droit pour le régler)";
-                    let f = regular(13.0);
-                    let tx = b2.right() + 24.0;
-                    let right = clip.right().min(cr.right()) - 16.0;
-                    if right - tx > 120.0 {
-                        p.text(pos2(right, b1.center().y), Align2::RIGHT_CENTER, fit(&p, tip, &f, right - tx), f, SEC_INK);
+                ui.spacing_mut().scroll.fade.strength = 0.0;
+                let hidden = egui::scroll_area::ScrollBarVisibility::AlwaysHidden;
+                let mut list = egui::ScrollArea::both().id_salt("rt_grid").auto_shrink([false, false]).scroll_bar_visibility(hidden);
+                if let Some(x) = ui.data_mut(|d| d.remove_temp::<f32>(egui::Id::unique("rt_side_to"))) {
+                    list = list.horizontal_scroll_offset(x);
+                }
+                list.show(ui, |ui| {
+                    let (cr, _) = ui.allocate_exact_size(vec2(g.width, n as f32 * g.row), Sense::hover());
+                    for k in 0..n {
+                        let row = Rect::from_min_size(pos2(cr.left(), cr.top() + k as f32 * g.row), vec2(g.width, g.row - ROW_GAP));
+                        if ui.is_rect_visible(row) {
+                            self.rt_grid_row(ui, row, k, &ins, &outs, &g, body.left(), hover, actions);
+                        }
                     }
                 })
             })
             .inner;
-        if let Some(resp) = add_in {
-            self.rt_add_input(&resp, &ins);
+        let off = out.state.clamped_offset();
+        self.route_dx = off.x;
+        ua::scroll_mark(&p, Rect::from_min_max(pos2(r.right() - 6.0, body.top()), pos2(r.right() - 3.0, body.bottom())), off.y, body.height(), n as f32 * g.row);
+        if g.width > body.width() + 0.5 {
+            // Barre de côté, au pied des cases : à attraper, ou Maj + molette.
+            let track = Rect::from_min_max(pos2(left_edge, r.bottom() - 7.0), pos2(body.right(), r.bottom() - 2.0));
+            let (view, all) = (body.width() - g.name, g.width - g.name);
+            let w = track.width() * view / all;
+            let most = all - view;
+            let resp = ui.interact(track.expand2(vec2(0.0, 3.0)), egui::Id::unique("rt_side"), Sense::drag());
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ScrollBar, true, "Défiler vers les autres sorties"));
+            if resp.dragged() {
+                let to = (off.x + resp.drag_delta().x * most / (track.width() - w).max(1.0)).clamp(0.0, most);
+                ui.data_mut(|d| d.insert_temp(egui::Id::unique("rt_side_to"), to));
+            }
+            let x = track.left() + (track.width() - w) * (off.x / most).clamp(0.0, 1.0);
+            let hot = resp.hovered() || resp.dragged();
+            p.rect_filled(track, 2.5, hex(0x1A1B1D));
+            p.rect_filled(Rect::from_min_size(pos2(x, track.top()), vec2(w, 5.0)), 2.5, if hot { ua::LCD } else { hex(0x8C9096) });
+            resp.hint("Glisser : voir les autres colonnes (ou Maj + molette)");
         }
-        if let Some(resp) = add_out {
-            self.rt_add_output(&resp, &outs);
-        }
+        self.rt_grid_head(ui, head, &g, z, &ins, &outs, (x_in, x_out));
+    }
 
-        // En-tête des colonnes, décalé comme la grille quand elle défile de côté.
-        let dx = out.state.clamped_offset().x;
-        let hp = p.with_clip_rect(head);
-        let x0 = r.left() + 16.0 - dx;
-        let (yc, y1, y2) = (head.top() + 7.0, head.top() + 29.0, head.top() + 46.0);
-        hp.text(pos2(x0, y2), Align2::LEFT_CENTER, "RACKS", caps(12.0), SEC_INK);
-        let xin = x0 + name_w;
-        if !ins.is_empty() {
-            hp.text(pos2(xin + 4.0, head.top() + 23.0), Align2::LEFT_CENTER, "ENTRÉE · UNE SEULE", caps(12.0), ua::CYAN);
+    /// Titres des colonnes, avec ce qui arrive sur chaque entrée et ce qui part de chaque sortie.
+    #[allow(clippy::too_many_arguments)]
+    fn rt_grid_head(&mut self, ui: &mut egui::Ui, head: Rect, g: &GridFit, z: &Fit, ins: &[(usize, usize)], outs: &[OutPair], (x_in, x_out): (f32, f32)) {
+        let running = self.rack.engine.running.is_some();
+        let (n_in, n_out) = self.channel_counts();
+        let p = ui.painter().clone();
+        let n = self.rack.chains.len();
+        p.text(pos2(head.left() + 4.0, head.top() + 10.0), Align2::LEFT_CENTER, "RACKS", caps(13.0), ua::SOFT);
+        if !z.small {
+            p.text(pos2(head.left() + 4.0, head.top() + 32.0), Align2::LEFT_CENTER, "Clic sur une case : brancher ou débrancher", regular(13.0), ua::SOFT);
+            p.text(pos2(head.left() + 4.0, head.top() + 50.0), Align2::LEFT_CENTER, "Clic droit sur une sortie : son niveau", regular(13.0), ua::SOFT);
+        } else {
+            p.text(pos2(head.left() + 4.0, head.top() + 30.0), Align2::LEFT_CENTER, format!("{n} rack{}", if n > 1 { "s" } else { "" }), regular(13.0), ua::SOFT);
         }
-        let nf = FontId::new(14.0, strong());
+        let zone = Rect::from_min_max(pos2(head.left() + g.name, head.top()), head.max);
+        let mut ui = ui.new_child(UiBuilder::new().max_rect(zone).id_salt("rt_head"));
+        ui.set_clip_rect(zone.intersect(ui.clip_rect()));
+        let p = ui.painter().clone();
+        let (y1, y2, ym) = (head.top() + 10.0, head.top() + z.or(32.0, 30.0), head.top() + z.or(70.0, 47.0));
+        let tf = caps(13.0);
+        let bar = |x: f32, w: f32, level: (f32, f32)| {
+            let w = (w - 16.0).min(96.0);
+            ua::hmeter(&p, Rect::from_center_size(pos2(x, ym), vec2(w, 9.0)), &[level], false);
+        };
+        let nf = FontId::new(15.0, strong());
+        let in_all = ins.len() as f32 * g.in_w + g.add;
+        p.text(pos2(x_in + 6.0, y1), Align2::LEFT_CENTER, fit(&p, "ENTRÉE · UNE SEULE", &tf, in_all - 8.0), tf.clone(), ua::CYAN);
         for (i, (l, rr)) in ins.iter().enumerate() {
             let (num, kind) = input_label(*l, *rr);
             let absent = running && (*l).max(*rr) >= n_in;
-            let c = pos2(xin + (i as f32 + 0.5) * in_w, y2);
-            let t = hp.text(c, Align2::CENTER_CENTER, fit(&p, &format!("Entrée {num}"), &nf, in_w - 6.0), nf.clone(), if absent { ua::RED_INK } else { ua::INK_D });
-            let tip = if absent { format!("Entrée {num} : absente de la carte son") } else { format!("Entrée {num} de la carte ({kind})") };
-            ui.interact(t.intersect(head), egui::Id::unique(("rt_ghin", *l, *rr)), Sense::hover()).hint(tip);
+            let cx = x_in + (i as f32 + 0.5) * g.in_w;
+            let name = fit(&p, &format!("Entrée {num}"), &nf, g.in_w - 4.0);
+            p.text(pos2(cx, y2), Align2::CENTER_CENTER, name, nf.clone(), if absent { ua::RED_INK } else { ua::INK_D });
+            if !z.small {
+                let (t, c) = if absent { ("absente", ua::RED_INK) } else { (kind, ua::SOFT) };
+                p.text(pos2(cx, head.top() + 50.0), Align2::CENTER_CENTER, t, regular(13.0), c);
+            }
+            bar(cx, g.in_w, self.rt_in_level(*l, *rr));
+            let tip = if absent { format!("Entrée {num} : absente de la carte son") } else { format!("Entrée {num} de la carte ({kind}), et ce qui y arrive") };
+            ui.interact(Rect::from_x_y_ranges(cx - g.in_w / 2.0..=cx + g.in_w / 2.0, y2 - 10.0..=head.bottom()), egui::Id::unique(("rt_ghin", *l, *rr)), Sense::hover()).hint(tip);
         }
-        let xout = xin + ins.len() as f32 * in_w + MID_GAP;
-        hp.text(pos2(xout + 4.0, yc), Align2::LEFT_CENTER, "SORTIES · UNE OU PLUSIEURS", caps(12.0), ua::MAGENTA);
+        p.text(pos2(x_out + 6.0, y1), Align2::LEFT_CENTER, fit(&p, "SORTIES · UNE OU PLUSIEURS", &tf, outs.len() as f32 * g.out_w + g.add - 8.0), tf.clone(), ua::MAGENTA_INK);
         for (j, o) in outs.iter().enumerate() {
             let absent = running && o.micro_place().is_none() && o.l.max(o.r) >= n_out;
-            let cx = xout + (j as f32 + 0.5) * out_w;
+            let cx = x_out + (j as f32 + 0.5) * g.out_w;
             let name = self.out_name(o);
             let desc = if absent { "absente".to_string() } else if o.is_mono() { "mono".to_string() } else { self.out_desc(o) };
-            let t = hp.text(pos2(cx, y1), Align2::CENTER_CENTER, fit(&p, &name, &nf, out_w - 6.0), nf.clone(), ua::INK_D);
-            let sf = regular(11.0);
-            hp.text(pos2(cx, y2), Align2::CENTER_CENTER, fit(&p, &desc, &sf, out_w - 8.0), sf, if absent { ua::RED_INK } else { SEC_INK });
-            ui.interact(t.union(Rect::from_center_size(pos2(cx, y2), vec2(out_w - 8.0, 14.0))).intersect(head), egui::Id::unique(("rt_ghout", o.l, o.r)), Sense::hover())
+            p.text(pos2(cx, y2), Align2::CENTER_CENTER, fit(&p, &name, &nf, g.out_w - 4.0), nf.clone(), if absent { ua::RED_INK } else { ua::INK_D });
+            if !z.small {
+                let sf = regular(13.0);
+                p.text(pos2(cx, head.top() + 50.0), Align2::CENTER_CENTER, fit(&p, &desc, &sf, g.out_w - 8.0), sf, if absent { ua::RED_INK } else { ua::SOFT });
+            }
+            bar(cx, g.out_w, self.rt_out_level(o));
+            ui.interact(Rect::from_x_y_ranges(cx - g.out_w / 2.0..=cx + g.out_w / 2.0, y2 - 10.0..=head.bottom()), egui::Id::unique(("rt_ghout", o.l, o.r)), Sense::hover())
                 .hint(format!("{name} : {desc}"));
         }
+        // Une colonne de plus : au bout de chaque groupe, là où elle apparaîtra.
+        let long = g.add >= 96.0;
+        let mut plus = |x: f32, id: &'static str, short: &str, full: &str, tip: &str| {
+            let br = Rect::from_min_size(pos2(x + 6.0, y2 - 13.0), vec2(g.add - 12.0, 28.0));
+            let resp = ua::button(&mut ui, br, egui::Id::unique(id), Label::Text(if long { short } else { "+" }), None, LIT_INK, true, if long { 13.0 } else { 17.0 });
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, full));
+            resp.hint(tip)
+        };
+        let a = plus(x_in + ins.len() as f32 * g.in_w, "rt_add_in", "+ ENTRÉE", "+ AUTRE ENTRÉE", "Montrer une autre entrée de la carte : une colonne de plus");
+        let b = plus(x_out + outs.len() as f32 * g.out_w, "rt_add_out", "+ SORTIE", "+ AUTRE SORTIE", "Montrer une autre sortie de la carte : une colonne de plus");
+        self.rt_add_input(&a, ins);
+        self.rt_add_output(&b, outs);
     }
 
-    /// Une ligne de la grille : le rack, puis ses cases d'entrée et de sortie.
+    /// Une ligne de la grille : les cases d'entrée et de sortie, puis le rack, qui reste à gauche
+    /// quand la grille défile de côté (`left`).
     #[allow(clippy::too_many_arguments)]
-    fn rt_grid_row(
-        &mut self,
-        ui: &mut egui::Ui,
-        p: &Painter,
-        row: Rect,
-        k: usize,
-        cfg: &RackConfig,
-        ins: &[(usize, usize)],
-        outs: &[OutPair],
-        name_w: f32,
-        in_w: f32,
-        out_w: f32,
-        actions: &mut Vec<Action>,
-    ) {
-        p.rect_filled(row, 5.0, if k % 2 == 0 { hex(0x26282B) } else { hex(0x202225) });
+    fn rt_grid_row(&mut self, ui: &mut egui::Ui, row: Rect, k: usize, ins: &[(usize, usize)], outs: &[OutPair], g: &GridFit, left: f32, hover: Option<Pos2>, actions: &mut Vec<Action>) {
+        let p = ui.painter().clone();
+        let cfg = self.rack.session.racks[k].clone();
+        let hot = hover.is_some_and(|m| m.y >= row.top() && m.y < row.bottom() + ROW_GAP);
+        p.rect_filled(row, 5.0, Color32::from_white_alpha(if hot { 20 } else if k.is_multiple_of(2) { 7 } else { 0 }));
         let cy = row.center().y;
-        let x0 = row.left() + 16.0;
-
-        // Le rack : clic pour l'ouvrir, clic droit pour ses commandes.
-        let name_r = Rect::from_min_size(pos2(row.left() + 6.0, row.top() + 4.0), vec2(name_w + 4.0, ROW_H - 8.0));
-        let nresp = ui.interact(name_r, egui::Id::unique(("rt_gname", cfg.id)), Sense::click());
-        if nresp.hovered() {
-            p.rect_filled(name_r, 4.0, Color32::from_white_alpha(8));
-        }
-        let color = rack_color(cfg.color);
-        p.rect_filled(Rect::from_min_size(pos2(x0, cy - 19.0), vec2(6.0, 38.0)), 2.0, color);
-        let (st, stc) = rack_state(cfg);
-        let mut right = x0 + name_w - 14.0;
-        if !st.is_empty() {
-            right = p.text(pos2(right, cy), Align2::RIGHT_CENTER, st, caps(11.0), stc).left() - 10.0;
-        }
-        let nf = FontId::new(17.0, strong());
-        p.text(pos2(x0 + 16.0, cy - 9.0), Align2::LEFT_CENTER, fit(p, &cfg.name, &nf, right - x0 - 16.0), nf, ua::INK_D);
-        let plugs = self.rack.chains[k].plugins.len();
-        p.text(pos2(x0 + 16.0, cy + 12.0), Align2::LEFT_CENTER, format!("{plugs} plugin{}", if plugs > 1 { "s" } else { "" }), regular(12.0), SEC_INK);
-        if nresp.clone().hint(format!("{} · clic : ouvrir ce rack · clic droit : ses commandes", cfg.name)).clicked() {
-            actions.push(Action::SelectRack(k));
-            self.view = super::View::Rack;
-        }
-        nresp.context_menu(|ui| self.rack_menu(ui, k, actions));
+        let ch = (row.height() - 10.0).clamp(26.0, 38.0);
 
         // Entrée : une seule, cyan.
-        let mut x = x0 + name_w;
+        let mut x = row.left() + g.name;
         for (l, rr) in ins {
-            let c = Rect::from_center_size(pos2(x + in_w / 2.0, cy), vec2(56.0f32.min(in_w - 10.0), 34.0));
+            let c = Rect::from_center_size(pos2(x + g.in_w / 2.0, cy), vec2((g.in_w - 14.0).min(76.0), ch));
             let on = (cfg.in_l, cfg.in_r) == (*l, *rr);
             let resp = ui.interact(c, egui::Id::unique(("rt_gin", cfg.id, *l, *rr)), Sense::click());
-            cell(p, c, on.then_some(ua::CYAN), resp.hovered());
-            if on {
-                p.circle_filled(c.center(), 3.5, Color32::WHITE);
-            }
             let (num, _) = input_label(*l, *rr);
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, format!("{} : entrée {num}", cfg.name)));
+            cell(&p, c, on.then_some(ua::CYAN), resp.hovered());
+            if on || resp.hovered() {
+                p.text(c.center(), Align2::CENTER_CENTER, &num, caps(14.0), if on { ua::INK } else { ua::INK_D });
+            }
             let tip = if on { format!("{} écoute l'entrée {num}", cfg.name) } else { format!("Clic : {} écoute l'entrée {num} (une seule entrée par rack)", cfg.name) };
             if resp.hint(tip).clicked() && !on {
                 // L'ancienne entrée garde sa colonne : un clic ne fait pas bouger la grille.
-                if !self.route_extra_in.contains(&(cfg.in_l, cfg.in_r)) {
+                if cfg.has_input() && !self.route_extra_in.contains(&(cfg.in_l, cfg.in_r)) {
                     self.route_extra_in.push((cfg.in_l, cfg.in_r));
                 }
                 actions.push(Action::SetRoute(k, (*l, *rr), cfg.outs.clone()));
             }
-            x += in_w;
+            x += g.in_w;
         }
-        x += MID_GAP;
+        x += g.add + MID_GAP;
 
         // Sorties : une ou plusieurs, magenta, avec le niveau envoyé.
         for o in outs {
-            let c = Rect::from_center_size(pos2(x + out_w / 2.0, cy), vec2(96.0f32.min(out_w - 12.0), 34.0));
+            let c = Rect::from_center_size(pos2(x + g.out_w / 2.0, cy), vec2((g.out_w - 14.0).min(104.0), ch));
             let on = cfg.outs.contains(o);
             let resp = ui.interact(c, egui::Id::unique(("rt_gout", cfg.id, o.l, o.r)), Sense::click());
-            cell(p, c, on.then_some(ua::MAGENTA), resp.hovered());
             let oname = self.out_name(o);
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, format!("{} : {oname}", cfg.name)));
+            cell(&p, c, on.then_some(OUT_LIT), resp.hovered());
             if on {
-                p.text(c.center(), Align2::CENTER_CENTER, send_text(cfg.out_db(o)), caps(12.0), Color32::WHITE);
+                p.text(c.center(), Align2::CENTER_CENTER, send_text(cfg.out_db(o)), caps(14.0), ua::INK);
+            } else if resp.hovered() {
+                p.text(c.center(), Align2::CENTER_CENTER, "BRANCHER", caps(13.0), ua::INK_D);
             }
             let tip = if on {
                 format!("{} › {oname} · clic : débrancher · clic droit : régler le niveau envoyé", cfg.name)
@@ -587,18 +712,33 @@ impl App {
                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .show(|ui| self.send_level_menu(ui, k, cfg.id, *o, &title));
             }
-            x += out_w;
+            x += g.out_w;
         }
 
-        if !cfg.on {
-            p.rect_filled(row, 5.0, Color32::from_rgba_unmultiplied(0x23, 0x25, 0x28, 105));
+        // Le rack, par-dessus les cases qui défilent : clic pour l'ouvrir, clic droit pour ses commandes.
+        if row.left() < left - 0.5 {
+            p.rect_filled(Rect::from_min_max(pos2(left, row.top() - ROW_GAP), pos2(left + g.name, row.bottom() + ROW_GAP)), 0.0, hex(0x2E3034));
         }
+        let plate = Rect::from_min_size(pos2(left, row.top()), vec2(g.name - 10.0, row.height()));
+        let resp = ui.interact(plate, egui::Id::unique(("rt_gname", cfg.id)), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &cfg.name));
+        let plugs = self.rack.chains[k].plugins.len();
+        self.rt_plate(&p, plate, k, &format!("{plugs} plugin{}", if plugs > 1 { "s" } else { "" }), plate.right() - 10.0);
+        if resp.hovered() {
+            p.rect_filled(plate, 5.0, Color32::from_white_alpha(40));
+        }
+        let state = self.rt_tag(k).map(|t| format!(" · {}", t.hint())).unwrap_or_default();
+        if resp.clone().hint(format!("{}{state} · clic : ouvrir ce rack · clic droit : ses commandes", cfg.name)).clicked() {
+            actions.push(Action::SelectRack(k));
+            self.view = super::View::Rack;
+        }
+        resp.context_menu(|ui| self.rack_menu(ui, k, actions));
     }
 
     /// Réglage du niveau envoyé d'un rack vers une sortie (menu du clic droit).
     fn send_level_menu(&mut self, ui: &mut egui::Ui, k: usize, id: u64, o: OutPair, title: &str) {
         ui.set_width(240.0);
-        ui.label(RichText::new("NIVEAU ENVOYÉ").font(caps(11.0)).color(SEC_INK));
+        ui.label(RichText::new("NIVEAU ENVOYÉ").font(caps(13.0)).color(SEC_INK));
         ui.label(RichText::new(title).font(FontId::new(14.0, strong())).color(ua::INK_D));
         ui.add_space(4.0);
         let (lr, _) = ui.allocate_exact_size(vec2(240.0, 38.0), Sense::hover());
@@ -615,7 +755,7 @@ impl App {
         lresp.hint("Glisse vers le haut ou le bas, ou molette · double-clic : 0 dB");
         ui.add_space(4.0);
         let (br, _) = ui.allocate_exact_size(vec2(240.0, 28.0), Sense::hover());
-        if ua::button(ui, br, egui::Id::unique(("rt_level0", id, o.l, o.r)), Label::Text("REMETTRE À 0 dB"), None, LIT_INK, true, 11.0).clicked() {
+        if ua::button(ui, br, egui::Id::unique(("rt_level0", id, o.l, o.r)), Label::Text("REMETTRE À 0 dB"), None, LIT_INK, true, 13.0).clicked() {
             v = 0.0;
             ch = true;
         }
@@ -627,20 +767,31 @@ impl App {
     // -----------------------------------------------------------------------
     // Vue Câbles
     // -----------------------------------------------------------------------
-    fn rt_bay(&mut self, ui: &mut egui::Ui, r: Rect, actions: &mut Vec<Action>) {
+    fn rt_bay(&mut self, ui: &mut egui::Ui, r: Rect, z: &Fit, actions: &mut Vec<Action>) {
         let p = ui.painter().clone();
         p.rect_filled(r, 6.0, hex(0x17181A));
-        p.rect_stroke(r, 6.0, Stroke::new(1.0, hex(0x26282B)), egui::StrokeKind::Inside);
-        let inner = Rect::from_min_max(r.min + vec2(0.0, 14.0), r.max - vec2(0.0, 2.0));
-        ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
-            egui::ScrollArea::vertical().id_salt("rt_bay").auto_shrink([false, false]).show(ui, |ui| {
-                self.rt_patch(ui, inner.width(), inner.height(), actions);
-            });
-        });
+        p.rect_stroke(r, 6.0, Stroke::new(1.0, hex(0x2E3034)), egui::StrokeKind::Inside);
+        let inner = r.shrink(GRID_PAD);
+        let (top, bar) = inner.split_top_bottom_at_y(inner.bottom() - z.or(BAR_BIG, BAR_SMALL));
+        let c = Columns::of(inner.width());
+        let titles = Rect::from_min_size(top.min, vec2(top.width(), BAY_HEAD));
+        for (x, t) in [(c.input.0, "ENTRÉES DE LA CARTE"), (c.rack.0, "RACKS"), (c.output.0, "SORTIES")] {
+            p.text(pos2(top.left() + x, titles.top() + 10.0), Align2::LEFT_CENTER, t, caps(13.0), ua::SOFT);
+        }
+        let view = top.with_min_y(titles.bottom());
+        let out = ui
+            .scope_builder(UiBuilder::new().max_rect(view), |ui| {
+                ui.spacing_mut().scroll.fade.strength = 0.0;
+                egui::ScrollArea::vertical().id_salt("rt_bay").auto_shrink([false, false]).show(ui, |ui| self.rt_patch(ui, view.size(), &c, actions))
+            })
+            .inner;
+        ua::scroll_mark(&p, Rect::from_min_max(pos2(r.right() - 6.0, view.top()), pos2(r.right() - 3.0, view.bottom())), out.state.clamped_offset().y, view.height(), out.content_size.y);
+        self.rt_cable_bar(ui, bar, &c, actions);
     }
 
     /// La baie de câblage : entrées de la carte, racks, sorties.
-    fn rt_patch(&mut self, ui: &mut egui::Ui, w: f32, min_h: f32, actions: &mut Vec<Action>) {
+    fn rt_patch(&mut self, ui: &mut egui::Ui, room: egui::Vec2, c: &Columns, actions: &mut Vec<Action>) {
+        let (w, min_h) = (room.x, room.y);
         let (ins, outs) = self.route_nodes(self.route_all);
         let n = self.rack.chains.len().min(self.rack.session.racks.len());
         let racks = self.rack.session.racks.clone();
@@ -648,50 +799,29 @@ impl App {
         let running = self.rack.engine.running.is_some();
         let sr = self.sample_rate();
         let align = self.rack.session.align_outputs;
-
-        // Colonnes (maquette : 250, 360, 290 sur 1458).
-        let in_w = (w * 0.171).clamp(190.0, 250.0);
-        let rack_w = (w * 0.247).clamp(260.0, 360.0);
-        let out_w = (w * 0.199).clamp(220.0, 290.0);
-        let x_in = 24.0;
-        let x_out = w - 18.0 - out_w;
-        let x_rack = x_in + in_w + ((x_out - x_in - in_w - rack_w) * 0.55).max(40.0);
+        let b = bay_fit(min_h, n, ins.len(), outs.len());
+        let ((x_in, in_w), (x_rack, rack_w), (x_out, out_w)) = (c.input, c.rack, c.output);
+        let ((rack_h, rack_step), (in_h, in_step), (out_h, out_step)) = (b.rack, b.input, b.output);
 
         // Hauteurs (centres) : racks en colonne, entrées et sorties au plus près de leurs racks.
-        let rack_y: Vec<f32> = (0..n).map(|k| 62.0 + k as f32 * RACK_STEP).collect();
-        let mut want_in: Vec<(f32, usize)> = ins
-            .iter()
-            .enumerate()
-            .map(|(i, io)| {
-                let ys: Vec<f32> = (0..n).filter(|k| (racks[*k].in_l, racks[*k].in_r) == *io).map(|k| rack_y[k]).collect();
-                (if ys.is_empty() { UNUSED } else { ys.iter().sum::<f32>() / ys.len() as f32 }, i)
-            })
-            .collect();
-        let in_y = spread(&mut want_in, 24.0 + IN_H / 2.0, IN_H + 24.0);
-        let mut want_out: Vec<(f32, usize)> = outs
-            .iter()
-            .enumerate()
-            .map(|(i, o)| {
-                let ys: Vec<f32> = (0..n).filter(|k| racks[*k].outs.contains(o)).map(|k| rack_y[k]).collect();
-                (if ys.is_empty() { UNUSED } else { ys.iter().sum::<f32>() / ys.len() as f32 }, i)
-            })
-            .collect();
-        let out_y = spread(&mut want_out, 24.0 + OUT_H / 2.0, OUT_H + 26.0);
-        let content = rack_y.last().map_or(24.0, |y| y + RACK_H / 2.0)
-            .max(in_y.iter().fold(0.0f32, |a, y| a.max(*y + IN_H / 2.0)))
-            .max(out_y.iter().fold(0.0f32, |a, y| a.max(*y + OUT_H / 2.0)));
-        let buttons_y = (content + 30.0).max(min_h - 42.0);
-        let h = (buttons_y + 32.0 + 10.0).max(min_h);
+        let rack_y: Vec<f32> = (0..n).map(|k| (k as f32 + 0.5) * rack_step).collect();
+        let place = |users: Vec<usize>| if users.is_empty() { UNUSED } else { users.iter().map(|k| rack_y[*k]).sum::<f32>() / users.len() as f32 };
+        let mut want_in: Vec<(f32, usize)> = ins.iter().enumerate().map(|(i, io)| (place((0..n).filter(|k| (racks[*k].in_l, racks[*k].in_r) == *io).collect()), i)).collect();
+        let in_y = spread(&mut want_in, in_step / 2.0, min_h - in_step / 2.0, in_step);
+        let mut want_out: Vec<(f32, usize)> = outs.iter().enumerate().map(|(i, o)| (place((0..n).filter(|k| racks[*k].outs.contains(o)).collect()), i)).collect();
+        let out_y = spread(&mut want_out, out_step / 2.0, min_h - out_step / 2.0, out_step);
+        let h = (n as f32 * rack_step)
+            .max(in_y.iter().fold(0.0f32, |a, y| a.max(*y + in_step / 2.0)))
+            .max(out_y.iter().fold(0.0f32, |a, y| a.max(*y + out_step / 2.0)));
+        // Une fraction de pixel ne fait pas défiler.
+        let h = if h <= min_h + 1.0 { min_h } else { h };
 
         let (board, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
         let p = ui.painter().clone();
         let o0 = board.min.to_vec2();
-        for (x, t) in [(x_in, "ENTRÉES DE LA CARTE"), (x_rack, "RACKS"), (x_out, "SORTIES")] {
-            p.text(pos2(x, 7.0) + o0, Align2::LEFT_CENTER, t, caps(12.0), SEC_INK);
-        }
-        let in_rect = |i: usize| Rect::from_center_size(pos2(x_in + in_w / 2.0, in_y[i]) + o0, vec2(in_w, IN_H));
-        let rack_rect = |k: usize| Rect::from_center_size(pos2(x_rack + rack_w / 2.0, rack_y[k]) + o0, vec2(rack_w, RACK_H));
-        let out_rect = |j: usize| Rect::from_center_size(pos2(x_out + out_w / 2.0, out_y[j]) + o0, vec2(out_w, OUT_H));
+        let in_rect = |i: usize| Rect::from_center_size(pos2(x_in + in_w / 2.0, in_y[i]) + o0, vec2(in_w, in_h));
+        let rack_rect = |k: usize| Rect::from_center_size(pos2(x_rack + rack_w / 2.0, rack_y[k]) + o0, vec2(rack_w, rack_h));
+        let out_rect = |j: usize| Rect::from_center_size(pos2(x_out + out_w / 2.0, out_y[j]) + o0, vec2(out_w, out_h));
         let port_pos = |port: Port| -> Option<Pos2> {
             match port {
                 Port::Input(l, r) => ins.iter().position(|x| *x == (l, r)).map(|i| in_rect(i).right_center()),
@@ -705,7 +835,8 @@ impl App {
         let mut cables: Vec<(Cable, Vec<Pos2>, Color32, bool)> = Vec::new();
         for (k, cfg) in racks.iter().enumerate().take(n) {
             let c = rack_color(cfg.color);
-            let live = cfg.on && !cfg.mute;
+            // Éteint, le rack laisse passer le son : seul un rack coupé a ses câbles en pointillés.
+            let live = !matches!(self.rt_tag(k), Some(Tag::Muted | Tag::BySolo));
             if let (Some(a), Some(b)) = (port_pos(Port::Input(cfg.in_l, cfg.in_r)), port_pos(Port::RackIn(k))) {
                 cables.push((Cable::In(k), cable_points(a, b), c, live));
             }
@@ -722,7 +853,7 @@ impl App {
             self.route_sel = hovered;
         }
         if hovered.is_some() {
-            bg.hint("Clic : choisir ce câble (en bas : son niveau, son retard, le retirer)");
+            bg.hint("Clic : choisir ce câble (en dessous : son niveau, son retard, le retirer)");
         }
         for (_, pts, _, live) in &cables {
             if *live {
@@ -735,7 +866,6 @@ impl App {
             draw_cable(&p, pts, *c, *live, halo);
         }
 
-        let meters: std::collections::HashMap<u64, (f32, f32)> = self.rack_meters.iter().map(|(id, m)| (*id, widgets::loudest(m[0].bar(), m[1].bar()))).collect();
         let mut port_hits: Vec<(Rect, Port)> = Vec::new();
         let mut drag_start: Option<Port> = None;
         let mut jacks: Vec<(Pos2, Option<Color32>)> = Vec::new();
@@ -743,7 +873,7 @@ impl App {
         // Entrées de la carte.
         for (i, (l, r)) in ins.iter().enumerate() {
             let rr = in_rect(i);
-            let users: Vec<usize> = (0..n).filter(|k| (racks[*k].in_l, racks[*k].in_r) == (*l, *r)).collect();
+            let used = (0..n).any(|k| (racks[k].in_l, racks[k].in_r) == (*l, *r));
             let absent = running && (*l).max(*r) >= n_in;
             let resp = ui.interact(rr, egui::Id::unique(("rt_in", *l, *r)), Sense::click_and_drag());
             ua::dark_panel(&p, rr);
@@ -751,16 +881,20 @@ impl App {
                 p.rect_filled(rr, 6.0, Color32::from_white_alpha(6));
             }
             let (num, kind) = input_label(*l, *r);
-            let y1 = rr.center().y - 12.0;
-            p.text(pos2(rr.left() + 14.0, y1), Align2::LEFT_CENTER, format!("Entrée {num}"), FontId::new(17.0, strong()), ua::INK_D);
-            let (kt, kc) = if absent { ("ABSENTE", ua::RED_INK) } else { (if kind == "mono" { "MONO" } else { "STÉRÉO" }, ua::INK_D2) };
-            p.text(pos2(rr.right() - 30.0, y1), Align2::RIGHT_CENTER, kt, caps(11.0), kc);
-            let lv = users.iter().filter_map(|k| meters.get(&racks[*k].id)).fold(widgets::NO_LEVEL, |a, b| widgets::loudest(a, *b));
-            ua::hmeter(&p, Rect::from_min_size(pos2(rr.left() + 14.0, rr.center().y + 10.0), vec2(rr.width() - 60.0, 8.0)), &[lv], false);
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Entrée {num}")));
+            let two = rr.height() >= 52.0;
+            let y1 = if two { rr.center().y - 10.0 } else { rr.top() + rr.height() * 0.38 };
+            let (kt, kc) = if absent { ("ABSENTE", ua::RED_INK) } else { (if kind == "mono" { "MONO" } else { "STÉRÉO" }, ua::SOFT) };
+            let kr = p.text(pos2(rr.right() - 22.0, y1), Align2::RIGHT_CENTER, kt, caps(13.0), kc);
+            let nf = FontId::new(16.0, strong());
+            let x = rr.left() + 12.0;
+            p.text(pos2(x, y1), Align2::LEFT_CENTER, fit(&p, &format!("Entrée {num}"), &nf, kr.left() - 8.0 - x), nf, ua::INK_D);
+            let (my, mh) = if two { (rr.center().y + 13.0, 9.0) } else { (rr.top() + rr.height() * 0.78, 7.0) };
+            ua::hmeter(&p, Rect::from_min_max(pos2(x, my - mh / 2.0), pos2(rr.right() - 22.0, my + mh / 2.0)), &[self.rt_in_level(*l, *r)], false);
             if resp.drag_started() {
                 drag_start = Some(Port::Input(*l, *r));
             }
-            resp.hint(if users.is_empty() { "Entrée libre : tire un câble vers l'entrée d'un rack" } else { "Tire un câble vers un rack pour qu'il écoute cette entrée" });
+            resp.hint(if !used { "Entrée libre : tire un câble vers l'entrée d'un rack" } else { "Tire un câble vers un rack pour qu'il écoute cette entrée" });
             port_hits.push((rr.expand(8.0), Port::Input(*l, *r)));
             jacks.push((rr.right_center(), None));
         }
@@ -768,38 +902,18 @@ impl App {
         // Racks.
         for (k, cfg) in racks.iter().enumerate().take(n) {
             let rr = rack_rect(k);
-            let c = rack_color(cfg.color);
             let resp = ui.interact(rr, egui::Id::unique(("rt_rack", cfg.id)), Sense::click_and_drag());
-            silver_card(&p, rr);
-            let bar_c = if cfg.on { c } else { ua::lerp(c, hex(0x8A8D92), 0.6) };
-            p.rect_filled(Rect::from_min_size(rr.min, vec2(10.0, RACK_H)), CornerRadius { nw: 5, sw: 5, ne: 0, se: 0 }, bar_c);
-            let (st, stc) = match rack_state(cfg) {
-                ("", _) => ("ON", ua::GREEN),
-                ("ÉTEINT", _) => ("ÉTEINT", hex(0x5C6066)),
-                other => other,
-            };
-            let tf = caps(11.0);
-            let tw = p.layout_no_wrap(st.to_string(), tf.clone(), stc).size().x + 16.0;
-            let tag = Rect::from_min_size(pos2(rr.right() - 28.0 - tw, rr.center().y - 10.0), vec2(tw, 20.0));
-            p.rect_filled(tag, 3.0, hex(0x1B1C1E));
-            p.text(tag.center(), Align2::CENTER_CENTER, st, tf, stc);
-            let nf = FontId::new(18.0, strong());
-            let tx = rr.left() + 22.0;
-            p.text(pos2(tx, rr.center().y - 10.0), Align2::LEFT_CENTER, fit(&p, &cfg.name, &nf, tag.left() - tx - 10.0), nf, ua::INK_S);
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &cfg.name));
             let ch = &self.rack.chains[k];
             let plugs = ch.plugins.len();
             let added = ch.delays[..cfg.outs.len().min(ch.delays.len())].iter().copied().max().unwrap_or(0);
-            let mut info = format!("{plugs} plugin{} · latence {}", if plugs > 1 { "s" } else { "" }, ms(ch.latency, sr));
+            let mut info = format!("{plugs} plugin{} · {}", if plugs > 1 { "s" } else { "" }, ms(ch.latency, sr));
             if added > 0 && align {
                 info += &format!(" · +{}", ms(added, sr));
             }
-            let inf = caps(12.0);
-            p.text(pos2(tx, rr.center().y + 13.0), Align2::LEFT_CENTER, fit(&p, &info, &inf, tag.left() - tx - 10.0), inf, ua::INK_S2);
-            if !cfg.on {
-                p.rect_filled(rr, 5.0, Color32::from_black_alpha(45));
-            }
+            self.rt_plate(&p, rr, k, &info, rr.right() - 22.0);
             if resp.hovered() {
-                p.rect_filled(rr, 5.0, Color32::from_white_alpha(22));
+                p.rect_filled(rr, 5.0, Color32::from_white_alpha(40));
             }
             if resp.drag_started() {
                 let side = resp.interact_pointer_pos().is_none_or(|pp| pp.x < rr.center().x);
@@ -812,11 +926,11 @@ impl App {
             resp.context_menu(|ui| self.rack_menu(ui, k, actions));
             port_hits.push((Rect::from_min_max(rr.min - vec2(8.0, 8.0), pos2(rr.center().x, rr.bottom() + 8.0)), Port::RackIn(k)));
             port_hits.push((Rect::from_min_max(pos2(rr.center().x, rr.top() - 8.0), rr.max + vec2(8.0, 8.0)), Port::RackOut(k)));
-            jacks.push((rr.left_center(), Some(bar_c)));
-            jacks.push((rr.right_center(), Some(bar_c)));
+            jacks.push((rr.left_center(), Some(rack_color(cfg.color))));
+            jacks.push((rr.right_center(), Some(rack_color(cfg.color))));
         }
         if n == 0 {
-            p.text(pos2(x_rack, 62.0) + o0, Align2::LEFT_CENTER, "Aucun rack : crée-le dans la page Rack", regular(15.0), ua::INK_D2);
+            p.text(pos2(x_rack, 20.0) + o0, Align2::LEFT_CENTER, "Aucun rack : crée-le dans la page Rack", regular(15.0), ua::INK_D2);
         }
 
         // Sorties.
@@ -837,45 +951,8 @@ impl App {
                 }
                 None => (pair_label(o.l, o.r), if o.l == o.r { "Sortie mono".to_string() } else { "Sortie de la carte".to_string() }),
             };
-            // Puces des racks qui y arrivent : trois au plus, puis « + N ».
-            let cf = FontId::new(12.0, strong());
-            let x_left = rr.left() + 30.0;
-            let x_right = rr.right() - 14.0;
-            let mut chips: Vec<(Pos2, String, Color32)> = Vec::new();
-            let (mut cx, mut line) = (x_left, 0usize);
-            let mut shown = 0;
-            for k in feeders.iter().take(3) {
-                let label = fit(&p, &racks[*k].name, &cf, 110.0);
-                let cw = 12.0 + p.layout_no_wrap(label.clone(), cf.clone(), CHIP_INK).size().x;
-                if cx + cw > x_right && cx > x_left {
-                    if line == 1 {
-                        break;
-                    }
-                    line += 1;
-                    cx = x_left;
-                }
-                chips.push((pos2(cx, line as f32), label, rack_color(racks[*k].color)));
-                cx += cw + 12.0;
-                shown += 1;
-            }
-            let more = feeders.len() - shown;
-            let mut more_at = None;
-            if more > 0 {
-                let mw = p.layout_no_wrap(format!("+ {more}"), regular(12.0), SEC_INK).size().x;
-                if cx + mw > x_right && line == 0 {
-                    line = 1;
-                    cx = x_left;
-                }
-                more_at = Some(pos2(cx, line as f32));
-            }
-            let lines = if feeders.is_empty() { 0 } else { line + 1 };
-            let block = 20.0 + 9.0 + lines as f32 * 17.0 + (lines.max(1) - 1) as f32 * 4.0 + if lines > 0 { 9.0 } else { 0.0 } + 8.0;
-            let top = rr.center().y - block / 2.0;
-            let code_r = {
-                let cw = p.layout_no_wrap(code.clone(), caps(12.0), ua::LCD).size().x + 12.0;
-                Rect::from_min_size(pos2(x_left, top), vec2(cw, 20.0))
-            };
-            ua::lcd(&p, code_r, &code, ua::LCD, 12.0, false);
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name} {code}")));
+            let (x_left, x_right) = (rr.left() + 24.0, rr.right() - 12.0);
             let (note, nc) = if absent {
                 ("ABSENTE", ua::RED_INK)
             } else if feeders.is_empty() {
@@ -885,21 +962,44 @@ impl App {
             } else {
                 ("", ua::GREEN)
             };
-            let note_x = if note.is_empty() { x_right } else { p.text(pos2(x_right, code_r.center().y), Align2::RIGHT_CENTER, note, caps(11.0), nc).left() - 8.0 };
+            let level = self.rt_out_level(o);
             let nf = FontId::new(16.0, strong());
-            p.text(pos2(code_r.right() + 8.0, code_r.center().y), Align2::LEFT_CENTER, fit(&p, &name, &nf, note_x - code_r.right() - 8.0), nf, ua::INK_D);
-            let chips_top = code_r.bottom() + 9.0;
-            for (at, label, col) in chips {
-                let y = chips_top + at.y * 21.0 + 8.5;
-                ua::led(&p, pos2(at.x + 3.5, y), 3.5, col, true);
-                p.text(pos2(at.x + 12.0, y), Align2::LEFT_CENTER, label, cf.clone(), CHIP_INK);
+            let code_w = p.layout_no_wrap(code.clone(), caps(14.0), ua::LCD).size().x + 14.0;
+            let code_at = |y: f32| Rect::from_min_size(pos2(x_left, y - 11.0), vec2(code_w, 22.0));
+            if rr.height() >= 88.0 {
+                // Le nom ; les racks qui y arrivent ; le niveau, et l'état de la sortie.
+                let y1 = rr.top() + 20.0;
+                ua::lcd(&p, code_at(y1), &code, ua::LCD, 14.0, false);
+                p.text(pos2(x_left + code_w + 8.0, y1), Align2::LEFT_CENTER, fit(&p, &name, &nf, x_right - x_left - code_w - 8.0), nf, ua::INK_D);
+                let y2 = rr.center().y + 2.0;
+                let cf = FontId::new(13.0, strong());
+                let mut x = x_left;
+                for (i, k) in feeders.iter().enumerate() {
+                    let rest = feeders.len() - i;
+                    let label = p.layout_no_wrap(racks[*k].name.clone(), cf.clone(), CHIP_INK).size().x;
+                    let room = x_right - x - if rest > 1 { 34.0 } else { 0.0 };
+                    if i > 0 && label + 12.0 > room {
+                        p.text(pos2(x, y2), Align2::LEFT_CENTER, format!("+ {rest}"), regular(13.0), CHIP_INK);
+                        break;
+                    }
+                    ua::led(&p, pos2(x + 3.5, y2), 3.5, rack_color(racks[*k].color), true);
+                    x = p.text(pos2(x + 12.0, y2), Align2::LEFT_CENTER, fit(&p, &racks[*k].name, &cf, room - 12.0), cf.clone(), CHIP_INK).right() + 12.0;
+                }
+                if feeders.is_empty() {
+                    p.text(pos2(x_left, y2), Align2::LEFT_CENTER, fit(&p, "Tire un câble depuis un rack", &regular(13.0), x_right - x_left), regular(13.0), ua::SOFT);
+                }
+                let y3 = rr.bottom() - 18.0;
+                let end = if note.is_empty() { x_right } else { p.text(pos2(x_right, y3), Align2::RIGHT_CENTER, note, caps(13.0), nc).left() - 10.0 };
+                ua::hmeter(&p, Rect::from_min_max(pos2(x_left, y3 - 5.0), pos2(end, y3 + 4.0)), &[level], false);
+            } else {
+                let two = rr.height() >= 52.0;
+                let y1 = if two { rr.center().y - 10.0 } else { rr.top() + rr.height() * 0.38 };
+                ua::lcd(&p, code_at(y1), &code, ua::LCD, 14.0, false);
+                let end = if note.is_empty() { x_right } else { p.text(pos2(x_right, y1), Align2::RIGHT_CENTER, note, caps(13.0), nc).left() - 8.0 };
+                p.text(pos2(x_left + code_w + 8.0, y1), Align2::LEFT_CENTER, fit(&p, &name, &nf, end - x_left - code_w - 8.0), nf, ua::INK_D);
+                let (my, mh) = if two { (rr.center().y + 13.0, 9.0) } else { (rr.top() + rr.height() * 0.80, 7.0) };
+                ua::hmeter(&p, Rect::from_min_max(pos2(x_left, my - mh / 2.0), pos2(x_right, my + mh / 2.0)), &[level], false);
             }
-            if let Some(at) = more_at {
-                p.text(pos2(at.x, chips_top + at.y * 21.0 + 8.5), Align2::LEFT_CENTER, format!("+ {more}"), regular(12.0), SEC_INK);
-            }
-            let my = chips_top + lines as f32 * 21.0 + if lines > 0 { 5.0 } else { 0.0 };
-            let lv = self.out_meters.get(&(o.l, o.r)).map_or(widgets::NO_LEVEL, |m| widgets::loudest(m[0].bar(), m[1].bar()));
-            ua::hmeter(&p, Rect::from_min_size(pos2(x_left, my), vec2(rr.right() - 14.0 - x_left - 36.0, 8.0)), &[lv], false);
             if resp.drag_started() {
                 drag_start = Some(Port::Output(*o));
             }
@@ -915,14 +1015,6 @@ impl App {
         for (c, ring) in jacks {
             ua::jack(&p, c, ring);
         }
-
-        // Montrer une autre entrée, une autre sortie.
-        let b1 = Rect::from_min_size(pos2(x_in, buttons_y) + o0, vec2(in_w, 32.0));
-        let b2 = Rect::from_min_size(pos2(x_out, buttons_y) + o0, vec2(out_w, 32.0));
-        let r1 = ua::button(ui, b1, egui::Id::unique("rt_add_in"), Label::Text("+ AUTRE ENTRÉE"), None, LIT_INK, true, 12.0).hint("Montrer une autre entrée de la carte, pour y brancher un rack");
-        let r2 = ua::button(ui, b2, egui::Id::unique("rt_add_out"), Label::Text("+ AUTRE SORTIE"), None, LIT_INK, true, 12.0).hint("Montrer une autre sortie de la carte");
-        self.rt_add_input(&r1, &ins);
-        self.rt_add_output(&r2, &outs);
 
         // Câble en cours de tirage.
         let pointer = ui.ctx().pointer_latest_pos();
@@ -968,131 +1060,130 @@ impl App {
     // -----------------------------------------------------------------------
     // Panneaux du bas
     // -----------------------------------------------------------------------
-    fn rt_align_panel(&mut self, ui: &mut egui::Ui, r: Rect, actions: &mut Vec<Action>) {
+    fn rt_align_panel(&mut self, ui: &mut egui::Ui, r: Rect, z: &Fit, actions: &mut Vec<Action>) {
         let p = ui.painter().with_clip_rect(r);
         ua::dark_panel(&p, r);
-        let inner = r.shrink2(vec2(16.0, 14.0));
+        let inner = r.shrink2(vec2(14.0, z.or(14.0, 10.0)));
         let align = self.rack.session.align_outputs;
         let sw = Rect::from_min_size(inner.min, vec2(62.0, 30.0));
-        let tip = "Allumé : les racks rapides attendent le plus lent de la même sortie · éteint : chaque rack sort au plus tôt (retours de scène)";
-        if ua::switch(ui, sw, egui::Id::unique("rt_align"), align).hint(tip).clicked() {
+        let tip = "Allumé : sur une même sortie, les racks rapides attendent le plus lent, sans effet de peigne · éteint : chaque rack sort au plus tôt (retours de scène)";
+        let resp = ua::switch(ui, sw, egui::Id::unique("rt_align"), align);
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, align, "Aligner les sorties"));
+        if resp.hint(tip).clicked() {
             actions.push(Action::SetAlign(!align));
         }
         p.text(pos2(sw.right() + 12.0, sw.center().y), Align2::LEFT_CENTER, "Aligner les sorties", FontId::new(17.0, strong()), ua::INK_D);
-        let text = if align {
-            "Sur une même sortie, les racks rapides attendent le plus lent : tout arrive ensemble, sans effet de peigne."
-        } else {
-            "Chaque rack sort au plus tôt, sans attendre les autres : utile pour les retours de scène."
-        };
-        let g = para(&p, text, 14.0, SOFT, inner.width());
-        p.galley(pos2(inner.left(), sw.bottom() + 8.0), g, SOFT);
 
-        // Alerte seulement quand rien ne s'entend.
+        // Rien ne s'entend : l'alerte remplace l'explication.
         let racks = &self.rack.session.racks;
         if !racks.is_empty() && racks.iter().all(|r| r.outs.is_empty()) {
-            let t = "Aucun rack n'est branché sur une sortie : on n'entend rien.";
-            let y = inner.bottom() - 8.0;
+            let y = sw.bottom() + 20.0;
             ua::led(&p, pos2(inner.left() + 5.0, y), 4.5, ua::RED, true);
-            let f = regular(13.0);
-            p.text(pos2(inner.left() + 18.0, y), Align2::LEFT_CENTER, fit(&p, t, &f, inner.width() - 18.0), f, ua::INK_D);
+            let f = FontId::new(14.0, strong());
+            p.text(pos2(inner.left() + 18.0, y), Align2::LEFT_CENTER, fit(&p, "Aucun rack n'a de sortie : on n'entend rien.", &f, inner.width() - 18.0), f, ua::RED_SOFT);
+            return;
         }
+        let text = match (align, z.small) {
+            (true, false) => "Sur une même sortie, les racks rapides attendent le plus lent : tout arrive ensemble, sans effet de peigne.",
+            (true, true) => "Les racks d'une même sortie arrivent ensemble.",
+            (false, false) => "Chaque rack sort au plus tôt, sans attendre les autres : utile pour les retours de scène.",
+            (false, true) => "Chaque rack sort au plus tôt, sans attendre.",
+        };
+        let g = para(&p, text, 14.0, SOFT, inner.width());
+        p.galley(pos2(inner.left(), sw.bottom() + z.or(8.0, 10.0)), g, SOFT);
     }
 
-    /// Le câble choisi dans la vue Câbles : son niveau, son retard, le retirer.
-    fn rt_cable_panel(&mut self, ui: &mut egui::Ui, r: Rect, actions: &mut Vec<Action>) {
-        let p = ui.painter().with_clip_rect(r);
-        ua::dark_panel(&p, r);
-        let inner = r.shrink2(vec2(16.0, 14.0));
-        section(&p, Rect::from_min_size(inner.min, vec2(inner.width(), 16.0)), "CÂBLE CHOISI", "");
+    /// Pied des câbles : le câble choisi (son niveau, son retard, le retirer), entre « autre entrée »
+    /// et « autre sortie ».
+    fn rt_cable_bar(&mut self, ui: &mut egui::Ui, r: Rect, c: &Columns, actions: &mut Vec<Action>) {
+        let p = ui.painter().clone();
+        p.line_segment([r.left_top(), r.right_top()], Stroke::new(1.0, hex(0x2E3034)));
+        let y = r.center().y + 2.0;
+        let (ins, outs) = self.route_nodes(self.route_all);
+        let bw = c.input.1.min(170.0);
+        let b1 = Rect::from_center_size(pos2(r.left() + c.input.0 + bw / 2.0, y), vec2(bw, 32.0));
+        let b2 = Rect::from_center_size(pos2(r.left() + c.output.0 + c.output.1 - bw / 2.0, y), vec2(bw, 32.0));
+        let r1 = ua::button(ui, b1, egui::Id::unique("rt_add_in"), Label::Text("+ AUTRE ENTRÉE"), None, LIT_INK, true, 13.0).hint("Montrer une autre entrée de la carte, pour y brancher un rack");
+        let r2 = ua::button(ui, b2, egui::Id::unique("rt_add_out"), Label::Text("+ AUTRE SORTIE"), None, LIT_INK, true, 13.0).hint("Montrer une autre sortie de la carte");
+        self.rt_add_input(&r1, &ins);
+        self.rt_add_output(&r2, &outs);
+
+        let mid = Rect::from_min_max(pos2(b1.right() + 14.0, r.top()), pos2(b2.left() - 14.0, r.bottom()));
         let sr = self.sample_rate();
-        let sel = self.route_sel.filter(|c| match c {
+        self.route_sel = self.route_sel.filter(|c| match c {
             Cable::In(k) => *k < self.rack.chains.len().min(self.rack.session.racks.len()),
             Cable::Out(k, o) => *k < self.rack.chains.len() && self.rack.session.racks.get(*k).is_some_and(|r| r.outs.contains(o)),
         });
-        if sel.is_none() {
-            self.route_sel = None;
-        }
-        let ly = inner.top() + 16.0 + 10.0 + 11.0;
-        let tf = FontId::new(16.0, strong());
-        let wells_r = Rect::from_min_size(pos2(inner.left(), ly + 11.0 + 10.0), vec2(inner.width(), 48.0));
-        let ww = (wells_r.width() - 8.0) / 2.0;
-        let w1 = Rect::from_min_size(wells_r.min, vec2(ww, 48.0));
-        let w2 = w1.translate(vec2(ww + 8.0, 0.0));
-        let well = |p: &Painter, r: Rect, k: &str, v: &str, color: Color32| {
-            ua::well(p, r, false);
-            p.text(r.left_top() + vec2(8.0, 14.0), Align2::LEFT_CENTER, k, caps(11.0), hex(0x7C8086));
-            let f = FontId::new(14.0, strong());
-            p.text(r.left_top() + vec2(8.0, 34.0), Align2::LEFT_CENTER, fit(p, v, &f, r.width() - 16.0), f, color);
+        let Some(sel) = self.route_sel else {
+            let f = regular(14.0);
+            let text = "Tire un câble d'un point à un autre pour brancher · clique un câble pour le régler ou le retirer";
+            p.text(mid.center(), Align2::CENTER_CENTER, fit(&p, text, &f, mid.width()), f, ua::SOFT);
+            return;
         };
-        let mut can_remove = false;
-        match sel {
-            None => {
-                p.text(pos2(inner.left(), ly), Align2::LEFT_CENTER, "Aucun câble choisi", tf, SEC_INK);
-                well(&p, w1, "NIVEAU", "—", hex(0x5C6066));
-                well(&p, w2, "RETARD AJOUTÉ", "—", hex(0x5C6066));
-                ui.interact(Rect::from_min_max(pos2(inner.left(), ly - 11.0), wells_r.max), egui::Id::unique("rt_sel_none"), Sense::hover()).hint("Clique un câble dans la baie pour le choisir");
+        let k = match sel {
+            Cable::In(k) | Cable::Out(k, _) => k,
+        };
+        let cfg = self.rack.session.racks[k].clone();
+        // De droite à gauche : retirer, le retard, le niveau ; le nom prend ce qui reste.
+        let h = 32.0;
+        let slot = |x1: f32, w: f32| Rect::from_min_size(pos2(x1 - w, y - h / 2.0), vec2(w, h));
+        let well = |p: &Painter, r: Rect, k: &str, v: &str| {
+            ua::well(p, r, false);
+            let t = p.text(pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, k, regular(13.0), ua::SOFT);
+            let f = FontId::new(15.0, strong());
+            p.text(pos2(r.right() - 8.0, r.center().y), Align2::RIGHT_CENTER, fit(p, v, &f, r.right() - 14.0 - t.right()), f, ua::LCD);
+        };
+        let (title, end) = match sel {
+            Cable::In(_) => {
+                let (num, _) = input_label(cfg.in_l, cfg.in_r);
+                let w = slot(mid.right(), 150.0);
+                well(&p, w, "Latence", &ms(self.rack.chains[k].latency, sr));
+                ui.interact(w, egui::Id::unique("rt_sel_in"), Sense::hover()).hint("Un rack écoute une seule entrée : pour la changer, tire un câble depuis une autre entrée");
+                (format!("Entrée {num} › {}", cfg.name), w.left())
             }
-            Some(Cable::In(k)) => {
-                let cfg = &self.rack.session.racks[k];
-                let (num, kind) = input_label(cfg.in_l, cfg.in_r);
-                ua::led(&p, pos2(inner.left() + 5.0, ly), 5.0, rack_color(cfg.color), true);
-                p.text(pos2(inner.left() + 18.0, ly), Align2::LEFT_CENTER, fit(&p, &format!("Entrée {num} › {}", cfg.name), &tf, inner.width() - 18.0), tf, ua::INK_D);
-                well(&p, w1, "ENTRÉE", &format!("Entrée {num} · {kind}"), ua::LCD);
-                well(&p, w2, "LATENCE DU RACK", &ms(self.rack.chains[k].latency, sr), ua::LCD);
-                ui.interact(w1, egui::Id::unique("rt_sel_in"), Sense::hover()).hint("Un rack écoute une seule entrée : pour la changer, tire un câble depuis une autre entrée");
-            }
-            Some(Cable::Out(k, o)) => {
-                let cfg = self.rack.session.racks[k].clone();
-                let ch = &self.rack.chains[k];
+            Cable::Out(_, o) => {
                 let oname = self.out_name(&o);
-                ua::led(&p, pos2(inner.left() + 5.0, ly), 5.0, rack_color(cfg.color), true);
-                p.text(pos2(inner.left() + 18.0, ly), Align2::LEFT_CENTER, fit(&p, &format!("{} › {oname}", cfg.name), &tf, inner.width() - 18.0), tf, ua::INK_D);
+                let rm = slot(mid.right(), 160.0);
+                let dl = slot(rm.left() - 8.0, 130.0);
+                let lv = slot(dl.left() - 8.0, 140.0);
+                if ua::button_ink(ui, rm, egui::Id::unique("rt_unplug"), "RETIRER LE CÂBLE", hex(0xFFA9A3), 13.0).hint(format!("{} ne sortira plus par {oname}", cfg.name)).clicked() {
+                    let outs: Vec<OutPair> = cfg.outs.iter().copied().filter(|x| *x != o).collect();
+                    // La sortie reste à l'écran, libre, pour y revenir.
+                    if o.micro_place().is_none() && !self.route_extra_out.contains(&o) {
+                        self.route_extra_out.push(o);
+                    }
+                    actions.push(Action::SetRoute(k, (cfg.in_l, cfg.in_r), outs));
+                    self.route_sel = None;
+                }
                 let j = cfg.outs.iter().position(|x| *x == o).unwrap_or(0);
-                let added = ch.delays.get(j).copied().unwrap_or(0);
+                let added = self.rack.chains[k].delays.get(j).copied().unwrap_or(0);
+                well(&p, dl, "Retard", &ms(added, sr));
+                ui.interact(dl, egui::Id::unique("rt_sel_delay"), Sense::hover()).hint(if self.rack.session.align_outputs && added > 0 {
+                    "Retard ajouté pour que ce rack arrive en même temps que le plus lent de la sortie"
+                } else {
+                    "Aucun retard ajouté sur ce câble"
+                });
                 // Niveau : réglable en glissant, comme les afficheurs de la console.
                 let mut v = cfg.out_db(&o);
-                let (mut changed, lresp) = ua::drag_db(ui, w1, egui::Id::unique(("rt_sel_level", cfg.id, o.l, o.r)), &mut v, -60.0, 12.0);
+                let (mut changed, lresp) = ua::drag_db(ui, lv, egui::Id::unique(("rt_sel_level", cfg.id, o.l, o.r)), &mut v, -60.0, 12.0);
                 if lresp.double_clicked() {
                     v = 0.0;
                     changed = true;
                 }
-                well(&p, w1, "NIVEAU", &send_text(v), ua::LCD);
+                well(&p, lv, "Niveau", &send_text(v));
                 if lresp.hovered() || lresp.dragged() {
-                    p.rect_stroke(w1, 3.0, Stroke::new(1.0, Color32::from_white_alpha(60)), egui::StrokeKind::Inside);
+                    p.rect_stroke(lv, 3.0, Stroke::new(1.0, Color32::from_white_alpha(120)), egui::StrokeKind::Inside);
                 }
                 lresp.hint("Niveau envoyé vers cette sortie : glisse vers le haut ou le bas, ou molette · double-clic : 0 dB");
                 if changed {
                     self.rack.set_out_level(k, o, v);
                 }
-                well(&p, w2, "RETARD AJOUTÉ", &ms(added, sr), ua::LCD);
-                ui.interact(w2, egui::Id::unique("rt_sel_delay"), Sense::hover()).hint(if self.rack.session.align_outputs && added > 0 {
-                    "Retard ajouté pour que ce rack arrive en même temps que le plus lent de la sortie"
-                } else {
-                    "Aucun retard ajouté sur ce câble"
-                });
-                can_remove = true;
+                (format!("{} › {oname}", cfg.name), lv.left())
             }
-        }
-        let by = wells_r.bottom() + 10.0;
-        let rm = Rect::from_min_size(pos2(inner.right() - 130.0, by), vec2(130.0, 30.0));
-        let all = Rect::from_min_max(pos2(inner.left(), by), pos2(rm.left() - 6.0, by + 30.0));
-        let label = "VOIR TOUTES LES ENTRÉES ET SORTIES";
-        let size = caps_fit(&p, label, all.width() - 14.0, 11.0);
-        let tip = if self.route_all { "Allumé : tous les canaux de la carte sont montrés · clic : seulement ceux qui servent" } else { "Montrer tous les canaux de la carte, même ceux qui ne servent pas" };
-        if ua::button(ui, all, egui::Id::unique("rt_all"), Label::Text(label), self.route_all.then_some(LIT), LIT_INK, true, size).hint(tip).clicked() {
-            self.route_all = !self.route_all;
-        }
-        let rresp = dark_button(ui, rm, egui::Id::unique("rt_unplug"), "RETIRER LE CÂBLE", can_remove, 11.0);
-        if let (true, Some(Cable::Out(k, o))) = (can_remove, sel) {
-            if rresp.hint("Ce rack ne sortira plus ici").clicked() {
-                let cfg = &self.rack.session.racks[k];
-                let outs: Vec<OutPair> = cfg.outs.iter().copied().filter(|x| *x != o).collect();
-                actions.push(Action::SetRoute(k, (cfg.in_l, cfg.in_r), outs));
-                self.route_sel = None;
-            }
-        } else {
-            rresp.hint(if matches!(sel, Some(Cable::In(_))) { "Un rack écoute toujours une entrée : tire un câble depuis une autre pour la changer" } else { "Choisis d'abord un câble vers une sortie" });
-        }
+        };
+        ua::led(&p, pos2(mid.left() + 6.0, y), 5.0, rack_color(cfg.color), true);
+        let f = FontId::new(16.0, strong());
+        p.text(pos2(mid.left() + 18.0, y), Align2::LEFT_CENTER, fit(&p, &title, &f, end - 10.0 - mid.left() - 18.0), f, ua::INK_D);
     }
 }
 
@@ -1100,19 +1191,20 @@ impl App {
 pub(super) fn menu_row(ui: &mut egui::Ui, name: &str, detail: &str) -> bool {
     let w = ui.available_width();
     let (rr, resp) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
     let p = ui.painter();
     if resp.hovered() {
         p.rect_filled(rr, 4.0, hex(0x3A3D42));
     }
     p.text(rr.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, name, FontId::new(14.0, strong()), ua::LCD);
-    let f = regular(12.0);
+    let f = regular(13.0);
     p.text(rr.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, fit(p, detail, &f, w * 0.5), f, SEC_INK);
     resp.clicked()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{link, send_text, spread, Port};
+    use super::*;
     use crate::session::OutPair;
 
     #[test]
@@ -1128,10 +1220,57 @@ mod tests {
     #[test]
     fn spread_keeps_cards_apart() {
         let mut w = vec![(100.0, 0), (105.0, 1), (400.0, 2)];
-        let ys = spread(&mut w, 50.0, 70.0);
+        let ys = spread(&mut w, 50.0, 900.0, 70.0);
         assert_eq!(ys, vec![100.0, 170.0, 400.0]);
         let mut w = vec![(super::UNUSED, 0), (100.0, 1), (super::UNUSED, 2)];
-        assert_eq!(spread(&mut w, 50.0, 70.0), vec![170.0, 100.0, 240.0], "les entrées libres viennent à la suite");
+        assert_eq!(spread(&mut w, 50.0, 900.0, 70.0), vec![170.0, 100.0, 240.0], "les entrées libres viennent à la suite");
+        let mut w = vec![(300.0, 0), (320.0, 1), (super::UNUSED, 2)];
+        assert_eq!(spread(&mut w, 50.0, 330.0, 70.0), vec![190.0, 260.0, 330.0], "remontées pour tenir à l'écran");
+        let mut w = vec![(300.0, 0), (320.0, 1), (330.0, 2)];
+        assert_eq!(spread(&mut w, 50.0, 100.0, 70.0), vec![50.0, 120.0, 190.0], "trop de cartes : la page défile");
+    }
+
+    /// Fenêtres essayées : largeur, hauteur, et le bandeau de panne.
+    fn windows() -> impl Iterator<Item = (f32, f32, f32)> {
+        [(1200.0, 640.0), (1280.0, 720.0), (1366.0, 768.0), (1440.0, 900.0), (1600.0, 1000.0), (1920.0, 1080.0), (2560.0, 1440.0)]
+            .into_iter()
+            .flat_map(|(w, h)| [0.0, 60.0].map(|fault| (w, h, fault)))
+    }
+
+    #[test]
+    fn eight_racks_show_without_scrolling() {
+        for (w, window, fault) in windows() {
+            let h = window - 70.0 - fault;
+            let z = Fit::of(w, h, window, 1);
+            assert!((2.0 * z.pad + z.gap + z.main + z.panels - h).abs() < 0.5, "{w}x{window} : {z:?}");
+            let room = vec2(w - NAV_W - 2.0 * z.pad - 2.0 * GRID_PAD, z.main - 2.0 * GRID_PAD);
+            for n in 1..=8 {
+                let g = grid_fit(room, n, 3, 2, z.small);
+                assert!(g.head + n as f32 * g.row <= room.y + 0.5, "{w}x{window} panne {fault}, {n} racks : {g:?} dans {room:?}");
+                assert!(g.row >= 38.0 && g.row <= 72.0, "{g:?}");
+                let b = bay_fit(room.y - BAY_HEAD - z.or(BAR_BIG, BAR_SMALL), n, 3, 2);
+                assert!(n as f32 * b.rack.1 <= room.y - BAY_HEAD - z.or(BAR_BIG, BAR_SMALL) + 0.5, "{w}x{window}, {n} racks : {b:?}");
+                assert!(b.rack.0 >= 34.0 && b.rack.0 < b.rack.1 && b.input.0 < b.input.1 && b.output.0 < b.output.1, "{b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_columns_use_the_width_then_scroll() {
+        for (w, _, _) in windows() {
+            for (ins, outs) in [(1, 1), (3, 2), (7, 3), (16, 8)] {
+                let room = vec2(w - NAV_W - 36.0, 500.0);
+                let g = grid_fit(room, 8, ins, outs, w < 1400.0);
+                let used = g.name + ins as f32 * g.in_w + outs as f32 * g.out_w + 2.0 * g.add + MID_GAP;
+                assert!((used - g.width).abs() < 0.5, "{w}, {ins}/{outs} : {g:?}");
+                assert!(g.name >= 200.0 && g.in_w >= 74.0 && g.out_w >= 100.0 && g.add >= 40.0, "{w}, {ins}/{outs} : {g:?}");
+                if ins <= 3 {
+                    assert!(g.width <= room.x + 0.5, "{w}, {ins}/{outs} : tout tient, {g:?}");
+                }
+            }
+        }
+        // Une entrée stéréo s'écrit en entier dans sa colonne.
+        assert!(grid_fit(vec2(1046.0, 400.0), 8, 16, 8, true).in_w >= 74.0);
     }
 
     #[test]

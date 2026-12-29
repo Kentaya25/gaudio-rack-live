@@ -337,13 +337,40 @@ pub(super) enum Menu {
     Rack,
     /// « Au GO, ça change » et les racks à afficher.
     Scenes,
+    /// Grille ou câbles, et tous les canaux de la carte.
+    Routing,
+    /// Carte son, affichage, plugins, diagnostic.
+    Settings,
 }
 
 impl Menu {
+    /// Vues d'une page, une à la fois : le titre, puis chaque nom et son aide.
+    fn views(self) -> (&'static str, &'static [(&'static str, &'static str)]) {
+        match self {
+            Menu::Routing => (
+                "Vue",
+                &[
+                    ("GRILLE", "Routing en grille : une ligne par rack, une case par entrée et par sortie"),
+                    ("CÂBLES", "Routing en câbles : les mêmes branchements, à tirer d'un point à un autre"),
+                ],
+            ),
+            Menu::Settings => (
+                "Régler",
+                &[
+                    ("CARTE SON", "Pilote, entrée, sortie, tampon, et le signal de chaque canal"),
+                    ("AFFICHAGE", "Le haut de la Console et le nombre de racks"),
+                    ("PLUGINS", "Les dossiers où Rack Live cherche les plugins VST3"),
+                    ("DIAGNOSTIC", "Le texte à envoyer en cas de souci, et le journal"),
+                ],
+            ),
+            _ => ("", &[]),
+        }
+    }
+
     /// Interrupteurs « Afficher » : nom, et ce qu'ils montrent.
     fn parts(self) -> &'static [(&'static str, &'static str)] {
         match self {
-            Menu::Pages => &[],
+            Menu::Pages | Menu::Settings => &[],
             Menu::Console => &[
                 ("ENTRÉE", "le trim et la phase dans toutes les tranches"),
                 ("CHAÎNE", "la chaîne de plugins dans toutes les tranches"),
@@ -352,6 +379,7 @@ impl Menu {
             ],
             Menu::Rack => &[("RACKS", "la liste des racks"), ("BIBLIO", "la bibliothèque de plugins"), ("UNITÉ", "les réglages du plugin choisi")],
             Menu::Scenes => &[("AU GO", "ce que GO va changer"), ("RACKS", "les racks en accès direct")],
+            Menu::Routing => &[("TOUT", "toutes les entrées et sorties de la carte, même celles qui ne servent pas")],
         }
     }
 }
@@ -386,11 +414,10 @@ impl NavFit {
     }
     fn need(&self, menu: Menu, racks: usize) -> f32 {
         let rows = if menu == Menu::Console { Self::bank_rows(racks) } else { 0 };
-        let shown = self.head + Self::column(menu.parts().len(), self.tog, self.gap) + self.grp;
-        let top = if menu == Menu::Pages {
-            0.0
-        } else if menu == Menu::Scenes {
-            shown
+        let list = |n: usize| if n == 0 { 0.0 } else { self.head + Self::column(n, self.tog, self.gap) + self.grp };
+        let shown = list(menu.parts().len());
+        let top = if !matches!(menu, Menu::Console | Menu::Rack) {
+            list(menu.views().1.len()) + shown
         } else {
             let banks = if rows > 0 { self.grp + self.head + Self::column(rows, self.tog, self.gap) } else { 0.0 };
             shown + 3.0 * (self.tog + self.gap) + self.name + banks + self.grp
@@ -734,7 +761,7 @@ impl App {
         };
         let (resp, left) = button(ui, r.right() - 14.0, "settings", "Réglages audio", false);
         if resp.hint("Ouvrir les réglages de la carte son").clicked() {
-            self.open_settings();
+            self.open_audio_settings();
         }
         let main = match (&f.why, self.banner_details) {
             (None, _) => "Démarrer l'audio",
@@ -1251,12 +1278,31 @@ impl App {
             *y += z.head;
         };
         let mut top = r.top() + z.pad;
-        if menu != Menu::Pages {
+        let (title, views) = menu.views();
+        if !views.is_empty() {
+            let mut y = top;
+            head(&mut y, title);
+            let now = if menu == Menu::Settings { self.settings_part } else { usize::from(self.rack.session.routing_cables) };
+            for (i, &(t, hint)) in views.iter().enumerate() {
+                let rr = Rect::from_min_size(pos2(x0, y), vec2(w, z.tog));
+                if ua::button(ui, rr, egui::Id::unique(("ua_view", menu, i)), Label::Text(t), (i == now).then_some(LIT), LIT_INK, true, 13.0).hint(hint).clicked() && i != now {
+                    if menu == Menu::Settings {
+                        self.settings_part = i;
+                    } else {
+                        self.routing_view(i);
+                    }
+                }
+                y += z.tog + z.gap;
+            }
+            top = y + z.grp - z.gap;
+        }
+        if !menu.parts().is_empty() {
             let mut y = top;
             head(&mut y, "Afficher");
             let shown = match menu {
                 Menu::Console => self.layout(self.ua_strips_h).shown().to_vec(),
                 Menu::Scenes => self.rack.session.scenes_show.to_vec(),
+                Menu::Routing => vec![self.route_all],
                 _ => self.baie_shown().to_vec(),
             };
             for (i, &(t, what)) in menu.parts().iter().enumerate() {
@@ -1277,6 +1323,7 @@ impl App {
                     match menu {
                         Menu::Console => self.toggle_part(i),
                         Menu::Scenes => self.scenes_toggle(i),
+                        Menu::Routing => self.route_all ^= true,
                         _ => self.baie_toggle(i),
                     }
                 }
@@ -2244,6 +2291,8 @@ mod tests {
         for racks in [1, 8, 16, 24, 32] {
             assert!(fits(Menu::Console, 640.0, racks), "640 px, {racks} racks");
             assert!(fits(Menu::Rack, 640.0 - FAULT_H, racks), "page Rack, 640 px avec une panne, {racks} racks");
+            assert!(NAV_FITS[1].need(Menu::Settings, racks) <= 640.0 - FAULT_H - TITLE_H - INFO_H, "page Réglages, à peine resserré");
+            assert!(NAV_FITS[1].need(Menu::Routing, racks) <= 640.0 - FAULT_H - TITLE_H - INFO_H, "page Routing, à peine resserré");
             assert!(NAV_FITS[1].need(Menu::Scenes, racks) <= 640.0 - FAULT_H - TITLE_H - INFO_H, "page Scènes, à peine resserré");
         }
         assert!(fits(Menu::Console, 640.0 - FAULT_H, 16), "640 px avec une panne");
