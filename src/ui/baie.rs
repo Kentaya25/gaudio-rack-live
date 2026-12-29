@@ -23,7 +23,6 @@ use crate::vst::module::ClassEntry;
 #[derive(Clone)]
 struct UnitDrag(u64, String);
 
-pub(super) const COL_BG: Color32 = hex(0x1A1B1D);
 pub(super) const SEC_INK: Color32 = hex(0x8C9096);
 /// Fond de la page, derrière la plaque et le meuble.
 const FLOOR: Color32 = hex(0x141517);
@@ -104,7 +103,7 @@ fn draw_look(p: &Painter, r: Rect, (text, fill, edge, ink): Look, size: f32) {
     p.text(r.center(), Align2::CENTER_CENTER, text, caps(size), ink);
 }
 
-fn dashed(p: &Painter, r: Rect, c: Color32) {
+pub(super) fn dashed(p: &Painter, r: Rect, c: Color32) {
     p.add(egui::Shape::dashed_line(&[r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()], Stroke::new(1.0, c), 3.0, 2.0));
 }
 

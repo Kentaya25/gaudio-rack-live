@@ -13,7 +13,7 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Frame, Painter, Re
 use super::racks::fit;
 use super::ua::{self, caps, hex, Label, METER_BIG, METER_MASTER, METER_STRIP};
 use super::{Action, App, View};
-use crate::control::{self, Target};
+use crate::control::Target;
 use crate::diag::Problem;
 use crate::engine;
 use crate::rack::{pair_label, AudioOff};
@@ -335,6 +335,8 @@ pub(super) enum Menu {
     Console,
     /// Colonnes à afficher, boutons du rack choisi.
     Rack,
+    /// « Au GO, ça change » et les racks à afficher.
+    Scenes,
 }
 
 impl Menu {
@@ -349,6 +351,7 @@ impl Menu {
                 ("FADER", "le fader et le vumètre dans toutes les tranches"),
             ],
             Menu::Rack => &[("RACKS", "la liste des racks"), ("BIBLIO", "la bibliothèque de plugins"), ("UNITÉ", "les réglages du plugin choisi")],
+            Menu::Scenes => &[("AU GO", "ce que GO va changer"), ("RACKS", "les racks en accès direct")],
         }
     }
 }
@@ -383,11 +386,14 @@ impl NavFit {
     }
     fn need(&self, menu: Menu, racks: usize) -> f32 {
         let rows = if menu == Menu::Console { Self::bank_rows(racks) } else { 0 };
+        let shown = self.head + Self::column(menu.parts().len(), self.tog, self.gap) + self.grp;
         let top = if menu == Menu::Pages {
             0.0
+        } else if menu == Menu::Scenes {
+            shown
         } else {
             let banks = if rows > 0 { self.grp + self.head + Self::column(rows, self.tog, self.gap) } else { 0.0 };
-            self.head + Self::column(menu.parts().len(), self.tog, self.gap) + self.grp + 3.0 * (self.tog + self.gap) + self.name + banks + self.grp
+            shown + 3.0 * (self.tog + self.gap) + self.name + banks + self.grp
         };
         self.pad + top + self.head + Self::column(PAGES, self.page, self.gap) + self.grp + 1.0 + self.grp + self.page + self.pad
     }
@@ -591,8 +597,7 @@ impl App {
 
     /// Scène suivie à chaque image : la durée du concert part du premier rappel de scène.
     pub(super) fn track_show(&mut self) {
-        let n = self.rack.session.snapshots.len();
-        let active = self.rack.session.active_snapshot.filter(|a| *a < n);
+        let active = self.rack.current_scene();
         match self.show_seen {
             None => self.show_seen = Some(active),
             Some(prev) if prev != active => {
@@ -1041,9 +1046,9 @@ impl App {
         p.line_segment([band.left_bottom(), band.right_bottom()], Stroke::new(1.0, Color32::BLACK));
         let cy = band.center().y;
         let n = self.rack.session.snapshots.len();
-        let active = self.rack.session.active_snapshot.filter(|a| *a < n);
-        let next = control::next_scene(active, n);
-        let prev = control::previous_scene(active, n);
+        let active = self.rack.current_scene();
+        let next = self.rack.next_scene();
+        let prev = self.rack.previous_scene();
 
         // GO, puis Précédente, à droite.
         let gr = Rect::from_min_size(pos2(band.right() - 10.0 - 190.0, cy - 25.0), vec2(190.0, 50.0));
@@ -1245,10 +1250,15 @@ impl App {
             }
             *y += z.head;
         };
+        let mut top = r.top() + z.pad;
         if menu != Menu::Pages {
-            let mut y = r.top() + z.pad;
+            let mut y = top;
             head(&mut y, "Afficher");
-            let shown = if menu == Menu::Console { self.layout(self.ua_strips_h).shown().to_vec() } else { self.baie_shown().to_vec() };
+            let shown = match menu {
+                Menu::Console => self.layout(self.ua_strips_h).shown().to_vec(),
+                Menu::Scenes => self.rack.session.scenes_show.to_vec(),
+                _ => self.baie_shown().to_vec(),
+            };
             for (i, &(t, what)) in menu.parts().iter().enumerate() {
                 let rr = Rect::from_min_size(pos2(x0, y), vec2(w, z.tog));
                 let on = shown[i];
@@ -1264,15 +1274,18 @@ impl App {
                     ua::led_off(&p, lc, 4.5);
                 }
                 if resp.hint(format!("{} {what}", if on { "Cacher" } else { "Afficher" })).clicked() {
-                    if menu == Menu::Console {
-                        self.toggle_part(i);
-                    } else {
-                        self.baie_toggle(i);
+                    match menu {
+                        Menu::Console => self.toggle_part(i),
+                        Menu::Scenes => self.scenes_toggle(i),
+                        _ => self.baie_toggle(i),
                     }
                 }
                 y += z.tog + z.gap;
             }
-            y += z.grp - z.gap;
+            top = y + z.grp - z.gap;
+        }
+        if matches!(menu, Menu::Console | Menu::Rack) {
+            let mut y = top;
             if ua::button(ui, Rect::from_min_size(pos2(x0, y), vec2(w, z.tog)), egui::Id::unique("ua_addrack"), Label::Text("+ RACK"), None, LIT_INK, true, 13.0)
                 .hint("Ajouter un rack vide (première entrée libre)")
                 .clicked()
@@ -1981,7 +1994,7 @@ impl App {
     fn ua_scene(&mut self, ui: &mut egui::Ui, r: Rect) {
         let p = ui.painter().clone();
         let n = self.rack.session.snapshots.len();
-        let active = self.rack.session.active_snapshot.filter(|a| *a < n);
+        let active = self.rack.current_scene();
         let resp = ui.interact(r, egui::Id::unique("ua_scene"), Sense::click());
         ua::well(&p, r, false);
         if resp.hovered() {
@@ -2021,8 +2034,7 @@ impl App {
     fn ua_go(&mut self, ui: &mut egui::Ui, r: Rect, running: bool, actions: &mut Vec<Action>) {
         let p = ui.painter().clone();
         let n = self.rack.session.snapshots.len();
-        let active = self.rack.session.active_snapshot.filter(|a| *a < n);
-        let next = control::next_scene(active, n);
+        let next = self.rack.next_scene();
         let resp = ui.interact(r, egui::Id::unique("ua_go"), if next.is_some() || self.learn_all { Sense::click() } else { Sense::hover() });
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, next.is_some(), "GO"));
         let (hot, down) = (resp.hovered(), resp.is_pointer_button_down_on());
@@ -2232,6 +2244,7 @@ mod tests {
         for racks in [1, 8, 16, 24, 32] {
             assert!(fits(Menu::Console, 640.0, racks), "640 px, {racks} racks");
             assert!(fits(Menu::Rack, 640.0 - FAULT_H, racks), "page Rack, 640 px avec une panne, {racks} racks");
+            assert!(NAV_FITS[1].need(Menu::Scenes, racks) <= 640.0 - FAULT_H - TITLE_H - INFO_H, "page Scènes, à peine resserré");
         }
         assert!(fits(Menu::Console, 640.0 - FAULT_H, 16), "640 px avec une panne");
         assert_eq!(NAV_FITS[0].need(Menu::Rack, 8), NAV_FITS[0].need(Menu::Rack, 32), "pas de banques sur la page Rack");

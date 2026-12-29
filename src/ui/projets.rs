@@ -567,6 +567,9 @@ impl App {
         self.confirm_remove = None;
         self.confirm_remove_rack = None;
         self.confirm_scene_delete = None;
+        self.confirm_scene_update = None;
+        self.cues_seen = None;
+        self.stage_seen = None;
         self.unit_sel = None;
         self.editing_scene = None;
         self.learning = None;

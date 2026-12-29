@@ -166,45 +166,56 @@ impl App {
             None => {}
         }
     }
-
-    /// Confirmation avant de supprimer une scène (menu du clic droit de la page Scènes).
-    pub(super) fn confirm_scene_removal(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
-        let Some(i) = self.confirm_scene_delete else { return };
-        let Some(s) = self.rack.session.snapshots.get(i) else {
-            self.confirm_scene_delete = None;
-            return;
-        };
-        let titre = format!("Supprimer la scène {} « {} » ?", i + 1, s.name);
-        match ua_confirm(ctx, "scene", &titre, "Ses réglages enregistrés seront perdus ; les racks ne changent pas.", "SUPPRIMER") {
-            Some(true) => {
-                actions.push(Action::SnapDelete(i));
-                self.confirm_scene_delete = None;
-            }
-            Some(false) => self.confirm_scene_delete = None,
-            None => {}
-        }
-    }
 }
 
-/// Fenêtre de confirmation façon console : titre, phrase, bouton rouge et Annuler.
+/// Une question avant un geste sans retour : titre, phrase, et le bouton qui le fait.
+pub(super) struct Ask<'a> {
+    pub(super) titre: &'a str,
+    pub(super) texte: &'a str,
+    pub(super) oui: &'a str,
+    /// Rouge : quelque chose disparaît ; blanc : quelque chose est remplacé.
+    pub(super) lit: Color32,
+}
+
+/// Tailles de la fenêtre : largeur, titre, phrase, boutons (hauteur, largeur, texte), et leur encre allumée.
+struct AskLook {
+    w: f32,
+    title: f32,
+    text: f32,
+    button: egui::Vec2,
+    label: f32,
+    ink: Color32,
+}
+
+/// Confirmation de la page Scènes.
+pub(super) fn ua_confirm_with(ctx: &egui::Context, id: &str, ask: &Ask) -> Option<bool> {
+    confirm_window(ctx, id, ask, &AskLook { w: 512.0, title: 22.0, text: 17.0, button: vec2(150.0, 38.0), label: 14.0, ink: ua::INK })
+}
+
+/// Confirmation avant de retirer un rack ou un plugin : bouton rouge.
+fn ua_confirm(ctx: &egui::Context, id: &str, titre: &str, texte: &str, oui: &str) -> Option<bool> {
+    confirm_window(ctx, id, &Ask { titre, texte, oui, lit: ua::RED }, &AskLook { w: 440.0, title: 20.0, text: 14.0, button: vec2(130.0, 34.0), label: 12.0, ink: Color32::WHITE })
+}
+
+/// Fenêtre de confirmation façon console : titre, phrase, le bouton du geste et Annuler.
 /// `Some(true)` : confirmé ; `Some(false)` : annulé (Annuler, Échap ou clic à côté) ; `None` : encore ouverte.
-pub(super) fn ua_confirm(ctx: &egui::Context, id: &str, titre: &str, texte: &str, oui: &str) -> Option<bool> {
+fn confirm_window(ctx: &egui::Context, id: &str, ask: &Ask, z: &AskLook) -> Option<bool> {
     let cadre = Frame::NONE.fill(ua::hex(0x232528)).stroke(Stroke::new(1.0, ua::hex(0x3A3D42))).corner_radius(8).inner_margin(Margin::same(22));
     let mut res = None;
     let rep = egui::Modal::new(egui::Id::unique(("ua_confirm", id))).frame(cadre).show(ctx, |ui| {
-        ui.set_width(440.0);
+        ui.set_width(z.w);
         ui.spacing_mut().item_spacing.y = 8.0;
-        ui.label(RichText::new(titre).font(FontId::new(20.0, strong())).color(ua::INK_D));
-        ui.label(RichText::new(texte).font(regular(14.0)).color(ua::hex(0xC9CBCF)));
+        ui.label(RichText::new(ask.titre).font(FontId::new(z.title, strong())).color(ua::INK_D));
+        ui.label(RichText::new(ask.texte).font(regular(z.text)).color(ua::hex(0xC9CBCF)));
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            let w = ui.painter().layout_no_wrap(oui.to_string(), ua::caps(12.0), Color32::WHITE).size().x + 44.0;
-            let (a, _) = ui.allocate_exact_size(vec2(w.max(130.0), 34.0), Sense::hover());
-            if ua::button(ui, a, egui::Id::unique(("ua_confirm_oui", id)), Label::Text(oui), Some(ua::RED), Color32::WHITE, true, 12.0).clicked() {
+            let w = ui.painter().layout_no_wrap(ask.oui.to_string(), ua::caps(z.label), Color32::WHITE).size().x + 44.0;
+            let (a, _) = ui.allocate_exact_size(vec2(w.max(z.button.x), z.button.y), Sense::hover());
+            if ua::button(ui, a, egui::Id::unique(("ua_confirm_oui", id)), Label::Text(ask.oui), Some(ask.lit), z.ink, true, z.label).clicked() {
                 res = Some(true);
             }
-            let (b, _) = ui.allocate_exact_size(vec2(130.0, 34.0), Sense::hover());
-            if ua::button(ui, b, egui::Id::unique(("ua_confirm_non", id)), Label::Text("ANNULER"), None, LIT_INK, true, 12.0).clicked() {
+            let (b, _) = ui.allocate_exact_size(z.button, Sense::hover());
+            if ua::button(ui, b, egui::Id::unique(("ua_confirm_non", id)), Label::Text("ANNULER"), None, LIT_INK, true, z.label).clicked() {
                 res = Some(false);
             }
         });

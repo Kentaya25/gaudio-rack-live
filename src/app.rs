@@ -9,7 +9,7 @@ use anyhow::{anyhow, Result};
 use eframe::egui::{self, Color32, RichText};
 
 use crate::engine::{self, AudioSettings, DeviceInfo};
-use crate::control::Target;
+use crate::control::{self, Target};
 use crate::midi::{self, MidiIn};
 use std::collections::HashMap;
 use std::time::Instant;
@@ -22,8 +22,8 @@ use crate::vst::scan::{self, PluginCache, ScanEvent};
 mod screens;
 #[path = "ui/stage.rs"]
 mod stage;
-#[path = "ui/live.rs"]
-mod live;
+#[path = "ui/modifier.rs"]
+mod modifier;
 #[path = "ui/racks.rs"]
 mod racks;
 #[path = "ui/micros.rs"]
@@ -115,6 +115,8 @@ enum Action {
     /// Commande de jeu : GO, précédente, coupure, bypass.
     Run(Target),
     SetScope(usize, u64, Scope),
+    /// Le même choix pour tous les plugins d'un rack (scène, identifiant du rack).
+    SetRackScope(usize, u64, Scope),
     SetSafe(u64, bool),
     Learn(Target),
     EditScene(usize),
@@ -161,7 +163,7 @@ struct App {
     /// Page MIDI : assignation en cours de modification, apprentissage de son déclencheur.
     midi_draft: Option<assign::Draft>,
     midi_learn_draft: bool,
-    /// Scène ouverte dans la fenêtre de modification (portée, note).
+    /// Scène ouverte dans « Modifier la scène » (page Scènes).
     editing_scene: Option<usize>,
     /// Mode scène verrouillé : impossible d'en sortir ou de fermer par erreur.
     stage_locked: bool,
@@ -212,8 +214,11 @@ struct App {
     /// Clic sur un plugin de la Console (rack, plugin, heure) : il contourne le plugin seulement
     /// si aucun second clic (double-clic : interface) ne suit.
     pub(crate) slot_click: Option<(u64, u64, f64)>,
-    /// Scène dont la suppression attend confirmation.
+    /// Scène dont la suppression, ou le remplacement par les réglages actuels, attend confirmation.
     confirm_scene_delete: Option<usize>,
+    confirm_scene_update: Option<usize>,
+    /// Page Scènes : la dernière scène en cours amenée en vue dans le conducteur.
+    cues_seen: Option<Option<usize>>,
     micro: micros::EtatPage,
     /// Unité choisie dans la page Racks (identifiant du plugin).
     unit_sel: Option<u64>,
@@ -360,6 +365,8 @@ impl App {
             ua_scroll_to: None,
             slot_click: None,
             confirm_scene_delete: None,
+            confirm_scene_update: None,
+            cues_seen: None,
             micro: Default::default(),
             unit_sel: None,
             scroll_to_unit: false,
@@ -476,17 +483,22 @@ impl App {
                 Action::SnapUpdate(i) => self.rack.snapshot_update(i),
                 Action::SnapDelete(i) => {
                     self.rack.snapshot_delete(i);
-                    self.editing_scene = None;
+                    self.scenes_renumbered(|k| (k != i).then_some(if k > i { k - 1 } else { k }));
                 }
                 Action::SnapMove(a, b) => {
                     self.rack.snapshot_move(a, b);
-                    self.editing_scene = None;
+                    self.scenes_renumbered(|k| Some(control::moved(k, a, b)));
                 }
                 Action::Run(t) => self.rack.run(t),
                 Action::SetScope(s, uid, scope) => self.rack.snapshot_set_scope(s, uid, scope),
+                Action::SetRackScope(s, rack, scope) => self.rack.snapshot_set_rack_scope(s, rack, scope),
                 Action::SetSafe(uid, safe) => self.rack.set_recall_safe(uid, safe),
                 Action::Learn(t) => self.start_learning(t),
-                Action::EditScene(i) => self.editing_scene = Some(i),
+                Action::EditScene(i) => {
+                    self.close_scene_editor();
+                    self.view = View::Show;
+                    self.editing_scene = Some(i);
+                }
                 Action::StartAudio => {
                     if let Err(e) = self.rack.start_audio() {
                         self.rack.info(format!("Démarrage audio impossible : {e:#}"));
@@ -611,14 +623,15 @@ impl App {
         if ctx.egui_wants_keyboard_input() {
             return;
         }
-        // Une confirmation, un menu ou la fenêtre d'une scène est ouvert : les touches de jeu
+        // Une confirmation ou un menu est ouvert, une scène se modifie : les touches de jeu
         // ne partent pas en douce derrière (Espace ne lance pas GO).
-        if ctx.memory(|m| m.top_modal_layer()).is_some() || egui::Popup::is_any_open(ctx) || self.editing_scene.is_some() {
+        let editing = self.editing_scene.is_some();
+        if ctx.memory(|m| m.top_modal_layer()).is_some() || egui::Popup::is_any_open(ctx) || (editing && self.learning.is_none()) {
             return;
         }
         self.midi_keys(ctx);
         // Mode MIDI : les touches de jeu ne jouent pas, on est en train d'assigner.
-        if self.learn_all {
+        if self.learn_all || editing {
             return;
         }
         use egui::{Key, Modifiers};
@@ -720,7 +733,7 @@ impl eframe::App for App {
             self.page_keys(&ctx);
             self.confirm_rack_removal(ui.ctx(), &mut actions);
             self.confirm_plugin_removal(ui.ctx(), &mut actions);
-            self.confirm_scene_removal(ui.ctx(), &mut actions);
+            self.confirm_scenes(ui.ctx(), &mut actions);
             self.projet_fenetres(ui.ctx(), &mut actions);
             if self.show_settings {
                 // Les anciens boutons « Réglages audio » mènent à la page Réglages.
@@ -739,8 +752,9 @@ impl eframe::App for App {
                 self.diag_window(&ctx);
             }
         }
-        if self.editing_scene.is_some() {
-            self.scene_window(&ctx, &mut actions);
+        // Page quittée : « Modifier la scène » se referme, les touches de jeu reviennent.
+        if self.view != View::Show {
+            self.close_scene_editor();
         }
         self.learn_overlay(&ctx);
         self.apply(actions);

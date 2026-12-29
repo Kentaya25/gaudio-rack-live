@@ -14,7 +14,7 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Fram
 use super::baie::regular;
 use super::console::{duration_text, rack_tag, Tag, INFO_H, LIT};
 use super::racks::fit;
-use super::scenes::{Change, GoLine};
+use super::scenes::GoLine;
 use super::ua::{self, caps, hex, Label};
 use super::{Action, App};
 use crate::control::{self, Target, Trigger};
@@ -22,21 +22,21 @@ use crate::ui::theme::rack_color;
 use crate::ui::widgets::{self, Hint};
 
 /// Petits textes sur le sombre.
-const DIM: Color32 = ua::SCALE_INK;
+pub(super) const DIM: Color32 = ua::SCALE_INK;
 /// Scènes déjà passées.
-const PAST: Color32 = hex(0x9EA2A8);
+pub(super) const PAST: Color32 = hex(0x9EA2A8);
 /// Vert lisible sur le sombre.
-const GREEN_INK: Color32 = hex(0x5CF08C);
+pub(super) const GREEN_INK: Color32 = hex(0x5CF08C);
 const GO_INK: Color32 = hex(0x04140A);
 /// Aucun texte plus petit.
-const MIN_TEXT: f32 = 13.0;
+pub(super) const MIN_TEXT: f32 = 13.0;
 /// Durée d'appui pour déverrouiller : on ne sort pas par un clic malheureux.
 const HOLD: f32 = 1.5;
 
 /// Mesures de la page : la planche de 1600 × 1000, ou celle du petit portable (1280 × 720), mise à
 /// l'échelle de l'écran. Ce qui reste en hauteur va au GO et à la scène en cours.
 #[derive(Clone, Copy, Debug)]
-struct Fit {
+pub(super) struct Fit {
     small: bool,
     s: f32,
     top: f32,
@@ -78,6 +78,10 @@ impl Fit {
         }
         z
     }
+    /// Mesures sans mise à l'échelle, pour les racks de la page Scènes.
+    pub(super) fn plain(small: bool) -> Self {
+        Fit { small, s: 1.0, top: 0.0, left: 0.0, right: 0.0, pad: 0.0, gap: 0.0, display: 0.0, changes: 0.0, go: 0.0 }
+    }
     /// Une longueur, à l'échelle.
     fn d(&self, v: f32) -> f32 {
         (v * self.s).round()
@@ -94,18 +98,20 @@ impl Fit {
 
 /// Forme des cartes des racks, de la plus grande à la plus serrée.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Card {
+pub(super) enum Card {
     /// Nom, étiquette et niveau l'un sous l'autre.
     Full,
     /// L'étiquette et le niveau partagent une ligne.
     Row,
     /// Le nom et l'étiquette sur une ligne, le niveau dessous.
     Line,
+    /// Le nom, puis l'étiquette ou le niveau dessous (page Scènes).
+    Tight,
 }
 
 /// Forme, hauteur et écart des cartes pour que tous les racks se voient d'un coup ; au-delà, la
 /// liste défile.
-fn cards(room: f32, n: usize, z: &Fit) -> (Card, f32, f32) {
+pub(super) fn cards(room: f32, n: usize, z: &Fit) -> (Card, f32, f32) {
     let n = n.max(1) as f32;
     let share = |gap: f32| ((room - (n - 1.0) * gap) / n).floor();
     let gap = z.d(z.or(8.0, 6.0));
@@ -118,6 +124,68 @@ fn cards(room: f32, n: usize, z: &Fit) -> (Card, f32, f32) {
     }
     let gap = z.d(5.0);
     (Card::Line, share(gap).clamp(z.d(38.0), z.d(46.0)), gap)
+}
+
+/// Mesures de l'afficheur de la scène en cours.
+pub(super) struct DisplayLook {
+    pub(super) pad: f32,
+    pub(super) top: f32,
+    pub(super) bottom: f32,
+    /// Ligne du haut : sa hauteur, « En cours », l'heure et « depuis ».
+    pub(super) head_h: f32,
+    pub(super) head: f32,
+    pub(super) clock: f32,
+    pub(super) since: f32,
+    pub(super) since_gap: f32,
+    pub(super) since_dy: f32,
+    /// Pense-bête, sur une ligne puis sur deux.
+    pub(super) note_one: [f32; 3],
+    pub(super) note_two: [f32; 2],
+    /// Le nom, au plus, et l'air autour de lui (hauteur libre / taille).
+    pub(super) name: f32,
+    pub(super) air: f32,
+    /// Quand aucune scène n'est en cours.
+    pub(super) idle: f32,
+    pub(super) idle_dy: f32,
+    pub(super) idle_gap: f32,
+    pub(super) idle_sub: [f32; 2],
+}
+
+/// Mesures de Précédente et du GO.
+pub(super) struct GoLook {
+    pub(super) prev_w: f32,
+    pub(super) gap: f32,
+    pub(super) prev_pad: f32,
+    pub(super) chevron: egui::Vec2,
+    pub(super) stroke: f32,
+    pub(super) label: f32,
+    pub(super) label_gap: f32,
+    pub(super) label_low: f32,
+    pub(super) prev_one: [f32; 2],
+    pub(super) prev_two: [f32; 2],
+    /// « Fin du conducteur ».
+    pub(super) off: f32,
+    pub(super) go: f32,
+    pub(super) go_gap: f32,
+    pub(super) pad: egui::Vec2,
+    pub(super) next: f32,
+    pub(super) keys: f32,
+    pub(super) name: f32,
+    /// Bloc bas : le nom seul, sans les commandes.
+    pub(super) slim: bool,
+    /// Sans scène d'avant : à plat avec « Aucune » (Scènes), ou assombri (Jouer).
+    pub(super) plain_off: bool,
+}
+
+/// Fond de l'afficheur : un puits noir, un peu chaud en haut.
+pub(super) fn now_well(p: &Painter, r: Rect) {
+    ua::round_grad(p, r, 8.0, hex(0x17170F), hex(0x090A0B));
+    p.rect_stroke(r, 8.0, Stroke::new(1.0, Color32::from_white_alpha(16)), StrokeKind::Inside);
+}
+
+/// Un pense-bête sur une seule ligne.
+pub(super) fn one_line(note: &str) -> String {
+    note.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" · ")
 }
 
 /// Ce que fait le bouton noir d'une alerte.
@@ -157,7 +225,7 @@ fn go_keys(midi: Option<Trigger>, short: bool) -> String {
 
 /// Texte à la plus grande taille qui tient dans `w` : sur une ligne (`one`), sinon sur deux (`two`),
 /// de longueurs voisines, sinon coupé par « … ». Un mot seul rétrécit au lieu d'être coupé en deux.
-fn grand(p: &Painter, text: &str, w: f32, one: &[f32], two: &[f32], font: fn(f32) -> FontId, ink: Color32) -> Arc<Galley> {
+pub(super) fn grand(p: &Painter, text: &str, w: f32, one: &[f32], two: &[f32], font: fn(f32) -> FontId, ink: Color32) -> Arc<Galley> {
     let single = |s: f32| p.layout_no_wrap(text.to_string(), font(s), ink);
     let lonely = !text.trim().contains(' ');
     for s in one.iter().chain(two.iter().filter(|_| lonely)) {
@@ -198,13 +266,13 @@ fn grand(p: &Painter, text: &str, w: f32, one: &[f32], two: &[f32], font: fn(f32
 }
 
 /// Pose un texte par sa gauche, centré sur `y`.
-fn put(p: &Painter, x: f32, y: f32, g: Arc<Galley>) -> Rect {
+pub(super) fn put(p: &Painter, x: f32, y: f32, g: Arc<Galley>) -> Rect {
     let r = Rect::from_min_size(pos2(x, y - g.size().y / 2.0), g.size());
     p.galley(r.min, g, LIT);
     r
 }
 
-fn heading(p: &Painter, r: Rect, size: f32, left: &str, right: &str) {
+pub(super) fn heading(p: &Painter, r: Rect, size: f32, left: &str, right: &str) {
     p.text(r.left_center(), Align2::LEFT_CENTER, left, caps(size), DIM);
     if !right.is_empty() {
         p.text(r.right_center(), Align2::RIGHT_CENTER, right, caps(size), DIM);
@@ -232,7 +300,7 @@ impl App {
             self.learn_all = false;
             self.learning = None;
             // Rien d'ouvert derrière : une fenêtre de modification bloquerait Espace et la pédale.
-            self.close_scene_window();
+            self.close_scene_editor();
             self.renaming = None;
             self.stage_seen = None;
             self.banner_details = false;
@@ -526,8 +594,8 @@ impl App {
         p.rect_filled(r, 0.0, hex(0x1B1D1F));
         p.line_segment([r.right_top(), r.right_bottom()], Stroke::new(1.0, Color32::BLACK));
         let n = self.rack.session.snapshots.len();
-        let active = self.rack.session.active_snapshot.filter(|a| *a < n);
-        let next = control::next_scene(active, n);
+        let active = self.rack.current_scene();
+        let next = self.rack.next_scene();
         let pad = z.d(z.or(12.0, 10.0));
         let gap = z.d(z.or(8.0, 6.0));
         let inner = r.shrink(pad);
@@ -627,60 +695,86 @@ impl App {
     // -----------------------------------------------------------------------
     fn st_center(&mut self, ui: &mut egui::Ui, r: Rect, z: &Fit, actions: &mut Vec<Action>) {
         let n = self.rack.session.snapshots.len();
-        let active = self.rack.session.active_snapshot.filter(|a| *a < n);
-        let next = control::next_scene(active, n);
-        let prev = control::previous_scene(active, n);
+        let next = self.rack.next_scene();
         let (x, w) = (r.left() + z.pad, r.width() - 2.0 * z.pad);
         let disp = Rect::from_min_size(pos2(x, r.top() + z.pad), vec2(w, z.display));
         let ch = Rect::from_min_size(pos2(x, disp.bottom() + z.gap), vec2(w, z.changes));
         let go = Rect::from_min_size(pos2(x, ch.bottom() + z.gap), vec2(w, z.go));
-        self.st_display(ui, disp, active, n, z);
+        self.st_display(ui, disp, z);
         self.st_changes(ui, ch, next, n, z);
-        self.st_go(ui, go, prev, next, n, z, actions);
+        self.st_go(ui, go, z, actions);
     }
 
     /// La scène en cours : son nom aussi grand que possible, depuis quand, et le pense-bête.
-    fn st_display(&mut self, ui: &mut egui::Ui, r: Rect, active: Option<usize>, n: usize, z: &Fit) {
+    fn st_display(&mut self, ui: &mut egui::Ui, r: Rect, z: &Fit) {
+        let q = |v: f32| z.t(v);
+        let look = DisplayLook {
+            pad: z.d(z.or(30.0, 20.0)),
+            top: z.d(z.or(22.0, 14.0)),
+            bottom: z.d(z.or(24.0, 16.0)),
+            head_h: z.d(z.or(40.0, 28.0)),
+            head: q(z.or(26.0, 20.0)),
+            clock: q(z.or(40.0, 28.0)),
+            since: q(z.or(24.0, 18.0)),
+            since_gap: z.d(9.0),
+            since_dy: z.d(z.or(3.0, 2.0)),
+            note_one: if z.small { [q(22.0), q(19.0), q(17.0)] } else { [q(30.0), q(26.0), q(23.0)] },
+            note_two: if z.small { [q(17.0), q(15.0)] } else { [q(23.0), q(20.0)] },
+            name: q(z.or(164.0, 118.0)) * 1.6,
+            air: 1.34,
+            idle: q(z.or(64.0, 44.0)),
+            idle_dy: z.d(20.0),
+            idle_gap: z.d(z.or(24.0, 18.0)),
+            idle_sub: [q(z.or(26.0, 20.0)), q(z.or(20.0, 16.0))],
+        };
+        self.now_display(ui, r, &look);
+    }
+
+    /// Afficheur de la scène en cours, sur Jouer et sur Scènes. Rend la place du pense-bête.
+    pub(super) fn now_display(&self, ui: &egui::Ui, r: Rect, z: &DisplayLook) -> Option<Rect> {
+        let n = self.rack.session.snapshots.len();
+        let active = self.rack.current_scene();
         let p = ui.painter().clone();
-        ua::round_grad(&p, r, 8.0, hex(0x17170F), hex(0x090A0B));
-        p.rect_stroke(r, 8.0, Stroke::new(1.0, Color32::from_white_alpha(16)), StrokeKind::Inside);
-        let x = r.left() + z.d(z.or(30.0, 20.0));
-        let w = r.right() - z.d(z.or(30.0, 20.0)) - x;
-        let hh = z.d(z.or(40.0, 28.0));
-        let hy = r.top() + z.d(z.or(22.0, 14.0)) + hh / 2.0;
-        let bottom = r.bottom() - z.d(z.or(24.0, 16.0));
+        now_well(&p, r);
+        let x = r.left() + z.pad;
+        let w = r.right() - z.pad - x;
+        let hh = z.head_h;
+        let hy = r.top() + z.top + hh / 2.0;
+        let bottom = r.bottom() - z.bottom;
         let Some(k) = active else {
-            let (a, b) = if n == 0 {
-                ("Aucune scène", "Crée-les dans la page Scènes : Échap, puis F3")
-            } else {
-                ("Aucune scène rappelée", "GO lance la première")
+            let resume = self.rack.session.resume_snapshot.is_some();
+            let (a, b) = match self.rack.next_scene() {
+                _ if n == 0 => ("Aucune scène", "Crée-les dans la page Scènes : Échap, puis F3".to_string()),
+                None => ("Aucune scène en cours", "La dernière est passée".to_string()),
+                Some(k) if resume => ("Aucune scène en cours", format!("GO reprend à « {} »", self.rack.session.snapshots[k].name)),
+                Some(_) => ("Aucune scène rappelée", "GO lance la première".to_string()),
             };
-            let s = z.t(z.or(64.0, 44.0));
+            let s = z.idle;
             let g = grand(&p, a, w, &[s, s * 0.8, s * 0.65], &[], caps, ua::INK_D2);
-            let y = r.center().y - z.d(20.0);
-            let gr = put(&p, x, y, g);
-            put(&p, x, gr.bottom() + z.d(z.or(24.0, 18.0)), grand(&p, b, w, &[z.t(z.or(26.0, 20.0)), z.t(z.or(20.0, 16.0))], &[], regular, DIM));
-            return;
+            let gr = put(&p, x, r.center().y - z.idle_dy, g);
+            put(&p, x, gr.bottom() + z.idle_gap, grand(&p, &b, w, &z.idle_sub, &[], regular, DIM));
+            return None;
         };
         let s = self.rack.session.snapshots[k].clone();
-        p.text(pos2(x, hy), Align2::LEFT_CENTER, format!("En cours · {} / {n}", k + 1), caps(z.t(z.or(26.0, 20.0))), ua::YELLOW);
+        p.text(pos2(x, hy), Align2::LEFT_CENTER, format!("En cours · {} / {n}", k + 1), caps(z.head), ua::YELLOW);
         if let Some((_, t0)) = self.scene_since {
-            let t = p.text(pos2(x + w, hy), Align2::RIGHT_CENTER, duration_text(t0.elapsed()), caps(z.t(z.or(40.0, 28.0))), LIT);
-            p.text(pos2(t.left() - z.d(9.0), hy + z.d(z.or(3.0, 2.0))), Align2::RIGHT_CENTER, "depuis", caps(z.t(z.or(24.0, 18.0))), DIM);
+            let t = p.text(pos2(x + w, hy), Align2::RIGHT_CENTER, duration_text(t0.elapsed()), caps(z.clock), LIT);
+            p.text(pos2(t.left() - z.since_gap, hy + z.since_dy), Align2::RIGHT_CENTER, "depuis", caps(z.since), DIM);
         }
-        let note = s.note.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" · ");
+        let note = one_line(&s.note);
         let mut floor = bottom;
+        let mut place = None;
         if !note.is_empty() {
-            let q = |v: f32| z.t(v);
-            let (one, two) = if z.small { ([q(22.0), q(19.0), q(17.0)], [q(17.0), q(15.0)]) } else { ([q(30.0), q(26.0), q(23.0)], [q(23.0), q(20.0)]) };
-            let g = grand(&p, &note, w, &one, &two, regular, hex(0xE3E5E8));
+            let g = grand(&p, &note, w, &z.note_one, &z.note_two, regular, hex(0xE3E5E8));
             let y = bottom - g.size().y / 2.0;
-            floor = put(&p, x, y, g).top();
+            let at = put(&p, x, y, g);
+            floor = at.top();
+            place = Some(at);
         }
         // Le nom prend ce qui reste, à la taille de l'écran.
         let ceil = hy + hh / 2.0;
         let room = floor - ceil;
-        let most = (room / 1.34).min(z.t(z.or(164.0, 118.0)) * 1.6);
+        let most = (room / z.air).min(z.name);
         let one = [1.0, 0.92, 0.84, 0.76, 0.68, 0.6].map(|f| most * f);
         let two = [0.56, 0.5, 0.44, 0.38, 0.32].map(|f| most * f);
         let g = grand(&p, &s.name, w, &one, &two, caps, hex(0xFFF6C2));
@@ -692,6 +786,7 @@ impl App {
             p.galley_with_override_text_color(at + vec2(dx, dy) * o, g.clone(), Color32::from_rgba_unmultiplied(0xFF, 0xE5, 0x00, 10));
         }
         p.galley(at, g, LIT);
+        place
     }
 
     /// « Au GO, ça change » : les plugins un par un ; sur un petit écran, les racks concernés.
@@ -763,11 +858,7 @@ impl App {
             let cy = c.center().y;
             p.rect_filled(c, 4.0, hex(0x232528));
             p.rect_filled(Rect::from_min_size(pos2(c.left() + z.d(10.0), cy - z.d(11.0)), vec2(z.d(7.0), z.d(22.0))), 2.0, l.color);
-            let (word, ink) = match l.change {
-                Change::Settings => ("RÉGLAGES", GREEN_INK),
-                Change::Bypass => ("BYPASS", hex(0xD5D7DA)),
-                Change::On => ("ALLUMÉ", GREEN_INK),
-            };
+            let (word, ink) = l.change.look();
             let word = p.text(pos2(c.right() - z.d(12.0), cy), Align2::RIGHT_CENTER, word, caps(z.t(15.0)), ink);
             let x = c.left() + z.d(27.0);
             let col = (z.d(122.0)).max((word.left() - x) * 0.42);
@@ -784,47 +875,89 @@ impl App {
     }
 
     /// Précédente, puis GO avec le nom de la scène suivante.
-    #[allow(clippy::too_many_arguments)]
-    fn st_go(&mut self, ui: &mut egui::Ui, r: Rect, prev: Option<usize>, next: Option<usize>, n: usize, z: &Fit, actions: &mut Vec<Action>) {
+    fn st_go(&mut self, ui: &mut egui::Ui, r: Rect, z: &Fit, actions: &mut Vec<Action>) {
+        let grow = (r.height() / z.d(z.or(282.0, 260.0))).clamp(0.7, 1.4);
+        let q = |v: f32| z.t(v);
+        let look = GoLook {
+            prev_w: z.d(z.or(190.0, 150.0)),
+            gap: 12.0,
+            prev_pad: z.d(z.or(20.0, 14.0)),
+            chevron: vec2(z.d(z.or(24.0, 16.0)), z.d(z.or(40.0, 27.0))),
+            stroke: z.d(z.or(6.0, 4.0)),
+            label: q(z.or(18.0, 15.0)),
+            label_gap: z.d(z.or(12.0, 10.0)),
+            label_low: z.d(9.0),
+            prev_one: if z.small { [q(22.0), q(19.0)] } else { [q(30.0), q(26.0)] },
+            prev_two: if z.small { [q(18.0), q(16.0)] } else { [q(24.0), q(20.0)] },
+            off: q(z.or(56.0, 40.0)),
+            go: q(z.or(168.0, 116.0)) * grow,
+            go_gap: z.d(16.0),
+            pad: vec2(z.d(z.or(28.0, 20.0)), z.d(z.or(20.0, 12.0))),
+            next: q(z.or(26.0, 20.0)),
+            keys: q(z.or(16.0, 14.0)),
+            name: q(z.or(84.0, 66.0)) * grow.max(1.0),
+            slim: false,
+            plain_off: false,
+        };
+        self.go_block(ui, r, &look, actions);
+    }
+
+    /// Précédente et GO, sur Jouer et sur Scènes.
+    pub(super) fn go_block(&mut self, ui: &mut egui::Ui, r: Rect, z: &GoLook, actions: &mut Vec<Action>) {
+        let n = self.rack.session.snapshots.len();
+        let (prev, next) = (self.rack.previous_scene(), self.rack.next_scene());
         let p = ui.painter().clone();
-        let pr = Rect::from_min_size(r.min, vec2(z.d(z.or(190.0, 150.0)), r.height()));
-        let resp = ui.interact(pr, egui::Id::unique("st_prev"), if prev.is_some() { Sense::click() } else { Sense::hover() });
+        let sense = |on: bool| if on || self.learn_all { Sense::click() } else { Sense::hover() };
+        let pr = Rect::from_min_size(r.min, vec2(z.prev_w, r.height()));
+        let resp = ui.interact(pr, egui::Id::unique("st_prev"), sense(prev.is_some()));
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, prev.is_some(), "Précédente"));
+        let learnt = self.learn_spot(&resp, Target::Previous, actions);
         face(&p, pr, 8.0, &resp);
-        let m = z.d(z.or(20.0, 14.0));
-        let c = pos2(pr.left() + m + 3.0, pr.top() + m + 2.0);
-        let (cw, ch) = (z.d(z.or(24.0, 16.0)), z.d(z.or(40.0, 27.0)));
-        p.add(egui::Shape::line(vec![c + vec2(cw, 0.0), c + vec2(1.0, ch / 2.0), c + vec2(cw, ch)], Stroke::new(z.d(z.or(6.0, 4.0)), hex(0xF1F2F3))));
-        let (x, w) = (pr.left() + m, pr.width() - 2.0 * m);
-        let label = |y: f32| p.text(pos2(x, y), Align2::LEFT_CENTER, "Précédente", caps(z.t(z.or(18.0, 15.0))), hex(0xD5D7DA));
+        let m = z.prev_pad;
+        let (cw, ch) = (z.chevron.x, z.chevron.y);
+        let c = if z.slim { pos2(pr.left() + m + 2.0, pr.center().y - ch / 2.0) } else { pos2(pr.left() + m + 3.0, pr.top() + m + 2.0) };
+        p.add(egui::Shape::line(vec![c + vec2(cw, 0.0), c + vec2(1.0, ch / 2.0), c + vec2(cw, ch)], Stroke::new(z.stroke, hex(0xF1F2F3))));
+        let x = if z.slim { c.x + cw + 12.0 } else { pr.left() + m };
+        let w = pr.right() - m - x;
+        let label = |y: f32| p.text(pos2(x, y), Align2::LEFT_CENTER, "Précédente", caps(z.label), hex(0xD5D7DA));
         match prev {
             Some(k) => {
                 let name = &self.rack.session.snapshots[k].name;
-                let q = |v: f32| z.t(v);
-                let (one, two) = if z.small { ([q(22.0), q(19.0)], [q(18.0), q(16.0)]) } else { ([q(30.0), q(26.0)], [q(24.0), q(20.0)]) };
-                let g = grand(&p, name, w, &one, &two, caps, hex(0xF1F2F3));
-                let y = pr.bottom() - m - g.size().y / 2.0;
+                let g = grand(&p, name, w, &z.prev_one, &z.prev_two, caps, hex(0xF1F2F3));
+                let y = if z.slim { pr.center().y + z.label_gap } else { pr.bottom() - m - g.size().y / 2.0 };
                 let t = put(&p, x, y, g);
-                label(t.top() - z.d(z.or(12.0, 10.0)));
-                if resp.hint(format!("Revenir à la scène {} « {name} » (Page précédente)", k + 1)).clicked() {
+                label(if z.slim { t.top() - z.label * 0.7 } else { t.top() - z.label_gap });
+                if resp.hint(format!("Revenir à la scène {} « {name} » (Page précédente)", k + 1)).clicked() && !learnt {
                     actions.push(Action::Run(Target::Previous));
                 }
             }
+            None if z.plain_off => {
+                // Page Scènes : à plat, et le mot « Aucune ».
+                p.rect_filled(pr, 8.0, hex(0x1E2023));
+                p.rect_stroke(pr, 8.0, Stroke::new(1.0, hex(0x34373B)), StrokeKind::Inside);
+                p.add(egui::Shape::line(vec![c + vec2(cw, 0.0), c + vec2(1.0, ch / 2.0), c + vec2(cw, ch)], Stroke::new(z.stroke, ua::INK_D3)));
+                let g = grand(&p, "Aucune", w, &z.prev_one, &[], caps, ua::SOFT);
+                let y = if z.slim { pr.center().y + z.label_gap } else { pr.bottom() - m - g.size().y / 2.0 };
+                let t = put(&p, x, y, g);
+                label(if z.slim { t.top() - z.label * 0.7 } else { t.top() - z.label_gap });
+                resp.hint("Pas de scène avant celle-ci");
+            }
             None => {
-                label(pr.bottom() - m - z.d(9.0));
+                label(if z.slim { pr.center().y } else { pr.bottom() - m - z.label_low });
                 p.rect_filled(pr, 8.0, Color32::from_black_alpha(140));
                 resp.hint("Pas de scène avant celle-ci");
             }
         }
 
-        let gr = Rect::from_min_max(pos2(pr.right() + 12.0, r.top()), r.max);
+        let gr = Rect::from_min_max(pos2(pr.right() + z.gap, r.top()), r.max);
         let running = self.rack.engine.running.is_some();
-        let resp = ui.interact(gr, egui::Id::unique("st_go"), if next.is_some() { Sense::click() } else { Sense::hover() });
+        let resp = ui.interact(gr, egui::Id::unique("st_go"), sense(next.is_some()));
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, next.is_some(), "GO"));
+        let learnt = self.learn_spot(&resp, Target::Next, actions);
         let Some(k) = next else {
             p.rect_filled(gr, 8.0, hex(0x1E2023));
             p.rect_stroke(gr, 8.0, Stroke::new(2.0, hex(0x5A5D62)), StrokeKind::Inside);
-            let s = z.t(z.or(56.0, 40.0));
+            let s = z.off;
             let g = grand(&p, if n == 0 { "Aucune scène" } else { "Fin du conducteur" }, gr.width() - 40.0, &[s, s * 0.8, s * 0.65], &[], caps, hex(0xD5D7DA));
             put(&p, gr.center().x - g.size().x / 2.0, gr.center().y, g);
             resp.hint(if n == 0 { "Pas encore de scène : crée-les dans la page Scènes" } else { "Dernière scène atteinte : GO ne repart pas au début" });
@@ -844,23 +977,32 @@ impl App {
             p.rect_stroke(gr, 8.0, Stroke::new(3.0, hex(0x7C8086)), StrokeKind::Inside);
             ua::INK_D
         };
-        let grow = (gr.height() / z.d(z.or(282.0, 260.0))).clamp(0.7, 1.4);
-        let (mx, my) = (z.d(z.or(28.0, 20.0)), z.d(z.or(20.0, 12.0)));
-        let go = p.text(pos2(gr.right() - mx, gr.center().y), Align2::RIGHT_CENTER, "GO", caps((z.t(z.or(168.0, 116.0)) * grow).min(gr.width() * 0.26)), ink);
-        let x = gr.left() + mx;
-        let w = go.left() - z.d(16.0) - x;
-        let top = p.text(pos2(x, gr.top() + my), Align2::LEFT_TOP, "Suivante", caps(z.t(z.or(26.0, 20.0))), ink);
-        let midi = control::trigger_of(&self.rack.session.midi_bindings, Target::Next);
-        let kf = caps(z.t(z.or(16.0, 14.0)));
-        let wide = |t: &str| p.layout_no_wrap(t.to_string(), kf.clone(), ink).size().x <= w;
-        let keys = Some(go_keys(midi, false)).filter(|t| wide(t)).unwrap_or_else(|| go_keys(midi, true));
-        let foot = p.text(pos2(x, gr.bottom() - my), Align2::LEFT_BOTTOM, fit(&p, &keys, &kf, w), kf.clone(), ink);
+        let go = p.text(pos2(gr.right() - z.pad.x, gr.center().y), Align2::RIGHT_CENTER, "GO", caps(z.go.min(gr.width() * 0.26)), ink);
+        let x = gr.left() + z.pad.x;
+        let w = go.left() - z.go_gap - x;
         let name = &self.rack.session.snapshots[k].name;
-        let most = (z.t(z.or(84.0, 66.0)) * grow.max(1.0)).min((foot.top() - top.bottom()) / 1.2);
-        let one = [1.0, 0.88, 0.76, 0.66].map(|f| most * f);
-        let two = [0.62, 0.54, 0.46, 0.38].map(|f| (most * f).min((foot.top() - top.bottom()) / 2.45));
-        put(&p, x, (top.bottom() + foot.top()) / 2.0, grand(&p, name, w, &one, &two, caps, ink));
-        if resp.hint(format!("Rappelle la scène {} « {name} » (Espace ou Page suivante)", k + 1)).clicked() {
+        if z.slim {
+            // Pendant qu'on modifie une scène : le nom seul, sur une ligne.
+            let g = grand(&p, name, w, &[1.0, 0.86, 0.74, 0.62].map(|f| z.name * f), &[], caps, ink);
+            let lf = caps(z.next);
+            let lh = p.layout_no_wrap("Suivante".into(), lf.clone(), ink).size().y;
+            let top = gr.center().y - (lh + g.size().y) / 2.0;
+            p.text(pos2(x, top), Align2::LEFT_TOP, "Suivante", lf, ink);
+            put(&p, x, top + lh + g.size().y / 2.0, g);
+        } else {
+            let top = p.text(pos2(x, gr.top() + z.pad.y), Align2::LEFT_TOP, "Suivante", caps(z.next), ink);
+            let midi = control::trigger_of(&self.rack.session.midi_bindings, Target::Next);
+            let kf = caps(z.keys);
+            let wide = |t: &str| p.layout_no_wrap(t.to_string(), kf.clone(), ink).size().x <= w;
+            let keys = Some(go_keys(midi, false)).filter(|t| wide(t)).unwrap_or_else(|| go_keys(midi, true));
+            let foot = p.text(pos2(x, gr.bottom() - z.pad.y), Align2::LEFT_BOTTOM, fit(&p, &keys, &kf, w), kf.clone(), ink);
+            let most = z.name.min((foot.top() - top.bottom()) / 1.2);
+            let one = [1.0, 0.88, 0.76, 0.66].map(|f| most * f);
+            let two = [0.62, 0.54, 0.46, 0.38].map(|f| (most * f).min((foot.top() - top.bottom()) / 2.45));
+            put(&p, x, (top.bottom() + foot.top()) / 2.0, grand(&p, name, w, &one, &two, caps, ink));
+        }
+        let keys = if z.slim { "les touches attendent que tu fermes la modification" } else { "Espace ou Page suivante" };
+        if resp.hint(format!("Rappelle la scène {} « {name} » ({keys})", k + 1)).clicked() && !learnt {
             actions.push(Action::Run(Target::Next));
         }
     }
@@ -895,6 +1037,12 @@ impl App {
         let track = Rect::from_min_max(pos2(inner.right() + pad / 2.0 - 2.0, list.top()), pos2(inner.right() + pad / 2.0 + 1.0, list.bottom()));
         ua::scroll_mark(&p, track, out.state.clamped_offset().y, list.height(), out.content_size.y);
 
+        self.cut_button(ui, cut, z.t(z.or(26.0, 20.0)), actions);
+    }
+
+    /// COUPER TOUT, sous les racks de Jouer et de Scènes.
+    pub(super) fn cut_button(&mut self, ui: &mut egui::Ui, cut: Rect, s: f32, actions: &mut Vec<Action>) {
+        let p = ui.painter().clone();
         let muted = self.rack.engine.controls.mute.load(Ordering::Relaxed);
         let resp = ui.interact(cut, egui::Id::unique("st_cut"), Sense::click());
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), muted, "COUPER TOUT"));
@@ -906,16 +1054,16 @@ impl App {
             p.rect_filled(cut, 7.0, ua::RED.gamma_multiply(if down { 0.34 } else if resp.hovered() { 0.18 } else { 0.10 }));
             p.rect_stroke(cut, 7.0, Stroke::new(3.0, ua::RED), StrokeKind::Inside);
         }
-        let s = z.t(z.or(26.0, 20.0));
         let g = grand(&p, text, cut.width() - 16.0, &[s, s * 0.9, s * 0.8], &[], caps, if muted { ua::INK } else { ua::RED_SOFT });
         put(&p, cut.center().x - g.size().x / 2.0, cut.center().y, g);
-        if resp.hint(if muted { "Sortie coupée : clic pour rétablir le son" } else { "Coupe immédiatement tout le son de sortie" }).clicked() {
+        let resp = resp.hint(if muted { "Sortie coupée : clic pour rétablir le son" } else { "Coupe immédiatement tout le son de sortie" });
+        if !self.learn_spot(&resp, Target::Mute, actions) && resp.clicked() {
             actions.push(Action::Run(Target::Mute));
         }
     }
 
     /// Un rack : sa couleur, son nom, ce qu'il faut en savoir (`Tag`), son niveau, et M.
-    fn st_card(&mut self, ui: &mut egui::Ui, k: usize, form: Card, h: f32, z: &Fit, actions: &mut Vec<Action>) {
+    pub(super) fn st_card(&mut self, ui: &mut egui::Ui, k: usize, form: Card, h: f32, z: &Fit, actions: &mut Vec<Action>) {
         let cfg = self.rack.session.racks[k].clone();
         let id = self.rack.chains[k].id;
         let live = self.rack.engine.running.is_some();
@@ -939,6 +1087,7 @@ impl App {
             Card::Full => (z.d(60.0), 26.0),
             Card::Row => (z.d(44.0), 20.0),
             Card::Line => (z.d(34.0).min(h - 4.0), 17.0),
+            Card::Tight => (36.0_f32.min(h - 4.0), 17.0),
         };
         let mr = Rect::from_center_size(pos2(r.right() - z.d(12.0) - mw / 2.0, r.center().y), vec2(mw, mw));
         let mresp = ua::button(ui, mr, egui::Id::unique(("st_m", id)), Label::Text(if tag == Some(Tag::BySolo) { "" } else { "M" }), cfg.mute.then_some(ua::RED), ua::INK, false, z.t(ms));
@@ -948,7 +1097,8 @@ impl App {
             p.rect_stroke(mr, 4.0, Stroke::new(2.0, ua::RED), StrokeKind::Inside);
             p.text(mr.center(), Align2::CENTER_CENTER, "M", caps(z.t(ms)), hex(0xA30F07));
         }
-        if mresp.hint(if cfg.mute { "Rack coupé · clic : rétablir" } else { "Couper ce rack" }).clicked() {
+        let mresp = mresp.hint(if cfg.mute { "Rack coupé · clic : rétablir" } else { "Couper ce rack" });
+        if !self.learn_spot(&mresp, Target::RackMute(id), actions) && mresp.clicked() {
             actions.push(Action::RackMute(k, !cfg.mute));
         }
 
@@ -993,11 +1143,11 @@ impl App {
                     bar(y + th / 2.0, x0, z.d(12.0));
                 }
             }
-            Card::Line => {
+            Card::Line | Card::Tight => {
                 // Un nom de rack se lit toujours en entier : l'étiquette passe dessous s'il le faut.
                 let name_w = p.layout_no_wrap(cfg.name.clone(), nf.clone(), ua::INK).size().x;
                 let tw = tag.map_or(0.0, |t| self.tag_width(ui, t, tf, w));
-                let below = tag.is_some() && name_w + z.d(8.0) + tw > w;
+                let below = tag.is_some() && (form == Card::Tight || name_w + z.d(8.0) + tw > w);
                 let y = if silent && !below { r.center().y } else { r.top() + h * if below { 0.29 } else { 0.38 } };
                 let (y2, mut x0) = (r.top() + h * if below { 0.74 } else { 0.80 }, x);
                 if let Some(t) = tag {

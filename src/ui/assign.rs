@@ -64,6 +64,10 @@ impl Draft {
     pub fn new() -> Self {
         Draft { orig: None, trigger: None, dev: ANY_DEVICE, kind: Kind::Go, scene: 0, rack: 0, plugin: None }
     }
+    /// Vise une scène (par sa place), avant ou après modification.
+    pub fn is_scene(&self) -> bool {
+        self.kind == Kind::Scene || self.orig.as_ref().is_some_and(|b| matches!(b.target, Target::Scene(_)))
+    }
 }
 
 fn kind_of(t: Target) -> Kind {
