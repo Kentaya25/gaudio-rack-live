@@ -10,16 +10,18 @@ Ces liens donnent toujours la dernière version. Gratuit, code ouvert, sans comp
 Le Mac est en **version d'essai** (puce Apple, M1 ou plus récent) : elle n'a pas encore joué avec une vraie
 carte son. [Installer et ouvrir la première fois](#installer) · [Nouveautés](NOUVEAUTES.md)
 
-![Console de Gaudio Rack Live : une tranche par rack, les sorties, le maître et le bouton GO](docs/console.png)
+![Console de Gaudio Rack Live : une tranche par rack, les sorties, le master et le bouton GO](docs/console.png)
 
 ## Ce que ça fait
 
-- **Autant de racks que tu veux** : chacun a son entrée, sa chaîne de plugins, ses sorties, son fader.
+- **Autant de racks que tu veux** : chacun a son entrée, ses plugins en insert, ses sorties, son fader.
 - **Toutes les entrées et sorties de ta carte**, en mono ou en stéréo.
 - **Des scènes** rappelées à la souris, au clavier, à la pédale MIDI ou par le bouton **GO**.
 - **Des projets** : un concert entier dans un fichier, à emmener sur un autre ordinateur.
 - **Une Sortie Windows** : Discord, OBS et les jeux reçoivent ton son traité comme un micro.
-- **Un plugin qui plante ne coupe pas le son** : il est contourné, le reste continue.
+- **Tout s'annule** : Ctrl+Z ramène un rack, un plugin, une scène ou un câble retiré par erreur.
+- **MUTE ALL sur toutes les pages**, et sur la touche **F9**.
+- **Un plugin qui plante ne coupe pas le son** : il passe en bypass, le reste continue.
 
 Pilotes : **ASIO** (latence minimale) et **WASAPI** (toutes les cartes) sous Windows, **Core Audio** sur Mac.
 
@@ -54,47 +56,54 @@ Sous Windows : `Get-FileHash Gaudio-Rack-Live-Windows.exe`. Sur Mac : `shasum -a
 
 1. La page **RÉGLAGES** s'ouvre. Choisis le pilote, l'entrée et la sortie. En ASIO, coche aussi
    « Utiliser les entrées du pilote ASIO choisi en sortie ».
-2. Tampon : 256 pour commencer. Monte à 512 si tu entends des craquements.
+2. Buffer : 256 pour commencer. Monte à 512 si tu entends des craquements.
 3. **APPLIQUER ET DÉMARRER**. Parle ou joue : la page montre le signal reçu sur chaque canal de la carte.
 4. Tes plugins sont analysés en arrière-plan et apparaissent au fur et à mesure. La première fois est la
    plus longue ; ensuite, seuls les nouveaux le sont.
 
-Au survol, la ligne en bas de la fenêtre dit à quoi sert chaque élément.
+Au survol, la ligne en bas de la fenêtre dit à quoi sert chaque élément. La partie **AIDE** des réglages
+rassemble les premiers pas, tous les raccourcis et les mots du métier.
 
 ## Les pages
 
-Le menu est à gauche ; les touches **F1** à **F5** ouvrent les cinq premières pages.
+Le menu est à gauche ; les touches **F1** à **F7** ouvrent les sept pages, dans l'ordre. **Ctrl+Z** et **Ctrl+Y**
+annulent et rétablissent, partout.
 
 ### Console (F1)
 
-Une tranche par rack, qui se lit de haut en bas comme le son : entrée et trim, chaîne de plugins, départs,
-sorties, **S** et **M**, fader. À droite, une tranche par sortie de la carte et le maître, avec MONO,
-ATTÉNUER et **COUPER TOUT**. Un clic sur un plugin le contourne, un double-clic ouvre son interface.
-En haut : la charge, le retard et les alertes de chaque rack.
+Une tranche par rack, qui se lit de haut en bas comme le son : entrée et trim, inserts, sends, sorties,
+**S** et **M**, fader. À droite, une tranche par sortie de la carte et le master, avec MONO, DIM et
+**MUTE ALL**. Un clic sur un plugin le choisit, son voyant fait le bypass, un double-clic ouvre sa fenêtre.
+En haut : la charge et la latence de chaque rack.
 
 ### Rack (F2)
 
-![Page Rack : la chaîne de plugins du rack Voix lead, la bibliothèque et la fiche du plugin choisi](docs/rack.png)
+![Page Rack : les plugins du rack Voix lead, la liste des plugins et le détail du plugin choisi](docs/rack.png)
 
-La chaîne du rack choisi. Double-clique un plugin dans la bibliothèque ou glisse-le dans le rack ; elle se
-range par type ou par marque. À droite, la fiche du plugin : son interface, son **mélange** (de 0 à 100 %
-traité), sa latence, sa charge, et ce que les scènes ont le droit d'y changer. **PROTÉGÉ** : aucune scène
-n'y touche, pratique pour un limiteur de sortie.
+Les plugins du rack choisi, dans l'ordre du son. Double-clique un plugin dans la liste ou glisse-le à l'endroit
+voulu ; la liste se range par type ou par marque. À droite, le détail du plugin choisi : son **MIX** (dry/wet),
+sa latence, sa charge, et ce que les scènes ont le droit d'y changer. **SAFE** : aucune scène n'y touche,
+pratique pour un limiteur de sortie.
 
-### Scènes (F3) et mode Jouer (F11)
+### Scènes (F3)
 
-![Mode Jouer : la scène en cours, la suivante, ce qui va changer et le bouton GO](docs/jouer.png)
+![Page Scènes : le conducteur, la scène en cours, ce qui change au prochain GO et les racks](docs/scenes.png)
 
 - **+ CAPTURER UNE SCÈNE** garde les réglages de tous les plugins de tous les racks.
 - **GO**, **Espace** ou **Page suivante** : scène suivante. **Page précédente** : retour. **1** à **9** : une
   scène précise. Une télécommande de présentation fait une pédale à petit prix.
-- La page montre ce qui va changer au prochain GO, et le pense-bête de chaque scène.
-- Clic droit sur une scène : renommer, modifier, commande MIDI, déplacer, supprimer.
-- Les scènes suivent les plugins, pas leur place : tu peux réordonner la chaîne sans les casser. Un plugin
+- La page montre ce qui change au prochain GO, et la note de chaque scène.
+- Glisse une scène pour la déplacer. **···** ou un clic droit : renommer, modifier, commande MIDI, supprimer.
+- Les scènes suivent les plugins, pas leur place : tu peux changer leur ordre sans les casser. Un plugin
   déjà réglé comme il faut n'est pas rechargé.
 
-**JOUER** passe en plein écran. **Verrouiller** bloque Échap, F11 et la fermeture pendant le concert ; les
-scènes, GO et la coupure restent actifs. Pour déverrouiller, maintiens le bouton 1,5 seconde.
+### Mode Jouer (F11)
+
+![Mode Jouer : la scène en cours, la suivante, ce qui va changer et le bouton GO](docs/jouer.png)
+
+**JOUER** passe en plein écran, lisible à deux mètres : la scène, la suivante, GO, le niveau et les mutes de
+chaque rack. **Verrouiller** bloque Échap, F11 et la fermeture pendant le concert ; les
+scènes, GO et MUTE ALL restent actifs. Pour déverrouiller, maintiens le bouton 1,5 seconde.
 
 ### Routing (F4)
 
@@ -108,11 +117,11 @@ Une entrée peut nourrir plusieurs racks, et plusieurs racks peuvent sortir au m
 
 ### MIDI (F5)
 
-**MODE MIDI · APPRENDRE PARTOUT** : l'appli passe en ambre, clique ce que tu veux piloter, touche ta
-pédale. C'est assigné. Plusieurs appareils à la fois, et les lettres du clavier marchent aussi. Un Program
+**MIDI LEARN** : l'appli passe en ambre, clique ce que tu veux piloter, touche ta pédale. C'est
+assigné. Une pédale éteinte ou débranchée se voit, avec quoi faire. Plusieurs appareils à la fois, et les lettres du clavier marchent aussi. Un Program
 Change 0 rappelle la scène 1, un Program Change 1 la scène 2, et ainsi de suite.
 
-### Projets
+### Projets (F6)
 
 ![Panneau du projet ouvert et liste des projets](docs/projets.png)
 
@@ -141,35 +150,35 @@ qui ouvrent le micro en ASIO ou en mode exclusif ne passent pas par lui.
 
 ## Pas de son, ou les plugins n'ont pas d'effet ?
 
-1. En haut à droite, vérifie que l'audio est en marche.
-2. Page **RACK** : une bannière orange dit ce qui manque (aucune entrée ouverte, rien ne vient du pilote,
-   silence absolu).
+1. La barre du haut est rouge ? Elle dit pourquoi rien ne sort, avec le bouton pour le régler.
+2. Page **RACK** : une bannière dit ce qui manque (aucune entrée ouverte, silence sur l'entrée).
 3. Page **RÉGLAGES** : repère le canal qui bouge quand tu parles, puis choisis-le comme entrée du rack.
 4. Tu n'entends pas l'effet ? Tu écoutes sans doute le son direct : coupe le monitoring direct de ta carte.
-5. Toujours bloqué : page **RÉGLAGES**, **COPIER LE DIAGNOSTIC**, et colle-le dans une
+5. Toujours bloqué : page **RÉGLAGES**, partie **DIAGNOSTIC**, **COPIER LE DIAGNOSTIC**, et colle-le dans une
    [*issue*](https://github.com/Kentaya25/gaudio-rack-live/issues). Relis-le avant : il contient les noms
    de ta carte et de tes plugins.
 
 ## Pensé pour ne pas te lâcher
 
-- **Un plugin plante** : il est contourné aussitôt et passe en rouge. **RÉESSAYER** le recharge avec ses
+- **Un plugin plante** : il passe aussitôt en bypass et s'affiche en rouge. **RÉESSAYER** le recharge avec ses
   derniers réglages.
 - **Rack Live tombe quand même** : il se relance tout seul, recharge ta session et redémarre le son.
 - **La carte est débranchée** : il attend son retour, sans basculer sur les haut-parleurs de l'ordinateur.
 - **Coupure de courant, disque plein** : la session est écrite jusque sur le disque, avec une copie de
   secours.
 - **Aucune demande de mémoire dans le traitement du son**, et la sortie est limitée à +12 dBFS.
-- **Un journal** note les scènes, les coupures, les pannes de carte et le plugin responsable d'un plantage.
+- **Un journal** note les scènes, les dropouts, les pannes de carte et le plugin responsable d'un plantage.
 
 ## Limites à connaître
 
 - **VST3 seulement** : ni VST2, ni CLAP, ni Audio Unit.
 - Les plugins tournent dans Rack Live, comme dans la plupart des hôtes. Un plugin vraiment abîmé peut encore
-  le faire tomber : essaie toute ta chaîne avant un concert.
+  le faire tomber : essaie tous tes racks avant un concert.
 - WASAPI ajoute environ 10 à 20 ms de latence : sans importance pour le stream. Pour un retour casque,
   utilise ASIO.
-- Pas encore de MIDI vers les plugins : il pilote les scènes, les racks et les contournements.
-- Rack Live est jeune et n'a servi en direct que sur une seule machine. Tes retours comptent.
+- Pas encore de MIDI vers les plugins : il pilote les scènes, les racks et les bypass.
+- Rack Live est jeune et n'a servi en direct que sur une seule machine. La 0.10.0 change toute l'interface :
+  essaie-la chez toi avant de la prendre sur scène. Tes retours comptent.
 
 Pour essayer un plugin avant un live, sous Windows, dans l'invite de commandes :
 
