@@ -1,5 +1,49 @@
 # Nouveautés
 
+## Version 0.10.0 : plus sûr sur scène, tout s'annule
+
+- **Les mots du métier** : MUTE ALL, MASTER, INSERTS, SENDS, DIM, CLIP, SAFE, MIX (dry/wet), MIDI LEARN, buffer,
+  dropouts. Ce qui est gravé sur une console se lit comme sur une console ; les phrases restent en français.
+- **Annuler et rétablir** : Ctrl+Z et Ctrl+Y, ou les deux flèches en haut. Un rack, un plugin, une scène ou un
+  câble retiré par erreur revient avec ses réglages. Un rappel de scène, un bypass, un nom ou une couleur
+  s'annulent aussi.
+- **MUTE ALL est sur toutes les pages, et sur la touche F9**, même pendant que tu écris un nom,
+  en MIDI LEARN, ou sous une alerte. Une sortie coupée se voit partout, pas seulement dans la Console.
+- **Arrêter l'audio demande confirmation** : plus moyen de tout couper d'un clic à côté.
+- **Un dropout se dit quand il arrive**, avec son heure, puis il ne reste que le compte.
+- **DIM et MONO se voient sur toutes les pages**, Jouer compris : plus moyen de les oublier allumés.
+- **Un problème reste affiché tant qu'il n'est pas réglé**, avec le bouton de la page où le régler.
+  Si plusieurs arrivent, le compte des autres est écrit et le bouton JOURNAL les montre tous.
+- **Le son de test ne peut plus partir ni rester allumé par erreur** : il demande confirmation, il est annoncé
+  en haut de la page, et s'arrête tout seul quand tu quittes la page Rack ou que tu passes en mode Jouer.
+- **« Au prochain GO » compare avec ce que tu entends vraiment**, mix compris. La scène en cours dit si tu
+  l'as modifiée depuis.
+- **Une commande MIDI que personne n'écoute se voit** : appareil éteint, débranché, pris par un autre logiciel ou
+  mauvais canal. La raison est écrite, avec quoi faire, et GO le dit aussi. En MIDI LEARN, un bouton mène à
+  la page qui allume ta pédale.
+- **Console** : un clic sur le nom d'un plugin le choisit, son voyant fait le bypass, un double-clic ouvre son
+  interface. Huit racks tiennent d'un coup sur un écran de 1600 de large, et chaque rack a son bouton ···.
+  Ajouter, dupliquer ou renommer un rack se fait sans quitter la page.
+- **Chrono du concert** : dans la Console, un clic dessus permet de le remettre à zéro.
+- **Routing** : une sortie débranchée puis rebranchée retrouve son niveau, au lieu de repartir à 0 dB.
+- **Nouvelle assignation MIDI** : la fenêtre écoute dès qu'elle s'ouvre, une lettre du clavier s'apprend aussi, et la
+  pédale ne lance plus une scène derrière elle.
+- **Câbles** : deux clics suffisent pour brancher, un sur l'entrée ou la sortie, un sur le rack. Tirer le câble
+  marche toujours. Au clavier, Tab puis Entrée choisit un câble.
+- **Rack** : RÉESSAYER remonte un plugin mis de côté, avec ses réglages. ARRÊTER LE SCAN arrête la recherche de
+  plugins en cours.
+- **Tout au clavier** : Tab passe d'un réglage à l'autre, les flèches le bougent, Maj pour aller plus fin. Suppr
+  retire le plugin choisi (avec confirmation) ou le câble choisi. Ctrl+S enregistre tout de suite.
+- **Plus de scène lancée par erreur** : Espace et les chiffres jouent seulement là où tu vois GO (Jouer, Scènes,
+  Console), les flèches dans Jouer et Scènes. Page préc. et Page suiv., celles des pédales, marchent partout.
+- **Taille du texte** : trois tailles dans Réglages, ou Ctrl + et Ctrl −.
+- **Réglages** : ce que tu as changé sans l'appliquer reste signalé. Une page AIDE rassemble les premiers pas,
+  tous les raccourcis et les mots du métier expliqués. Le dossier de plugins se choisit dans une fenêtre, et un
+  plugin refusé dit pourquoi en clair.
+- **Confirmations plus claires** : elles nomment ce qui part, et le bouton choisi au départ est toujours ANNULER.
+- **Corrigé** : dans Jouer, appuyer sur Tab rendait la barre d'espace et la pédale muettes.
+- **Corrigé** : la page ne se décale plus quand une alerte apparaît.
+
 ## Version 0.9.9 : Routing, MIDI, Projets et Réglages refaites
 
 - **Toutes les pages ont maintenant la même tête** : panneaux sombres, racks en argent avec leur couleur, menu de gauche.
