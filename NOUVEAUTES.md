@@ -1,5 +1,23 @@
 # Nouveautés
 
+## Version 0.9.8 : la page Scènes refaite
+
+- **Corrigé : le GO repartait à la première scène** quand tu déplaçais une scène, ou quand tu supprimais
+  celle en cours. Maintenant, GO continue là où tu en étais.
+- **Glisse une scène pour la déplacer** dans le conducteur. Sa pédale, sa note ou sa touche la suit ; si tu
+  la supprimes, sa commande est oubliée au lieu de passer à la scène voisine.
+- **Le conducteur ressemble à celui de Jouer** : la scène en cours en jaune, la suivante en vert. Le
+  bouton ··· ouvre le même menu que le clic droit.
+- **« Modifier la scène » s'ouvre dans la page**, sans fenêtre par-dessus : GO, le conducteur et les racks
+  restent sous la main. Les plugins sont rangés par rack, et une case règle tout un rack d'un coup.
+  Pendant ce temps, Espace et les touches du concert attendent.
+- **Apprendre une touche du clavier** pour une scène marche aussi pendant que tu la modifies.
+- **« Remplacer par les réglages actuels » demande confirmation**, avec le nom de la scène.
+- **Les racks parlent comme la Console** : MUET, MUET PAR SOLO, SOLO, SATURE, BYPASS. Ils restent visibles
+  sur un petit écran.
+- **Deux colonnes à cacher ou montrer** : AU GO et RACKS. Ton choix est gardé à la réouverture.
+- Le bouton PLEIN ÉCRAN disparaît : JOUER fait la même chose, et F11 marche toujours.
+
 ## Version 0.9.7 : la page Rack refaite
 
 - **Tes racks en liste**, à gauche, avec leur niveau et leur état : MUET, MUET PAR SOLO, SOLO, SATURE,
