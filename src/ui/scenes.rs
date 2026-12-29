@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Frame, Margin, Painter, Rect, Sense, Stroke, StrokeKind, UiBuilder, Vec2};
 
-use super::baie::{dark_button, dashed, regular};
+use super::baie::{dark_button, dashed, first_fit, regular};
 use super::console::{Menu, LIT, NAV_W};
 use super::racks::{fit, ua_confirm_with, Ask};
 use super::stage::{self, heading, Card, DisplayLook, GoLook, DIM, GREEN_INK};
@@ -699,12 +699,13 @@ impl App {
         let b = Rect::from_min_max(pos2(a.right() + pad, row.top()), row.max);
         let none = "Aucune scène en cours : rappelle-en une, ou passe par le bouton ··· d'une scène";
         let edit = dark_button(ui, a, egui::Id::unique("sc_edit"), "MODIFIER LA SCÈNE", active.is_some(), f).hint(if active.is_some() { "Nom, note, commande MIDI, et ce que la scène change rack par rack" } else { none });
+        let words = update_words(&p, b.width(), f);
         // Allumé quand il y a quelque chose à enregistrer.
         let moved = active.is_some() && self.scene_moved.0;
         let update = if moved {
-            ua::button(ui, b, egui::Id::unique("sc_update"), Label::Text("REMPLACER PAR LES RÉGLAGES ACTUELS…"), Some(LIT), ua::INK, true, f)
+            ua::button(ui, b, egui::Id::unique("sc_update"), Label::Text(words), Some(LIT), ua::INK, true, f)
         } else {
-            dark_button(ui, b, egui::Id::unique("sc_update"), "REMPLACER PAR LES RÉGLAGES ACTUELS…", active.is_some(), f)
+            dark_button(ui, b, egui::Id::unique("sc_update"), words, active.is_some(), f)
         };
         let update = update
             .hint(if moved { "Tes racks ne sont plus comme dans la scène : clique pour enregistrer les réglages de maintenant (une confirmation est demandée)" } else if active.is_some() { "Enregistre les réglages de maintenant dans la scène en cours (une confirmation est demandée)" } else { none });
@@ -850,9 +851,29 @@ impl App {
     }
 }
 
+/// Ce que dit le bouton qui enregistre la scène en cours, selon sa largeur.
+fn update_words(p: &egui::Painter, w: f32, size: f32) -> &'static str {
+    first_fit(p, &["REMPLACER PAR LES RÉGLAGES ACTUELS…", "REMPLACER PAR LES RÉGLAGES…", "REMPLACER…"], &ua::caps(size), w - 14.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_update_button_holds_its_words() {
+        for (w, size) in [(120.0, 13.0), (222.0, 13.0), (248.0, 13.0), (300.0, 13.0), (420.0, 14.0)] {
+            let mut said = "";
+            let t = crate::app::baie::textes(|p| {
+                said = update_words(p, w, size);
+                p.text(pos2(0.0, 0.0), Align2::LEFT_CENTER, said, ua::caps(size), LIT);
+            });
+            assert!(t[0].1.width() + 12.0 <= w, "« {said} » prend {} dans un bouton de {w}", t[0].1.width());
+        }
+        let mut said = "";
+        crate::app::baie::textes(|p| said = update_words(p, 300.0, 13.0));
+        assert_eq!(said, "REMPLACER PAR LES RÉGLAGES ACTUELS…", "les mots entiers dès qu'ils tiennent");
+    }
 
     #[test]
     fn a_scene_lands_where_the_line_shows() {

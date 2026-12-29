@@ -115,8 +115,10 @@ impl Panels {
         let (pad, gap) = if small { (10.0, 8.0) } else { (14.0, 12.0) };
         let r = rest.shrink(pad);
         let w = rest.width();
-        let left = (w * 0.21).clamp(272.0, 360.0);
-        let right = (w * 0.23).clamp(264.0, 420.0);
+        // Écran plus étroit que la plus petite fenêtre (1024 de large) : les côtés cèdent au milieu.
+        let k = ((1082.0 - w) / 176.0).clamp(0.0, 1.0);
+        let left = (w * 0.21).clamp(272.0 - 32.0 * k, 360.0);
+        let right = (w * (0.23 - 0.01 * k)).clamp(264.0 - 64.0 * k, 420.0);
         let settings = Rect::from_min_max(pos2(r.left(), r.bottom() - 138.0), pos2(r.left() + left, r.bottom()));
         let devices = Rect::from_min_max(r.min, pos2(settings.right(), settings.top() - gap));
         let log = Rect::from_min_max(pos2(r.right() - right, r.top()), r.max);
@@ -125,6 +127,11 @@ impl Panels {
         let binds = Rect::from_min_max(pos2(x0, learn.bottom() + gap), pos2(x1, r.bottom()));
         Panels { devices, settings, learn, binds, log }
     }
+}
+
+/// Une ligne d'assignation large de `w` : la commande, son écart avec le nom, le bouton RETIRER.
+fn bind_cols(w: f32) -> (f32, f32, f32) {
+    if w < 480.0 { (116.0, 10.0, 70.0) } else { (134.0, 14.0, 84.0) }
 }
 
 /// Ce que contient un panneau à liste, sous son titre.
@@ -541,12 +548,13 @@ impl App {
         let edge = if hit { Stroke::new(2.0, ua::AMBER) } else { Stroke::new(1.0, if resp.hovered() { ua::EDGE_HOT } else { ua::EDGE }) };
         p.rect_stroke(r, 5.0, edge, egui::StrokeKind::Inside);
         let deaf = *e != Ear::Heard;
-        let tr = Rect::from_min_size(pos2(r.left() + 8.0, r.center().y - 15.0), vec2(134.0, 30.0));
+        let (tw, tgap, dw) = bind_cols(r.width());
+        let tr = Rect::from_min_size(pos2(r.left() + 8.0, r.center().y - 15.0), vec2(tw, 30.0));
         ua::well(&p, tr, false);
         let tf = FontId::new(14.0, strong());
         p.text(tr.center(), Align2::CENTER_CENTER, fit(&p, &b.trigger.tag(), &tf, tr.width() - 8.0), tf, if deaf { ua::SOFT } else { ua::AMBER });
-        let xr = Rect::from_min_size(pos2(r.right() - 8.0 - 84.0, r.center().y - 15.0), vec2(84.0, 30.0));
-        let x = tr.right() + 14.0;
+        let xr = Rect::from_min_size(pos2(r.right() - 8.0 - dw, r.center().y - 15.0), vec2(dw, 30.0));
+        let x = tr.right() + tgap;
         let or = Rect::from_min_size(xr.min - vec2(84.0 + 6.0, 0.0), vec2(84.0, 30.0));
         let room = if e.fixable() { or.left() } else { xr.left() } - 10.0 - x;
         // Ce qui est piloté ; le rack se reconnaît à sa couleur.
@@ -826,7 +834,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::super::apprendre::msg_text;
-    use super::{kind_of, list_of, plural, Kind, Panels, CARD, KINDS, LINE_GAP, LOG, ROW};
+    use super::{bind_cols, kind_of, list_of, plural, Kind, Panels, CARD, KINDS, LINE_GAP, LOG, ROW};
     use eframe::egui::{pos2, Rect};
     use crate::control::Target;
 
@@ -863,6 +871,21 @@ mod tests {
                 assert!(list_of(z.binds).width() >= 480.0, "{w}x{h} assignations trop étroites : {z:?}");
                 assert!(z.settings.height() >= 120.0 && z.devices.width() >= 250.0 && z.log.width() >= 240.0, "{w}x{h} : {z:?}");
             }
+        }
+    }
+
+    /// Écran de 1024 de large : la liste garde la place de dire ce qui est piloté, même avec le
+    /// bouton ALLUMER en plus.
+    #[test]
+    fn a_narrow_screen_still_names_what_is_driven() {
+        for w in [1024.0, 1093.0, 1200.0] {
+            let z = Panels::of(Rect::from_min_max(pos2(118.0, 40.0), pos2(w, 660.0)));
+            assert!(z.devices.width() >= 240.0 && z.log.width() >= 200.0, "{w} : {z:?}");
+            let line = list_of(z.binds).width();
+            let (trigger, gap, del) = bind_cols(line);
+            let room = line - 8.0 - trigger - gap - 10.0 - 8.0 - del;
+            assert!(trigger >= 116.0 && del >= 70.0, "{w}");
+            assert!(room - 90.0 >= 94.0, "{w} : {} pour le nom à côté d'ALLUMER", room - 90.0);
         }
     }
 

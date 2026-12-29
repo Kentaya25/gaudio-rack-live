@@ -36,10 +36,16 @@ pub(super) fn regular(size: f32) -> FontId {
 /// Hauteur du titre d'un panneau, avec ses boutons à droite.
 pub(super) const HEAD: f32 = 46.0;
 
-/// Titre d'un panneau, et ce qu'il compte.
-pub(super) fn panel_title(p: &Painter, r: Rect, title: &str, count: &str) {
+/// Le premier de ces textes qui tient en entier dans `room`, du plus long au plus court ; aucun : rien.
+pub(super) fn first_fit<'a>(p: &Painter, texts: &[&'a str], f: &FontId, room: f32) -> &'a str {
+    texts.iter().find(|t| p.layout_no_wrap(t.to_string(), f.clone(), LIT).size().x <= room).copied().unwrap_or("")
+}
+
+/// Titre d'un panneau, et ce qu'il compte. Rend son bord droit.
+pub(super) fn panel_title(p: &Painter, r: Rect, title: &str, count: &str) -> f32 {
     let t = p.text(pos2(r.left() + 14.0, r.top() + HEAD / 2.0), Align2::LEFT_CENTER, title, caps(14.0), ua::INK_D);
-    p.text(pos2(t.right() + 10.0, t.center().y), Align2::LEFT_CENTER, count, caps(14.0), ua::SOFT);
+    let c = p.text(pos2(t.right() + 10.0, t.center().y), Align2::LEFT_CENTER, count, caps(14.0), ua::SOFT);
+    if count.is_empty() { t.right() } else { c.right() }
 }
 
 /// Plaque d'argent d'un rack, sur une ligne : sa couleur, son nom, et `info` à droite.
@@ -1606,6 +1612,24 @@ fn missing_note(aside: bool) -> &'static str {
     } else {
         "Pas installé sur cet ordinateur. Sa place et ses réglages sont gardés : installe-le, puis clique sur ACTUALISER dans la liste des plugins."
     }
+}
+
+/// Essais : dessine sans fenêtre, avec les vraies polices, et rend chaque texte et sa place.
+#[cfg(test)]
+pub(super) fn textes(mut draw: impl FnMut(&Painter)) -> Vec<(String, Rect)> {
+    let ctx = egui::Context::default();
+    crate::ui::theme::install(&ctx);
+    let mut out = Vec::new();
+    for _ in 0..2 {
+        let mut full = ctx.run_ui(egui::RawInput::default(), |ui| draw(ui.painter()));
+        full.textures_delta.clear();
+        out = full.shapes;
+    }
+    let text = |s: egui::epaint::ClippedShape| match s.shape {
+        egui::Shape::Text(t) if !t.galley.text().is_empty() => Some((t.galley.text().to_string(), t.galley.rect.translate(t.pos.to_vec2()))),
+        _ => None,
+    };
+    out.into_iter().filter_map(text).collect()
 }
 
 #[cfg(test)]

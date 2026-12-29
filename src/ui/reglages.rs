@@ -3,7 +3,7 @@
 
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Painter, Rect, Sense, Stroke, UiBuilder};
 
-use super::baie::{dark_button, panel_title, rack_plate, regular, HEAD, SEC_INK};
+use super::baie::{dark_button, first_fit, panel_title, rack_plate, regular, HEAD, SEC_INK};
 use super::console::{Menu, LIT, LIT_INK, NAV_W};
 use super::racks::fit;
 use super::routage::{menu_row, para};
@@ -104,10 +104,20 @@ fn dropdown(ui: &mut egui::Ui, r: Rect, id: egui::Id, name: &str, text: &str, ch
     resp
 }
 
-/// Phrase à droite du titre d'un panneau, jusqu'à `x`.
-fn title_note(p: &Painter, r: Rect, x: f32, text: &str) {
-    let f = regular(13.0);
-    p.text(pos2(x, r.top() + HEAD / 2.0), Align2::RIGHT_CENTER, fit(p, text, &f, (x - r.left()) * 0.6), f, ua::SOFT);
+/// Titre d'une carte et sa note à droite ; la note s'efface si elle ne tient pas entière.
+fn card_title(p: &Painter, r: Rect, title: &str, count: &str, note: &str) {
+    let from = panel_title(p, r, title, count) + 12.0;
+    let (x, f) = (r.right() - 14.0, regular(13.0));
+    p.text(pos2(x, r.top() + HEAD / 2.0), Align2::RIGHT_CENTER, first_fit(p, &[note], &f, x - from), f, ua::SOFT);
+}
+
+/// Titre de la liste des plugins ; ses boutons commencent à `left`. Les ignorés sont recomptés dessous.
+fn found_title(p: &Painter, r: Rect, left: f32, found: usize, ignored: usize) {
+    let from = panel_title(p, r, "PLUGINS", "") + 10.0;
+    let (short, bare) = (format!("{found} trouvés"), found.to_string());
+    let long = if ignored > 0 { format!("{short} · {ignored} ignorés") } else { short.clone() };
+    let count = first_fit(p, &[&long, &short, &bare], &caps(14.0), left - 10.0 - from);
+    p.text(pos2(from, r.top() + HEAD / 2.0), Align2::LEFT_CENTER, count, caps(14.0), ua::SOFT);
 }
 
 /// Petite console dessinée, pour choisir le haut de la Console.
@@ -519,8 +529,7 @@ impl App {
         {
             let q = Rect::from_min_size(pos2(r.left(), r.top() + i as f32 * (h + gap)), vec2(r.width(), h));
             ua::dark_panel(&p, q);
-            panel_title(&p, q, title, "");
-            title_note(&p, q, q.right() - 14.0, note);
+            card_title(&p, q, title, "", note);
             let foot_h = if foot.is_empty() { 0.0 } else { 24.0 };
             let well = Rect::from_min_max(pos2(q.left() + 14.0, q.top() + HEAD - 2.0), pos2(q.right() - 14.0, q.bottom() - 14.0 - foot_h));
             let (states, empty) = if i == 0 { (&self.card_in, no_input) } else { (&self.card_out, stopped) };
@@ -618,8 +627,7 @@ impl App {
         let n_racks = self.rack.chains.len();
         let used: Vec<bool> = (0..n_racks).map(|k| !self.rack.is_empty_rack(k)).collect();
         let n_used = used.iter().filter(|u| **u).count();
-        panel_title(&p, r, "RACKS DANS LE PROJET", "");
-        title_note(&p, r, r.right() - 14.0, &format!("{n_used} utilisé{} sur {n_racks}", if n_used > 1 { "s" } else { "" }));
+        card_title(&p, r, "RACKS DANS LE PROJET", "", &format!("{n_used} utilisé{} sur {n_racks}", if n_used > 1 { "s" } else { "" }));
         let x0 = r.left() + 14.0;
         let y = r.top() + HEAD - 2.0;
         let less = n_racks > 1 && n_used < n_racks;
@@ -809,8 +817,8 @@ impl App {
         let p = ui.painter().clone();
         ua::dark_panel(&p, r);
         let ignored = self.cache.failures().len();
-        panel_title(&p, r, "PLUGINS", &if ignored > 0 { format!("{} trouvés · {ignored} ignorés", self.classes.len()) } else { format!("{} trouvés", self.classes.len()) });
         let idle = self.scan_rx.is_none();
+        found_title(&p, r, r.right() - if idle { 280.0 } else { 190.0 }, self.classes.len(), ignored);
         let mut x = r.right() - 10.0;
         if !idle {
             self.stop_scan(ui, Rect::from_min_size(pos2(x - 180.0, r.top() + 8.0), vec2(180.0, 30.0)));
@@ -939,8 +947,7 @@ impl App {
         }
 
         ua::dark_panel(&p, foot);
-        panel_title(&p, foot, "GAUDIO RACK LIVE", env!("CARGO_PKG_VERSION"));
-        title_note(&p, foot, foot.right() - 14.0, "Logiciel libre, GPL-3.0");
+        card_title(&p, foot, "GAUDIO RACK LIVE", env!("CARGO_PKG_VERSION"), "Logiciel libre, GPL-3.0");
         let w = (foot.width() - 28.0 - 2.0 * 8.0) / 3.0;
         for (i, (t, url, hint)) in [
             ("NOUVEAUTÉS", "https://github.com/Kentaya25/gaudio-rack-live/releases", "Les versions et ce qu'elles changent, sur GitHub (s'ouvre dans ton navigateur)"),
@@ -1223,7 +1230,9 @@ pub(super) fn show_file(path: &std::path::Path) {
 #[cfg(test)]
 mod tests {
     use super::{affichage, buffer_text, hz_text, waiting, AudioSettings, Fiche, CHOIX, RACKS_H};
-    use crate::app::baie::HEAD;
+    use super::{card_title, found_title};
+    use crate::app::baie::{textes, HEAD};
+    use eframe::egui::{pos2, vec2, Rect};
 
     /// Hauteurs utiles : 1200×640 avec le bandeau, sans, 1280×720, 1600×1000.
     const HAUTEURS: [f32; 4] = [490.0, 550.0, 630.0, 902.0];
@@ -1252,6 +1261,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Écran de 1024 de large (MacBook en « texte plus grand ») : une note ou un compte ne passe
+    /// jamais sur un titre ni sous un bouton.
+    #[test]
+    fn titles_never_run_into_each_other() {
+        for w in [387.0, 420.0, 560.0, 700.0] {
+            let r = Rect::from_min_size(pos2(10.0, 10.0), vec2(w, 200.0));
+            let t = textes(|p| card_title(p, r, "SIGNAL REÇU PAR CANAL", "", "Parle ou joue pour repérer le canal de ton micro"));
+            assert!(t.iter().any(|(s, _)| s == "SIGNAL REÇU PAR CANAL"));
+            for (i, (a, ra)) in t.iter().enumerate() {
+                assert!(ra.right() <= r.right(), "{w} : {a}");
+                for (b, rb) in &t[i + 1..] {
+                    assert!(ra.right() + 6.0 <= rb.left() || rb.right() + 6.0 <= ra.left(), "{w} : « {a} » touche « {b} »");
+                }
+            }
+            if w >= 560.0 {
+                assert_eq!(t.len(), 2, "{w} : la note se lit quand il y a la place");
+            }
+            for left in [r.right() - 280.0, r.right() - 190.0] {
+                for (s, q) in textes(|p| found_title(p, r, left, 349, 88)) {
+                    assert!(q.right() + 6.0 <= left, "{w} : « {s} » passe sous les boutons");
+                }
+            }
+        }
+        let large = Rect::from_min_size(pos2(0.0, 0.0), vec2(700.0, 200.0));
+        assert!(textes(|p| found_title(p, large, 420.0, 349, 88)).iter().any(|(s, _)| s == "349 trouvés · 88 ignorés"));
     }
 
     #[test]
