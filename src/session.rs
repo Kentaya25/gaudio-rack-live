@@ -55,7 +55,7 @@ pub struct SnapEntry {
 pub struct Snapshot {
     pub name: String,
     pub entries: Vec<SnapEntry>,
-    /// Pense-bête affiché en mode scène (« couplet 2 : reverb longue »).
+    /// Note affichée en mode scène (« couplet 2 : reverb longue »).
     #[serde(default)]
     pub note: String,
 }

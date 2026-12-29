@@ -1,4 +1,4 @@
-//! « Modifier la scène », au centre de la page Scènes : nom, pense-bête, commande MIDI, et ce que la scène
+//! « Modifier la scène », au centre de la page Scènes : nom, note, commande MIDI, et ce que la scène
 //! modifie, rack par rack. Rien ne s'entend avant le prochain rappel ; GO et les racks restent autour.
 
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Frame, Painter, Rect, Response, Sense, Stroke, StrokeKind, UiBuilder};
@@ -231,7 +231,7 @@ impl App {
         }
         let closed = dark_button(ui, close, egui::Id::unique("sc_close"), "FERMER", true, 13.0).hint("Revenir à la scène en cours ; tout est déjà enregistré").clicked();
 
-        // Nom, pense-bête, commande MIDI.
+        // Nom, note, commande MIDI.
         let (fh, fg) = (or(44.0, 34.0), gap + 2.0);
         let top = head.bottom() + gap + 18.0 + or(4.0, 2.0);
         let (name_w, midi_w, learn_w) = (or(220.0, 150.0), or(218.0, 196.0), or(104.0, 96.0));
@@ -240,12 +240,12 @@ impl App {
         let note_r = Rect::from_min_max(pos2(name_r.right() + fg, top), pos2(midi_r.left() - fg, top + fh));
         let snap = &self.rack.session.snapshots[k];
         let mut name = snap.name.clone();
-        // Le pense-bête tient sur une ligne, comme à l'écran.
+        // La note tient sur une ligne, comme à l'écran.
         let mut note = if snap.note.contains('\n') { one_line(&snap.note) } else { snap.note.clone() };
         if field(ui, "NOM", name_r, egui::Id::unique(("sc_name", k)), &mut name, caps(or(21.0, 17.0)), "Nom de la scène") {
             self.rack.write(Words::Scene(k), &name);
         }
-        if field(ui, "PENSE-BÊTE", note_r, egui::Id::unique(("sc_note", k)), &mut note, regular(or(17.0, 15.0)), "À lire en jouant…") {
+        if field(ui, "NOTE", note_r, egui::Id::unique(("sc_note", k)), &mut note, regular(or(17.0, 15.0)), "À lire en jouant…") {
             self.rack.write(Words::Note(k), &note);
         }
         p.text(pos2(midi_r.left(), midi_r.top() - 11.0), Align2::LEFT_CENTER, "COMMANDE MIDI", caps(13.0), DIM);
@@ -260,7 +260,7 @@ impl App {
         };
         let mf = caps(14.0);
         p.text(pos2(well.left() + 12.0, well.center().y), Align2::LEFT_CENTER, fit(&p, &text, &mf, well.width() - 18.0), mf, ink);
-        if dark_button(ui, learn, egui::Id::unique("sc_learn"), "APPRENDRE", true, 13.0)
+        if dark_button(ui, learn, egui::Id::unique("sc_learn"), "LEARN", true, 13.0)
             .hint("Clique, puis touche ta pédale, ton contrôleur ou une touche du clavier : elle rappellera cette scène")
             .clicked()
         {
@@ -376,7 +376,7 @@ fn scene_block(ui: &mut egui::Ui, r: Rect, b: &Block, scene: usize, rows: Rows, 
     let free = scopes.iter().any(Option::is_some);
     for (i, (s, _, what)) in SCOPES.iter().enumerate() {
         let resp = cell(ui, place(i, head.center().y, rows.head - 8.0), egui::Id::unique(("sc_rack_scope", b.rack, i)), whole(&scopes, *s), true, free, &format!("{} : {what}", b.name));
-        let hint = if free { format!("Tout le rack « {} » : {what}", b.name) } else { "Tous les plugins de ce rack sont protégés".to_string() };
+        let hint = if free { format!("Tout le rack « {} » : {what}", b.name) } else { "Tous les plugins de ce rack sont en safe".to_string() };
         if resp.hint(hint).clicked() {
             actions.push(Action::SetRackScope(scene, b.rack, *s));
         }
@@ -393,14 +393,14 @@ fn scene_block(ui: &mut egui::Ui, r: Rect, b: &Block, scene: usize, rows: Rows, 
             None => {
                 // Protégé : aucune scène n'y touche ; il se libère d'ici.
                 let br = Rect::from_min_size(pos2(lr.right() - 6.0 - 154.0, cy - (rows.line - 4.0) / 2.0), vec2(154.0, rows.line - 4.0));
-                if dark_button(ui, br, egui::Id::unique(("sc_unsafe", l.uid)), "NE PLUS PROTÉGER", true, 13.0).hint(format!("Les scènes pourront de nouveau modifier {}", l.name)).clicked() {
+                if dark_button(ui, br, egui::Id::unique(("sc_unsafe", l.uid)), "RETIRER LE SAFE", true, 13.0).hint(format!("Les scènes pourront de nouveau modifier {}", l.name)).clicked() {
                     actions.push(Action::SetSafe(l.uid, false));
                 }
                 let tf = caps(13.0);
-                let tw = p.layout_no_wrap("PROTÉGÉ".into(), tf.clone(), ua::INK).size().x + 14.0;
+                let tw = p.layout_no_wrap("SAFE".into(), tf.clone(), ua::INK).size().x + 14.0;
                 let tr = Rect::from_min_size(pos2(br.left() - 8.0 - tw, cy - 10.0), vec2(tw, 20.0));
                 p.rect_filled(tr, 3.0, ua::AMBER);
-                p.text(tr.center(), Align2::CENTER_CENTER, "PROTÉGÉ", tf, ua::INK);
+                p.text(tr.center(), Align2::CENTER_CENTER, "SAFE", tf, ua::INK);
                 tr.left()
             }
             Some(scope) => {
@@ -417,7 +417,7 @@ fn scene_block(ui: &mut egui::Ui, r: Rect, b: &Block, scene: usize, rows: Rows, 
                 } else {
                     // Ce que la scène fera du plugin.
                     let sx = cells - rows.state_w;
-                    let (word, ink) = if l.bypass { ("Bypass", DIM) } else { ("Allumé", ua::TITLE) };
+                    let (word, ink) = if l.bypass { ("Bypass", DIM) } else { ("On", ua::TITLE) };
                     if l.bypass {
                         p.circle_stroke(pos2(sx + 4.0, cy), 3.3, Stroke::new(1.2, ua::INK_D3));
                     } else {

@@ -165,7 +165,7 @@ struct App {
     midi_sel: Option<String>,
     /// Commande en attente d'apprentissage : le prochain message MIDI lui est associé.
     learning: Option<Target>,
-    /// Mode MIDI « Apprendre partout » (l'appli passe en ambre), dernière commande apprise.
+    /// MIDI Learn partout (l'appli passe en ambre), dernière commande apprise.
     learn_all: bool,
     learn_done: Option<(String, Instant)>,
     /// Dernière commande apprise qui vient de jouer, et quand.
@@ -609,7 +609,7 @@ impl App {
                 } else {
                 self.rack.info(format!(
                     "{}{n} plugin{} disponible{}{}",
-                    if cancelled { "Analyse arrêtée · " } else { "" },
+                    if cancelled { "Scan arrêté · " } else { "" },
                     if n > 1 { "s" } else { "" },
                     if n > 1 { "s" } else { "" },
                     if fails > 0 { format!(", {fails} fichier{0} ignoré{0}", if fails > 1 { "s" } else { "" }) } else { String::new() }
@@ -626,7 +626,7 @@ impl App {
         match t {
             Target::Next => "Scène suivante (GO)".into(),
             Target::Previous => "Scène précédente".into(),
-            Target::Mute => "Couper tout".into(),
+            Target::Mute => "MUTE ALL".into(),
             Target::Scene(k) => match self.rack.session.snapshots.get(k) {
                 Some(s) => format!("Scène {} « {} »", k + 1, s.name),
                 None => format!("Scène {}", k + 1),
@@ -643,7 +643,7 @@ impl App {
                 None => "Rack retiré".into(),
             },
             Target::RackMute(id) => match self.rack.rack_index(id) {
-                Some(k) => format!("Muet de {}", self.rack.session.racks[k].name),
+                Some(k) => format!("Mute de {}", self.rack.session.racks[k].name),
                 None => "Rack retiré".into(),
             },
             Target::RackSolo(id) => match self.rack.rack_index(id) {
@@ -712,7 +712,7 @@ impl App {
         }
     }
 
-    /// F9 : COUPER TOUT, sur toutes les pages, même en écrivant ou devant une question. Tenue, elle ne bascule qu'une fois.
+    /// F9 : MUTE ALL, sur toutes les pages, même en écrivant ou devant une question. Tenue, elle ne bascule qu'une fois.
     fn cut_key(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
         let hit = ctx.input_mut(|i| {
             let was = i.events.len();
@@ -758,7 +758,7 @@ impl App {
             return;
         }
         self.midi_keys(ctx);
-        // Mode MIDI : les touches de jeu ne jouent pas, on est en train d'assigner.
+        // MIDI Learn : les touches de jeu ne jouent pas, on est en train d'assigner.
         if self.learn_all || editing {
             return;
         }
@@ -845,11 +845,11 @@ impl eframe::App for App {
         let (f11, esc) = ctx.input(|i| (i.key_pressed(egui::Key::F11), i.key_pressed(egui::Key::Escape)));
         if esc && self.learn_all && self.learning.is_none() && !self.midi_learn_draft {
             self.set_learn_all(false);
-            self.rack.status("Mode MIDI terminé");
+            self.rack.status("MIDI Learn terminé");
         } else if esc && (self.learning.is_some() || self.midi_learn_draft) {
             self.learning = None;
             self.midi_learn_draft = false;
-            self.rack.status("Apprentissage MIDI annulé");
+            self.rack.status("MIDI Learn annulé");
         } else if (f11 || (esc && self.stage)) && !(self.stage && self.stage_locked) {
             self.set_stage(&ctx, !self.stage);
         } else if (f11 || esc) && self.stage {

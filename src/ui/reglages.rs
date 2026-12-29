@@ -288,7 +288,7 @@ impl App {
             Some((dev, rate, buf)) => {
                 let b = match buf {
                     cpal::BufferSize::Fixed(b) => buffer_text(*b, *rate),
-                    cpal::BufferSize::Default => "tampon du pilote".to_string(),
+                    cpal::BufferSize::Default => "buffer du pilote".to_string(),
                 };
                 (dev.clone(), format!("Audio en marche · {} · {b}", hz_text(*rate)))
             }
@@ -307,7 +307,7 @@ impl App {
         // ASIO n'existe pas sur Mac.
         let note = (!cfg!(target_os = "macos")).then(|| {
             let t = if asio {
-                "Latence minimale. La fréquence et le tampon du pilote passent en priorité : règle-les aussi dans le panneau de ta carte."
+                "Latence minimale. La fréquence et le buffer du pilote passent en priorité : règle-les aussi dans le panneau de ta carte."
             } else if !self.hosts.iter().any(|h| h.eq_ignore_ascii_case("asio")) {
                 "Cette version de Rack Live ne parle pas aux pilotes ASIO. Celle qui les gère s'installe depuis gaudio.pro."
             } else {
@@ -456,8 +456,8 @@ impl App {
         y += z.champ + z.ecart;
 
         // Tampon.
-        let resp = dropdown(ui, field(y), egui::Id::unique("reg_buf"), "Tampon", &buffer_text(self.draft.buffer, self.draft.sample_rate), self.draft.buffer != now.buffer);
-        let resp = resp.hint("Plus petit : moins de retard, mais plus de risque de coupures");
+        let resp = dropdown(ui, field(y), egui::Id::unique("reg_buf"), "Buffer", &buffer_text(self.draft.buffer, self.draft.sample_rate), self.draft.buffer != now.buffer);
+        let resp = resp.hint("Plus petit : moins de retard, mais plus de risque de dropouts");
         egui::Popup::menu(&resp).width(fw).show(|ui| {
             for b in [0, 32, 64, 128, 256, 512, 1024, 2048] {
                 if menu_row(ui, &buffer_text(b, self.draft.sample_rate), "") {
@@ -537,7 +537,7 @@ impl App {
     fn display_part(&mut self, ui: &mut egui::Ui, body: Rect, gap: f32, actions: &mut Vec<Action>) {
         let p = ui.painter().clone();
         let choices = [
-            (ConsoleTop::Scenes, "Scènes", "Le conducteur : passée, en cours, suivante. Un clic pour sauter, GO à droite.", "Le conducteur des scènes en haut de la Console ; la scène et GO quittent le maître"),
+            (ConsoleTop::Scenes, "Scènes", "Le conducteur : passée, en cours, suivante. Un clic pour sauter, GO à droite.", "Le conducteur des scènes en haut de la Console ; la scène et GO quittent le master"),
             (ConsoleTop::Etat, "État", "Au-dessus de chaque rack : CPU, retard ajouté, alertes. L'heure et la durée du concert.", "La bande d'état en haut de la Console (choix de départ)"),
             (ConsoleTop::Rien, "Rien", "Les faders prennent toute la hauteur.", "Rien en haut de la Console : les faders sont plus grands"),
         ];
@@ -816,8 +816,8 @@ impl App {
             self.stop_scan(ui, Rect::from_min_size(pos2(x - 180.0, r.top() + 8.0), vec2(180.0, 30.0)));
         }
         for (all, t, w, hint) in [
-            (true, "TOUT RÉANALYSER", 158.0, "Réanalyse tous les fichiers, même ceux déjà connus"),
-            (false, "ACTUALISER", 104.0, "Cherche les plugins installés depuis la dernière analyse"),
+            (true, "TOUT RESCANNER", 158.0, "Rescanne tous les fichiers, même ceux déjà connus"),
+            (false, "ACTUALISER", 104.0, "Cherche les plugins installés depuis le dernier scan"),
         ] {
             let b = Rect::from_min_size(pos2(x - w, r.top() + 8.0), vec2(w, 30.0));
             if idle && dark_button(ui, b, egui::Id::unique(("reg_scan", all)), t, idle, 13.0).hint(hint).clicked() {
@@ -829,7 +829,7 @@ impl App {
         let mut y = r.top() + HEAD;
         if let Some((d, t, name)) = &self.scan_progress {
             ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_size(pos2(x0, y), vec2(x1 - x0, 40.0))), |ui| {
-                crate::ui::widgets::progress(ui, if *t > 0 { *d as f32 / *t as f32 } else { 0.0 }, &format!("Analyse des plugins : {d} sur {t} ({name})"));
+                crate::ui::widgets::progress(ui, if *t > 0 { *d as f32 / *t as f32 } else { 0.0 }, &format!("Scan des plugins : {d} sur {t} ({name})"));
             });
             y += 48.0;
         }
@@ -900,7 +900,7 @@ impl App {
         let heard = self.midi_deaf().len() < s.midi_bindings.len();
         let steps: [(&str, &str, bool, &str, View); 5] = [
             ("Choisis ta carte son", "Pilote, sortie et entrée, puis Appliquer.", self.rack.engine.running.is_some(), "CARTE SON", View::Settings),
-            ("Ajoute tes plugins", "Double-clic dans la bibliothèque, ou glisse-les.", self.rack.chains.iter().any(|c| !c.plugins.is_empty()), "RACK", View::Rack),
+            ("Ajoute tes plugins", "Double-clic dans la liste des plugins, ou glisse-les.", self.rack.chains.iter().any(|c| !c.plugins.is_empty()), "RACK", View::Rack),
             ("Branche tes racks", "Qui entre où, qui sort où : une case par canal.", plugged, "ROUTING", View::Routing),
             ("Capture tes scènes", "Règle le son, capture-le ; puis le suivant.", !s.snapshots.is_empty(), "SCÈNES", View::Show),
             ("Prends ta pédale", "Clique un bouton, touche la pédale : c'est appris.", heard, "MIDI", View::Midi),
@@ -965,7 +965,7 @@ impl App {
         let mut words = ui.data(|d| d.get_temp::<bool>(which)).unwrap_or(false);
         let bw = [118.0, 96.0];
         let mut x = r.left() + 10.0;
-        for (i, (t, hint)) in [("RACCOURCIS", "Tout ce qui se fait au clavier et à la souris"), ("LES MOTS", "Rack, scène, bypass, trim, tampon… en une phrase")].into_iter().enumerate() {
+        for (i, (t, hint)) in [("RACCOURCIS", "Tout ce qui se fait au clavier et à la souris"), ("LES MOTS", "Rack, scène, bypass, trim, buffer… en une phrase")].into_iter().enumerate() {
             let b = Rect::from_min_size(pos2(x, r.top() + 8.0), vec2(bw[i], 30.0));
             let on = words == (i == 1);
             if ua::button(ui, b, egui::Id::unique(("reg_help", i)), Label::Text(t), on.then_some(LIT), LIT_INK, true, 13.0).hint(hint).clicked() {
@@ -1105,9 +1105,9 @@ fn keys_list(p: &Painter, r: Rect) {
                 (vec!["1 à 9".into()], "Une scène directement · mêmes pages"),
                 (vec!["Flèches".into()], "Scène précédente, suivante · Jouer et Scènes"),
                 (vec!["Page préc.".into(), "Page suiv.".into()], "Précédente, suivante · sur toutes les pages"),
-                (vec!["F9".into()], "Couper tout le son, le rétablir · partout"),
+                (vec!["F9".into()], "MUTE ALL, puis rétablir le son · partout"),
                 (vec!["F11".into()], "Mode Jouer · Échap en sort, sauf verrouillé"),
-                (vec!["A à Z".into()], "Ce que tu leur as fait apprendre (page MIDI)"),
+                (vec!["A à Z".into()], "Ce que tu leur as assigné (page MIDI)"),
             ],
         ),
         (
@@ -1163,27 +1163,30 @@ fn keys_list(p: &Painter, r: Rect) {
 }
 
 /// Les mots de l'appli, une phrase chacun.
-const WORDS: [(&str, &str); 14] = [
+const WORDS: [(&str, &str); 17] = [
     ("Rack", "Une chaîne de plugins, de son entrée jusqu'à ses sorties."),
-    ("Scène", "L'état de tes plugins à un moment du concert, rappelé d'un geste."),
+    ("Scène", "L'état de tes plugins à un moment, rappelé d'un geste."),
     ("GO", "Passe à la scène suivante."),
+    ("Inserts", "Les plugins d'un rack, l'un après l'autre."),
     ("Bypass", "Le son passe sans être traité."),
-    ("Muet", "Le rack ne sort plus ; ses plugins tournent toujours."),
-    ("Protégé", "Aucune scène ne touche ce plugin."),
+    ("Mute", "Le rack ne sort plus ; ses plugins tournent toujours."),
+    ("Safe", "Aucune scène ne touche ce plugin."),
     ("Trim", "Le volume à l'entrée du rack, avant ses plugins."),
-    ("Phase (Ø)", "Retourne le signal : à essayer quand deux micros s'affaiblissent."),
-    ("Départ", "Ce qu'un rack envoie vers une sortie, avec son propre volume."),
+    ("Phase (Ø)", "Retourne le signal : à essayer si deux micros s'annulent."),
+    ("Send", "Ce qu'un rack envoie vers une sortie, avec son propre volume."),
+    ("Dim", "Baisse tout de 20 dB, le temps de parler."),
+    ("Clip", "Le son dépasse le maximum et sature : baisse le niveau."),
     ("Latence", "Le retard entre ton micro et la sortie."),
-    ("Tampon", "Petit : moins de retard. Grand : moins de coupures."),
-    ("Coupure", "Un calcul arrivé trop tard : ça craque. Agrandis le tampon."),
-    ("Aligné", "Sur une même sortie, les racks rapides attendent le plus lent."),
+    ("Buffer", "Petit : moins de retard. Grand : moins de dropouts."),
+    ("Dropout", "Un calcul arrivé trop tard : ça craque. Agrandis le buffer."),
+    ("Align", "Sur une sortie, les racks rapides attendent le plus lent."),
     ("ASIO", "Le pilote des cartes son de studio : le moins de retard."),
 ];
 
 fn words_list(p: &Painter, r: Rect) {
     let (x0, x1) = (r.left() + 14.0, r.right() - 14.0);
     let top = r.top() + HEAD + 4.0;
-    let row = ((r.bottom() - 10.0 - top) / WORDS.len() as f32).clamp(32.0, 56.0);
+    let row = ((r.bottom() - 10.0 - top) / WORDS.len() as f32).clamp(28.0, 56.0);
     let (wf, tf) = (FontId::new(15.0, strong()), regular(14.0));
     let col = WORDS.iter().map(|(w, _)| p.layout_no_wrap(w.to_string(), wf.clone(), LIT).size().x).fold(0.0, f32::max) + 18.0;
     for (i, (word, what)) in WORDS.iter().enumerate() {

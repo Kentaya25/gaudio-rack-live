@@ -56,7 +56,7 @@ pub enum Switch {
     Phase(u64),
 }
 
-/// Un texte qu'on écrit : nom d'un rack, nom et pense-bête d'une scène.
+/// Un texte qu'on écrit : nom d'un rack, nom et note d'une scène.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Words {
     Rack(u64),
@@ -254,14 +254,14 @@ impl Rack {
         }
     }
 
-    /// Écrit un nom ou un pense-bête ; la phrase entière s'annule d'un coup.
+    /// Écrit un nom ou une note ; la phrase entière s'annule d'un coup.
     pub fn write(&mut self, w: Words, text: &str) {
         let Some(t) = self.words(w).filter(|t| t.as_str() != text) else { return };
         let old = std::mem::replace(t, text.to_string());
         let label = match w {
             Words::Rack(_) => format!("Nom du rack « {old} »"),
             Words::Scene(_) => format!("Nom de la scène « {old} »"),
-            Words::Note(i) => format!("Pense-bête de « {} »", self.session.snapshots[i].name),
+            Words::Note(i) => format!("Note de « {} »", self.session.snapshots[i].name),
         };
         self.mark_dirty();
         self.remember_move(Same::Text(w), label, Step::Text(w, old));
@@ -284,7 +284,7 @@ impl Rack {
             Gain::Send(id, o) => format!("Niveau de « {} » vers {}", name(id), out(o)),
             Gain::Output(o) => format!("Volume de {}", out(o)),
             Gain::Master => "Volume général".into(),
-            Gain::Mix(uid) => format!("Mélange de {}", self.plugin(uid).map(|p| p.entry.name.clone()).unwrap_or_default()),
+            Gain::Mix(uid) => format!("Mix de {}", self.plugin(uid).map(|p| p.entry.name.clone()).unwrap_or_default()),
         }
     }
 

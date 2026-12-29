@@ -705,7 +705,7 @@ impl App {
                 p.text(c.center(), Align2::CENTER_CENTER, "BRANCHER", caps(13.0), ua::INK_D);
             }
             let tip = if on {
-                format!("{} › {oname} · clic : débrancher · glisse vers le haut ou le bas : niveau envoyé", cfg.name)
+                format!("{} › {oname} · clic : débrancher · glisse vers le haut ou le bas : niveau du send", cfg.name)
             } else {
                 format!("Clic : {} sort aussi par {oname}", cfg.name)
             };
@@ -762,7 +762,7 @@ impl App {
     /// Réglage du niveau envoyé d'un rack vers une sortie (menu du clic droit).
     fn send_level_menu(&mut self, ui: &mut egui::Ui, k: usize, id: u64, o: OutPair, title: &str) {
         ui.set_width(240.0);
-        ui.label(RichText::new("NIVEAU ENVOYÉ").font(caps(13.0)).color(SEC_INK));
+        ui.label(RichText::new("NIVEAU DU SEND").font(caps(13.0)).color(SEC_INK));
         ui.label(RichText::new(title).font(FontId::new(14.0, strong())).color(ua::INK_D));
         ui.add_space(4.0);
         let (lr, _) = ui.allocate_exact_size(vec2(240.0, 38.0), Sense::hover());
@@ -1015,7 +1015,7 @@ impl App {
             } else if feeders.is_empty() {
                 ("AUCUN RACK", ua::AMBER)
             } else if feeders.len() > 1 && align {
-                ("ALIGNÉE", ua::GREEN)
+                ("ALIGN", ua::GREEN)
             } else {
                 ("", ua::GREEN)
             };
@@ -1254,7 +1254,7 @@ impl App {
                 if lresp.hovered() || lresp.dragged() {
                     p.rect_stroke(lv, 3.0, Stroke::new(1.0, Color32::from_white_alpha(120)), egui::StrokeKind::Inside);
                 }
-                lresp.hint("Niveau envoyé vers cette sortie : glisse vers le haut ou le bas, ou molette · double-clic : 0 dB");
+                lresp.hint("Niveau du send vers cette sortie : glisse vers le haut ou le bas, ou molette · double-clic : 0 dB");
                 if changed {
                     self.rack.set_gain(Gain::Send(cfg.id, o), v);
                 }

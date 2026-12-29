@@ -1,5 +1,5 @@
 //! Page Scènes (planches validées le 29/12) : à gauche le conducteur ; au centre la scène en cours, ce
-//! qui change au GO, puis Précédente et GO ; à droite les racks en accès direct et Couper tout. C'est ici
+//! qui change au GO, puis Précédente et GO ; à droite les racks en accès direct et MUTE ALL. C'est ici
 //! que les scènes se préparent : « Modifier la scène » s'ouvre au centre (`modifier.rs`), GO et les racks
 //! restent là. En concert, c'est la page Jouer (`stage.rs`), avec les mêmes dessins.
 
@@ -37,7 +37,7 @@ impl Change {
         match self {
             Change::Settings => ("RÉGLAGES", GREEN_INK),
             Change::Bypass => ("BYPASS", ua::PALE_HI),
-            Change::On => ("ALLUMÉ", GREEN_INK),
+            Change::On => ("ON", GREEN_INK),
         }
     }
 }
@@ -177,7 +177,7 @@ impl Cue<'_> {
         }
         let y = if small { cy + 11.0 } else { cy + 14.0 };
         let gap = if small { 5.0 } else { 8.0 };
-        // « En cours » et « Suivante » se lisent toujours en entier ; un pense-bête laisse la place à la commande.
+        // « En cours » et « Suivante » se lisent toujours en entier ; une note laisse la place à la commande.
         let state = matches!(self.when, When::Current | When::Next);
         let tf = caps(13.0);
         let tag = self.midi.as_ref().map(|t| {
@@ -520,10 +520,10 @@ impl App {
         if menu_item(ui, "Renommer", true, ink) {
             self.renaming = Some((i, self.rack.session.snapshots[i].name.clone()));
         }
-        if menu_item(ui, "Modifier : ce qu'elle change, pense-bête…", true, ink) {
+        if menu_item(ui, "Modifier : ce qu'elle change, note…", true, ink) {
             actions.push(Action::EditScene(i));
         }
-        if menu_item(ui, "Apprendre une commande MIDI", true, ink) {
+        if menu_item(ui, "MIDI Learn", true, ink) {
             actions.push(Action::Learn(Target::Scene(i)));
         }
         menu_line(ui);
@@ -547,7 +547,7 @@ impl App {
                 self.confirm_scene_update = None;
                 return;
             };
-            let ask = Ask { titre: &format!("Remplacer la scène {} « {name} » ?", i + 1), texte: &format!("Elle prend les réglages actuels de tes racks. Son nom, son pense-bête et ce qu'elle modifie restent. {}+Z la remet comme avant.", super::CTRL), oui: "REMPLACER", lit: LIT };
+            let ask = Ask { titre: &format!("Remplacer la scène {} « {name} » ?", i + 1), texte: &format!("Elle prend les réglages actuels de tes racks. Son nom, sa note et ce qu'elle modifie restent. {}+Z la remet comme avant.", super::CTRL), oui: "REMPLACER", lit: LIT };
             match ua_confirm_with(ctx, "scene_update", &ask) {
                 Some(true) => {
                     actions.push(Action::SnapUpdate(i));
@@ -689,7 +689,7 @@ impl App {
         };
         let active = self.rack.current_scene();
         if let (Some(nr), Some(k)) = (self.now_display(ui, well, &look), active) {
-            if ui.interact(nr, egui::Id::unique("sc_note"), Sense::click()).hint("Pense-bête de la scène · clic : le modifier").clicked() {
+            if ui.interact(nr, egui::Id::unique("sc_note"), Sense::click()).hint("Note de la scène · clic : la modifier").clicked() {
                 actions.push(Action::EditScene(k));
             }
         }
@@ -698,7 +698,7 @@ impl App {
         let a = Rect::from_min_size(row.min, vec2(((row.width() - pad) / 2.55).round(), bh));
         let b = Rect::from_min_max(pos2(a.right() + pad, row.top()), row.max);
         let none = "Aucune scène en cours : rappelle-en une, ou passe par le bouton ··· d'une scène";
-        let edit = dark_button(ui, a, egui::Id::unique("sc_edit"), "MODIFIER LA SCÈNE", active.is_some(), f).hint(if active.is_some() { "Nom, pense-bête, commande MIDI, et ce que la scène change rack par rack" } else { none });
+        let edit = dark_button(ui, a, egui::Id::unique("sc_edit"), "MODIFIER LA SCÈNE", active.is_some(), f).hint(if active.is_some() { "Nom, note, commande MIDI, et ce que la scène change rack par rack" } else { none });
         // Allumé quand il y a quelque chose à enregistrer.
         let moved = active.is_some() && self.scene_moved.0;
         let update = if moved {
@@ -763,7 +763,7 @@ impl App {
         let (x, w) = (r.left() + pad, r.width() - 2.0 * pad);
         let head = Rect::from_min_size(pos2(x, r.top() + pad - 4.0), vec2(w, z.or(24.0, 20.0)));
         let count = if lines.is_empty() { String::new() } else { format!("{} plugin{}", lines.len(), if lines.len() > 1 { "s" } else { "" }) };
-        heading(&p, head, z.or(15.0, 14.0), "AU GO, ÇA CHANGE", &count);
+        heading(&p, head, z.or(15.0, 14.0), "AU PROCHAIN GO", &count);
         let top = head.bottom() + gy;
         let foot_f = z.or(15.0, 13.0);
         let mut foot_y = top + z.rows as f32 * (rh + gy) + 10.0;
@@ -806,7 +806,7 @@ impl App {
                 });
             });
         } else if !safe.is_empty() {
-            let end = if safe.len() > 1 { "sont protégés : aucune scène n'y touche." } else { "est protégé : aucune scène n'y touche." };
+            let end = if safe.len() > 1 { "sont en safe : aucune scène n'y touche." } else { "est en safe : aucune scène n'y touche." };
             let ew = p.layout_no_wrap(end.to_string(), regular(foot_f), DIM).size().x;
             let bf = FontId::new(foot_f, strong());
             let t = p.text(pos2(x, foot_y), Align2::LEFT_CENTER, fit(&p, &safe.join(", "), &bf, w - ew - 5.0), bf, LIT);

@@ -27,9 +27,9 @@ const STRIP_MIN: f32 = 124.0;
 const STRIP_MAX: f32 = 160.0;
 const ADD_W: f32 = 44.0;
 const OUT_W: f32 = 100.0;
-/// Le COUPER TOUT de la barre du haut.
-const CUT_W: f32 = 136.0;
-/// Une coupure du son reste annoncée ce temps-là.
+/// Le MUTE ALL de la barre du haut.
+const CUT_W: f32 = 116.0;
+/// Un dropout reste annoncé ce temps-là.
 const DROP_SHOWN: Duration = Duration::from_secs(12);
 const MASTER_W: f32 = 288.0;
 /// Le maître se serre jusque-là si ça montre un rack de plus.
@@ -39,7 +39,7 @@ const TITLE_H: f32 = 40.0;
 const BAND_H: f32 = 66.0;
 pub(super) const INFO_H: f32 = 30.0;
 const COLOR_H: f32 = 5.0;
-/// Bandeaux « CHAÎNE », « DÉPARTS », « SORTIE », « MAÎTRE ».
+/// Bandeaux « INSERTS », « SENDS », « SORTIE », « MASTER ».
 const SECT_H: f32 = 26.0;
 /// Entrée et sortie d'un rack ; rangée du trim ; un départ ; écart entre deux lignes de la chaîne.
 const SEL_H: f32 = 26.0;
@@ -368,17 +368,17 @@ impl Tag {
     /// ou un simple rappel.
     pub(super) fn look(self) -> (&'static str, Color32, Option<Color32>, Color32) {
         match self {
-            Tag::Clip => ("SATURE", ua::RED, None, ua::INK),
-            Tag::Muted => ("MUET", ua::RED, None, ua::INK),
-            Tag::BySolo => ("MUET PAR SOLO", hex(0x2A1413), Some(ua::RED), ua::MUTE_INK),
+            Tag::Clip => ("CLIP", ua::RED, None, ua::INK),
+            Tag::Muted => ("MUTE", ua::RED, None, ua::INK),
+            Tag::BySolo => ("MUTE PAR SOLO", hex(0x2A1413), Some(ua::RED), ua::MUTE_INK),
             Tag::Bypass => ("BYPASS", ua::RAISED, Some(ua::SCALE_INK), ua::TITLE),
             Tag::Solo => ("SOLO", ua::YELLOW, None, ua::INK),
         }
     }
     pub(super) fn hint(self) -> &'static str {
         match self {
-            Tag::Clip => "Saturation détectée à la sortie de ce rack · clic : effacer",
-            Tag::Muted => "Ce rack est coupé par son bouton M",
+            Tag::Clip => "Clip à la sortie de ce rack · clic : effacer",
+            Tag::Muted => "Ce rack est en mute, par son bouton M",
             Tag::BySolo => "Un autre rack est en solo : celui-ci ne s'entend pas",
             Tag::Bypass => "Rack en bypass : le son passe, sans les plugins",
             Tag::Solo => "En solo : seuls les racks en solo s'entendent",
@@ -417,7 +417,7 @@ impl Menu {
             Menu::Settings => (
                 "Régler",
                 &[
-                    ("CARTE SON", "Pilote, entrée, sortie, tampon, et le signal de chaque canal"),
+                    ("CARTE SON", "Pilote, entrée, sortie, buffer, et le signal de chaque canal"),
                     ("AFFICHAGE", "Le haut de la Console et le nombre de racks"),
                     ("PLUGINS", "Les dossiers où Rack Live cherche les plugins VST3"),
                     ("DIAGNOSTIC", "Le texte à envoyer en cas de souci, et le journal"),
@@ -434,11 +434,11 @@ impl Menu {
             Menu::Pages | Menu::Settings => &[],
             Menu::Console => &[
                 ("ENTRÉE", "le trim et la phase dans toutes les tranches"),
-                ("CHAÎNE", "la chaîne de plugins dans toutes les tranches"),
-                ("DÉPARTS", "les départs vers les sorties dans toutes les tranches"),
+                ("INSERTS", "les plugins dans toutes les tranches"),
+                ("SENDS", "les sends vers les sorties dans toutes les tranches"),
                 ("FADER", "le fader et le vumètre dans toutes les tranches"),
             ],
-            Menu::Rack => &[("RACKS", "la liste des racks"), ("BIBLIO", "la bibliothèque de plugins"), ("UNITÉ", "les réglages du plugin choisi")],
+            Menu::Rack => &[("RACKS", "la liste des racks"), ("PLUGINS", "la liste des plugins"), ("DÉTAIL", "les réglages du plugin choisi")],
             Menu::Scenes => &[("AU GO", "ce que GO va changer"), ("RACKS", "les racks en accès direct")],
             Menu::Routing => &[("TOUT", "toutes les entrées et sorties de la carte, même celles qui ne servent pas")],
         }
@@ -524,7 +524,7 @@ impl Remedy {
         match self {
             Remedy::Start => "Rouvrir la carte son maintenant",
             Remedy::Relaunch => "Fermer puis rouvrir la carte son : le son se coupe un instant",
-            Remedy::Unmute => "Relâcher COUPER TOUT : le son repart",
+            Remedy::Unmute => "Relâcher MUTE ALL : le son repart",
             Remedy::StopTest => "Tes entrées reviennent",
         }
     }
@@ -777,7 +777,7 @@ impl App {
         self.master_meters[0].feed(ml);
         self.master_meters[1].feed(mr);
 
-        // Réglages : tous les canaux de sortie de la carte. « Couper tout » : rien ne part.
+        // Réglages : tous les canaux de sortie de la carte. MUTE ALL : rien ne part.
         let n = self.rack.engine.running.as_ref().map_or(0, |n| n.out_channels as usize).min(engine::MAX_CARD_OUT);
         let cut = self.rack.engine.controls.mute.load(Ordering::Relaxed);
         self.card_out.resize_with(n, MeterState::default);
@@ -827,7 +827,7 @@ impl App {
             return Some(Fault { title: "AUDIO ARRÊTÉ", text, brief: "Rien ne sort.", fix: Remedy::Start, why: None });
         }
         if self.rack.engine.controls.mute.load(Ordering::Relaxed) {
-            return Some(Fault { title: "SORTIE COUPÉE", text: "COUPER TOUT est enfoncé. Rien ne sort.", brief: "Rien ne sort.", fix: Remedy::Unmute, why: None });
+            return Some(Fault { title: "MUTE ALL", text: "Il est enfoncé. Rien ne sort.", brief: "Rien ne sort.", fix: Remedy::Unmute, why: None });
         }
         if let Some(p @ Problem::NoInputData) = self.diag.problem(&self.rack) {
             let text = "Ferme OBS ou le logiciel de ta carte s'il est ouvert, puis relance.";
@@ -867,7 +867,7 @@ impl App {
         let left = self.projet_barre(ui, (brand.right() + 14.0).max(r.left() + 116.0), bg.map(|_| ua::INK), actions);
         let right = self.audio_chip(ui, r.right() - 12.0, bg.is_some(), actions);
         let right = self.step_buttons(ui, right - 14.0, bg.is_some(), actions);
-        // La Console et Scènes ont leur grand COUPER TOUT ; partout ailleurs, il est ici, et une alerte ne le
+        // La Console et Scènes ont leur grand MUTE ALL ; partout ailleurs, il est ici, et une alerte ne le
         // cache pas tant que du son peut sortir.
         let cut = !matches!(self.view, View::Overview | View::Show) && fault.as_ref().is_none_or(|f| f.fix.still_loud());
         match fault {
@@ -892,10 +892,10 @@ impl App {
         let f = caps(size);
         let p = ui.painter().clone();
         let width = |t: &str| p.layout_no_wrap(t.to_string(), f.clone(), ua::INK).size().x.round() + 24.0 + size;
-        let long = ctl.dim.load(Ordering::Relaxed) as u8 as f32 * width("ATTÉNUÉ −20 dB") + ctl.mono.load(Ordering::Relaxed) as u8 as f32 * width("MONO") + 20.0;
+        let long = ctl.dim.load(Ordering::Relaxed) as u8 as f32 * width("DIM −20 dB") + ctl.mono.load(Ordering::Relaxed) as u8 as f32 * width("MONO") + 20.0;
         for (on, name, short, help) in [
             (&ctl.mono, "MONO", "MONO", "Toutes les sorties jouent en mono · clic : revenir en stéréo"),
-            (&ctl.dim, "ATTÉNUÉ −20 dB", "−20 dB", "Tout est baissé de 20 dB · clic : revenir au niveau"),
+            (&ctl.dim, "DIM −20 dB", "−20 dB", "Tout est baissé de 20 dB · clic : revenir au niveau"),
         ] {
             if !on.load(Ordering::Relaxed) {
                 continue;
@@ -982,16 +982,16 @@ impl App {
         let _ = resp.hint(f.text);
     }
 
-    /// COUPER TOUT, sur les pages qui n'ont pas le leur. Sortie coupée, la barre rouge prend le relais.
+    /// MUTE ALL, sur les pages qui n'ont pas le leur. Enfoncé, la barre rouge prend le relais.
     pub(super) fn bar_cut(&mut self, ui: &mut egui::Ui, right: f32, on_color: bool, actions: &mut Vec<Action>) -> f32 {
         let r = Rect::from_min_size(pos2(right - CUT_W, ui.max_rect().center().y - 14.0), vec2(CUT_W, 28.0));
         let resp = ua::button_ink(ui, r, egui::Id::unique("bar_cut"), "", ua::REMOVE_INK, 13.0);
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "COUPER TOUT"));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "MUTE ALL"));
         let p = ui.painter();
         p.rect_stroke(r, 4.0, Stroke::new(1.0, if on_color { Color32::BLACK } else { ua::RED.gamma_multiply(0.8) }), egui::StrokeKind::Inside);
-        p.text(r.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, "COUPER TOUT", caps(13.0), ua::REMOVE_INK);
+        p.text(r.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, "MUTE ALL", caps(13.0), ua::REMOVE_INK);
         p.text(r.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, "F9", caps(13.0), ua::PALE_HI);
-        if resp.hint("Couper toutes les sorties d'un coup (F9) · la même touche, ou la barre rouge, rétablit").clicked() {
+        if resp.hint("Coupe toutes les sorties d'un coup (F9) · la même touche, ou la barre rouge, rétablit").clicked() {
             actions.push(Action::Run(Target::Mute));
         }
         r.left()
@@ -1078,13 +1078,13 @@ impl App {
         m.underruns.load(Ordering::Relaxed) as u64 + m.xruns.load(Ordering::Relaxed) as u64
     }
 
-    /// Barre du bas : coupures, charge, latence, puis la carte ; à droite l'aide ou le dernier message.
+    /// Barre du bas : dropouts, charge, latence, puis la carte ; à droite l'aide ou le dernier message.
     /// Le plus utile en premier : quand la place manque, c'est la fin qui s'efface, et rien ne bouge.
     pub(super) fn ua_info(&mut self, ui: &mut egui::Ui) {
         let r = ui.max_rect();
         let p = ui.painter().clone();
         p.line_segment([r.left_top(), r.right_top()], Stroke::new(1.0, Color32::BLACK));
-        const CPU_HINT: &str = "Charge du traitement : part du temps disponible à chaque tampon";
+        const CPU_HINT: &str = "Charge du traitement : part du temps disponible à chaque buffer";
         let bold = ua::TITLE;
         let vf = FontId::new(13.0, strong());
         let drops = self.drops();
@@ -1095,10 +1095,10 @@ impl App {
         }
         self.drops_seen = Some(drops);
         let cuts = (
-            "Coupures",
+            "Dropouts",
             drops.to_string(),
             if drops > 0 { ua::RED_SOFT } else { bold },
-            if drops > 0 { "Coupures du son depuis le démarrage : monte la taille du tampon si elles augmentent" } else { "Aucune coupure du son depuis le démarrage" },
+            if drops > 0 { "Dropouts depuis le démarrage : monte la taille du buffer s'ils augmentent" } else { "Aucun dropout depuis le démarrage" },
         );
         let items: Vec<(&str, String, Color32, &str)> = match &self.rack.engine.running {
             Some(n) => {
@@ -1113,10 +1113,10 @@ impl App {
                 vec![
                     cuts,
                     ("CPU", format!("{} %", (cpu * 100.0).round() as i32), if cpu > 0.8 { ua::RED_SOFT } else { bold }, CPU_HINT),
-                    ("Latence", buf.map(|b| format!("≈ {}", ms(2.0 * b as f32 + slowest))).unwrap_or_else(|| "—".into()), bold, "Retard estimé de ton micro à la sortie : deux tampons, plus le rack le plus lent"),
+                    ("Latence", buf.map(|b| format!("≈ {}", ms(2.0 * b as f32 + slowest))).unwrap_or_else(|| "—".into()), bold, "Retard estimé de ton micro à la sortie : deux buffers, plus le rack le plus lent"),
                     ("Carte", fit(&p, &format!("{} · {}", n.out_device, self.rack.session.audio.host), &vf, 280.0), bold, "La carte ouverte et son pilote · pour changer : page RÉGLAGES"),
                     ("Fréquence", format!("{} kHz", n.sample_rate as f32 / 1000.0).replace('.', ","), bold, "Fréquence de la carte, pour tous les racks"),
-                    ("Tampon", buf.map(|b| b.to_string()).unwrap_or_else(|| "auto".into()), bold, "Échantillons traités d'un coup : plus petit, moins de retard ; plus grand, moins de coupures"),
+                    ("Buffer", buf.map(|b| b.to_string()).unwrap_or_else(|| "auto".into()), bold, "Échantillons traités d'un coup : plus petit, moins de retard ; plus grand, moins de dropouts"),
                 ]
             }
             None => {
@@ -1144,15 +1144,15 @@ impl App {
         let need = said.as_deref().map_or(0.0, wide);
         let limit = if ui.rect_contains_pointer(r) && failed.is_none() { end } else { end - if need > 0.0 { need + 18.0 } else { 0.0 } };
         let mut x = r.left() + 14.0;
-        // Une coupure se dit au moment où elle arrive, puis il ne reste que le compte.
+        // Un dropout se dit au moment où il arrive, puis il ne reste que le compte.
         if let Some((_, at)) = self.drop_at.as_ref().filter(|(t, _)| t.elapsed() < DROP_SHOWN) {
-            let g = p.layout_no_wrap(format!("Coupure du son à {at}"), vf.clone(), ua::INK);
+            let g = p.layout_no_wrap(format!("Dropout à {at}"), vf.clone(), ua::INK);
             let b = Rect::from_min_size(pos2(x - 6.0, r.top() + 3.0), vec2(g.size().x + 20.0, r.height() - 6.0));
             p.rect_filled(b, 4.0, ua::AMBER);
             p.galley(pos2(b.left() + 10.0, b.center().y - g.size().y / 2.0), g, ua::INK);
             let resp = ui.interact(b, egui::Id::unique("ua_drop"), Sense::hover());
-            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("Coupure du son à {at}")));
-            resp.hint("Un calcul est arrivé trop tard : agrandis le tampon si ça se répète (page Réglages)");
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("Dropout à {at}")));
+            resp.hint("Un calcul est arrivé trop tard : agrandis le buffer si ça se répète (page Réglages)");
             x = b.right() + 14.0;
             ui.ctx().request_repaint_after(Duration::from_millis(500));
         }
@@ -1800,7 +1800,7 @@ impl App {
         // Pages, en bas ; JOUER à part, sous un trait : il quitte les réglages pour le concert.
         let pages: [(View, &str, &str); PAGES] = [
             (View::Overview, "CONSOLE", "Tous les racks en tranches (F1)"),
-            (View::Rack, "RACK", "Le rack choisi en détail, et la bibliothèque de plugins (F2)"),
+            (View::Rack, "RACK", "Le rack choisi en détail, et la liste des plugins (F2)"),
             (View::Show, "SCÈNES", "Conducteur des scènes, GO, ce qui change (F3)"),
             (View::Routing, "ROUTING", "Qui entre où, qui sort où, sortie Windows, alignement (F4)"),
             (View::Midi, "MIDI", "Assignations : pédalier, GO, scènes, racks, plugins (F5)"),
@@ -1866,7 +1866,7 @@ impl App {
         // Allumé mais sans courant (audio arrêté) : vert sombre.
         let lit = on.then_some(if running { ua::GREEN } else { ua::GREEN_DIM });
         let presp = ua::button(ui, pw, egui::Id::unique(("ua_on", id)), Label::Power, lit, if running { ua::GO_INK } else { Color32::WHITE }, false, 13.0)
-            .hint(if on { "Allumé : la chaîne traite le son · clic : bypass (le son passe, sans les plugins)" } else { "Bypass : le son passe, sans les plugins · clic : rallumer" });
+            .hint(if on { "ON : les inserts traitent le son · clic : bypass (le son passe, sans les plugins)" } else { "Bypass : le son passe, sans les plugins · clic : rallumer" });
         ua::tell(ui, &presp, on, format!("Marche · {}", cfg.name));
         if !self.learn_spot(&presp, Target::RackOn(id), actions) && presp.clicked() {
             actions.push(Action::RackOn(k, !on));
@@ -1908,8 +1908,8 @@ impl App {
             })
             .collect();
         let band = Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), SECT_H));
-        if ua::band_fold(ui, band, egui::Id::unique(("ua_fold_chain", id)), "CHAÎNE", &plugs.len().to_string(), l.rows > 0)
-            .hint(if l.rows > 0 { "Replier la chaîne sur toutes les tranches" } else { "Ouvrir la chaîne sur toutes les tranches" })
+        if ua::band_fold(ui, band, egui::Id::unique(("ua_fold_chain", id)), "INSERTS", &plugs.len().to_string(), l.rows > 0)
+            .hint(if l.rows > 0 { "Replier les inserts sur toutes les tranches" } else { "Ouvrir les inserts sur toutes les tranches" })
             .clicked()
         {
             self.toggle_part(CHAIN);
@@ -1928,14 +1928,14 @@ impl App {
                 }
                 p.rect_stroke(sr, 3.0, Stroke::new(1.0, ua::EDGE_SILVER), egui::StrokeKind::Inside);
                 p.text(sr.center(), Align2::CENTER_CENTER, format!("+ {rest} autre{}", if rest > 1 { "s" } else { "" }), caps(13.0), ua::RULE_HI);
-                if resp.hint("Voir toute la chaîne : ouvre ce rack").clicked() {
+                if resp.hint("Voir tous les inserts : ouvre ce rack").clicked() {
                     actions.push(Action::SelectRack(k));
                 }
             } else {
                 let resp = ui.interact(sr, egui::Id::unique(("ua_empty", id, i)), Sense::click());
                 ua::well(&p, sr, true);
                 p.text(sr.center(), Align2::CENTER_CENTER, "+", FontId::new(16.0, strong()), if resp.hovered() { ua::LCD } else { ua::INK_D3 });
-                if resp.hint("Ajouter un plugin : ouvre ce rack avec la bibliothèque").clicked() {
+                if resp.hint("Ajouter un plugin : ouvre ce rack avec la liste des plugins").clicked() {
                     actions.push(Action::SelectRack(k));
                 }
             }
@@ -1945,8 +1945,8 @@ impl App {
 
         // 3. Départs : un bouton par sortie.
         let band = Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), SECT_H));
-        if ua::band_fold(ui, band, egui::Id::unique(("ua_fold_sends", id)), "DÉPARTS", &cfg.outs.len().to_string(), l.sends)
-            .hint(if l.sends { "Replier les départs sur toutes les tranches" } else { "Ouvrir les départs sur toutes les tranches" })
+        if ua::band_fold(ui, band, egui::Id::unique(("ua_fold_sends", id)), "SENDS", &cfg.outs.len().to_string(), l.sends)
+            .hint(if l.sends { "Replier les sends sur toutes les tranches" } else { "Ouvrir les sends sur toutes les tranches" })
             .clicked()
         {
             self.toggle_part(SENDS);
@@ -1959,7 +1959,7 @@ impl App {
                 let kr = Rect::from_min_size(pos2(r.left() + 4.0, sy + 1.0), vec2(36.0, 36.0));
                 let mut v = db;
                 let (ch, kresp) = ua::db_knob(ui, kr, egui::Id::unique(("ua_send", id, j)), &mut v, Course::Fader, if on { ua::MAGENTA } else { ua::SEC_FADE }, false);
-                kresp.hint(format!("Niveau envoyé vers {label} : glisse vers le haut ou le bas · double-clic : 0 dB"));
+                kresp.hint(format!("Niveau du send vers {label} : glisse vers le haut ou le bas · double-clic : 0 dB"));
                 let tx = kr.right() + 3.0;
                 let nr = Rect::from_min_max(pos2(tx, sy), pos2(x1, sy + 16.0));
                 let nresp = ui.interact(nr, egui::Id::unique(("ua_sendname", id, j)), Sense::click());
@@ -1975,7 +1975,7 @@ impl App {
                     }
                 });
                 let (typed, lresp) = ua::db_lcd(ui, Rect::from_min_max(pos2(tx, sy + 17.0), pos2(x1, sy + SEND_H)), egui::Id::unique(("ua_send_db", id, j)), &mut v, Course::Fader, (ua::LCD, 13.0, true));
-                lresp.hint(format!("Niveau envoyé vers {label}, en chiffres · clic : écrire la valeur"));
+                lresp.hint(format!("Niveau du send vers {label}, en chiffres · clic : écrire la valeur"));
                 if ch || typed {
                     self.rack.set_gain(Gain::Send(id, *o), v);
                 }
@@ -2001,7 +2001,7 @@ impl App {
             ua::meter(&p, mr, &[&st[2], &st[3]], METER_STRIP, true, running);
             let clip = st[2].clip || st[3].clip;
             let mresp = ui.interact(mr, egui::Id::unique(("ua_meter", id)), Sense::click());
-            if mresp.hint(if clip { "Sortie du rack : saturation détectée · clic : effacer" } else { "Sortie du rack, gauche et droite · le chiffre : la crête" }).clicked() {
+            if mresp.hint(if clip { "Sortie du rack : clip · clic : effacer" } else { "Sortie du rack, gauche et droite · le chiffre : le peak" }).clicked() {
                 if let Some(s) = self.rack_meters.get_mut(&id) {
                     s[2].clip = false;
                     s[3].clip = false;
@@ -2030,13 +2030,13 @@ impl App {
             p.text(mr.center(), Align2::CENTER_CENTER, "M", caps(15.0), ua::REMOVE_SILVER);
         }
         let mresp = mresp.hint(if cfg.mute {
-            "Muet : clic pour rétablir le son"
+            "En mute · clic : rétablir le son"
         } else if by_solo {
-            "Silencieux : un autre rack est en solo · clic : couper aussi la sortie de celui-ci"
+            "Silencieux : un autre rack est en solo · clic : mettre aussi celui-ci en mute"
         } else {
             "Couper la sortie de ce rack"
         });
-        ua::tell(ui, &mresp, cfg.mute, format!("Muet · {}", cfg.name));
+        ua::tell(ui, &mresp, cfg.mute, format!("Mute · {}", cfg.name));
         if !self.learn_spot(&mresp, Target::RackMute(id), actions) && mresp.clicked() {
             actions.push(Action::RackMute(k, !cfg.mute));
         }
@@ -2139,10 +2139,10 @@ impl App {
             p.rect_filled(Rect::from_min_size(pos2(sr.left() + 3.0, sr.bottom() - 4.0), vec2((sr.width() - 6.0) * pl.mix, 2.0)), 1.0, ua::CYAN);
         }
         let name = &pl.name;
-        let dosage = if pl.mix < 0.995 { format!(" · mélange à {} %", (pl.mix * 100.0).round() as i32) } else { String::new() };
+        let dosage = if pl.mix < 0.995 { format!(" · mix à {} %", (pl.mix * 100.0).round() as i32) } else { String::new() };
         let state = if pl.faulted { " : en erreur" } else if pl.bypass { " : bypass" } else { "" };
-        let open = if pl.editor { " · double-clic : interface" } else { "" };
-        let resp = resp.hint(format!("{name}{state}{dosage} · clic : choisir{open} · clic droit : mélange, scènes, MIDI, retirer"));
+        let open = if pl.editor { " · double-clic : ouvrir" } else { "" };
+        let resp = resp.hint(format!("{name}{state}{dosage} · clic : choisir{open} · clic droit : mix, scènes, MIDI, retirer"));
         let (what, tip) = if pl.faulted {
             ("Relancer", format!("{name} : en erreur · clic : le relancer"))
         } else if pl.bypass {
@@ -2152,7 +2152,7 @@ impl App {
         };
         let lresp = lresp.hint(tip);
         lresp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, format!("{what} : {name}")));
-        // Mode MIDI : tout l'emplacement s'assigne au bypass.
+        // MIDI Learn : tout l'emplacement s'assigne au bypass.
         if self.learn_spot(&resp.union(lresp.clone()), Target::Bypass(pl.uid), actions) {
         } else if lresp.clicked() {
             actions.push(if pl.faulted { Action::ResetFault(k, i) } else { Action::Bypass(k, i, !pl.bypass) });
@@ -2302,7 +2302,7 @@ impl App {
         }
         let mb = Rect::from_min_max(pos2(x0, fy - l.sm_h()), pos2(x1, fy));
         if ua::button(ui, mb, egui::Id::unique(("ua_outmute", key)), Label::Text("M"), muted.then_some(ua::RED), LIT_INK, true, 15.0)
-            .hint(if muted { format!("{name} coupée · clic : rétablir") } else { format!("Couper {name}") })
+            .hint(if muted { format!("{name} en mute · clic : rétablir le son") } else { format!("Mettre {name} en mute") })
             .clicked()
         {
             self.rack.set_output_mute(o, !muted);
@@ -2317,7 +2317,7 @@ impl App {
         }
         let clip = st[0].clip || st[1].clip;
         let mresp = ui.interact(mr, egui::Id::unique(("ua_outmeter", key)), Sense::click());
-        if mresp.hint(if clip { "Saturation détectée sur cette sortie · clic : effacer" } else if mono { "Niveau de la sortie, en mono" } else { "Niveau de la sortie, gauche et droite" }).clicked() {
+        if mresp.hint(if clip { "Clip sur cette sortie · clic : effacer" } else if mono { "Niveau de la sortie, en mono" } else { "Niveau de la sortie, gauche et droite" }).clicked() {
             if let Some(s) = self.out_meters.get_mut(&key) {
                 s[0].clip = false;
                 s[1].clip = false;
@@ -2340,7 +2340,7 @@ impl App {
         ua::master_bg(&p, r);
         p.rect_filled(Rect::from_min_size(r.min, vec2(r.width(), COLOR_H)), 0.0, Color32::WHITE);
         if !m.compact {
-            ua::band(&p, Rect::from_min_size(pos2(r.left(), r.top() + COLOR_H), vec2(r.width(), SECT_H)), "MAÎTRE");
+            ua::band(&p, Rect::from_min_size(pos2(r.left(), r.top() + COLOR_H), vec2(r.width(), SECT_H)), "MASTER");
         }
         let x0 = r.left() + 14.0;
         let x1 = r.right() - 14.0;
@@ -2359,15 +2359,15 @@ impl App {
         {
             ctl.mono.store(!mono, Ordering::Relaxed);
         }
-        if ua::button(ui, cell(1), egui::Id::unique("ua_dim"), Label::Text("ATTÉNUER"), dim.then_some(ua::AMBER), ua::INK, true, 13.0)
-            .hint(if dim { "Atténué de 20 dB · clic : revenir au niveau" } else { "Baisser tout de 20 dB, le temps de parler" })
+        if ua::button(ui, cell(1), egui::Id::unique("ua_dim"), Label::Text("DIM"), dim.then_some(ua::AMBER), ua::INK, true, 13.0)
+            .hint(if dim { "Baissé de 20 dB · clic : revenir au niveau" } else { "Baisser tout de 20 dB, le temps de parler" })
             .clicked()
         {
             ctl.dim.store(!dim, Ordering::Relaxed);
         }
         let aligned = self.rack.session.align_outputs;
-        let aresp = ua::button(ui, cell(2), egui::Id::unique("ua_align"), Label::Text("ALIGNÉES"), None, LIT_INK, true, 13.0);
-        aresp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), aligned, "ALIGNÉES"));
+        let aresp = ua::button(ui, cell(2), egui::Id::unique("ua_align"), Label::Text("ALIGN"), None, LIT_INK, true, 13.0);
+        aresp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), aligned, "ALIGN"));
         if aligned {
             ua::active_bar(&p, cell(2));
         }
@@ -2383,24 +2383,24 @@ impl App {
         }
         y += m.row_h() + m.gap();
 
-        // Couper tout.
+        // MUTE ALL.
         let cr = Rect::from_min_size(pos2(x0, y), vec2(w, m.cut_h()));
         let muted = ctl.mute.load(Ordering::Relaxed);
         let cresp = ui.interact(cr, egui::Id::unique("ua_cut"), Sense::click());
-        cresp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), muted, "COUPER TOUT"));
+        cresp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), muted, "MUTE ALL"));
         let down = cresp.is_pointer_button_down_on();
         if muted {
             p.rect_filled(cr, 6.0, if down { ua::RED_DOWN } else { ua::RED });
-            p.text(cr.center(), Align2::CENTER_CENTER, "SORTIE COUPÉE", caps(17.0), ua::INK);
+            p.text(cr.center(), Align2::CENTER_CENTER, "MUTE ALL", caps(17.0), ua::INK);
         } else {
             p.rect_filled(cr, 6.0, ua::RED.gamma_multiply(if down { 0.34 } else if cresp.hovered() { 0.16 } else { 0.08 }));
             p.rect_stroke(cr, 6.0, Stroke::new(2.0, ua::RED), egui::StrokeKind::Inside);
-            p.text(cr.center(), Align2::CENTER_CENTER, "COUPER TOUT", caps(17.0), ua::RED_SOFT);
+            p.text(cr.center(), Align2::CENTER_CENTER, "MUTE ALL", caps(17.0), ua::RED_SOFT);
             p.text(pos2(cr.right() - 12.0, cr.center().y), Align2::RIGHT_CENTER, "F9", caps(13.0), ua::RED_SOFT);
         }
-        let cresp = cresp.hint(if muted { "Sortie coupée : clic pour rétablir le son" } else { "Coupe immédiatement tout le son de sortie" });
+        let cresp = cresp.hint(if muted { "Rien ne sort · clic : rétablir le son" } else { "Coupe immédiatement tout le son de sortie" });
         if !self.learn_spot(&cresp, Target::Mute, actions) && cresp.clicked() {
-            // Même chemin que la pédale : écrit aussi « Sortie coupée / rétablie » au journal.
+            // Même chemin que la pédale : s'écrit aussi au journal.
             actions.push(Action::Run(Target::Mute));
         }
         y += m.cut_h() + m.gap();
@@ -2427,7 +2427,7 @@ impl App {
         ua::meter(&p, mr, &[&self.master_meters[0], &self.master_meters[1]], METER_MASTER, false, running);
         let clip = self.master_meters[0].clip || self.master_meters[1].clip;
         let mresp = ui.interact(mr, egui::Id::unique("ua_master_meter"), Sense::click());
-        if mresp.hint(if clip { "Saturation détectée sur une sortie · clic : effacer" } else { "La plus forte des sorties, gauche et droite" }).clicked() {
+        if mresp.hint(if clip { "Clip sur une sortie · clic : effacer" } else { "La plus forte des sorties, gauche et droite" }).clicked() {
             self.master_meters[0].clip = false;
             self.master_meters[1].clip = false;
         }
@@ -2438,7 +2438,7 @@ impl App {
         }
         ua::vgrad(&p, label_r, &[(0.0, ua::LIT), (1.0, ua::PALE)]);
         p.line_segment([label_r.left_top(), label_r.right_top()], Stroke::new(1.0, Color32::BLACK));
-        p.text(label_r.center(), Align2::CENTER_CENTER, "MAÎTRE", caps(16.0), ua::INK);
+        p.text(label_r.center(), Align2::CENTER_CENTER, "MASTER", caps(16.0), ua::INK);
     }
 
     /// Scène en cours : son numéro, son nom en grand, depuis quand.

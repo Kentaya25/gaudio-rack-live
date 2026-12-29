@@ -613,7 +613,7 @@ impl Rack {
                             self.info("Le pilote a refusé d'ouvrir tous ses canaux : seuls ceux des racks sont ouverts");
                         }
                         if k > 0 {
-                            self.info("Le pilote a refusé la taille de tampon demandée : tampon automatique utilisé");
+                            self.info("Le pilote a refusé la taille de buffer demandée : buffer automatique utilisé");
                         }
                         return Ok(());
                     }
@@ -649,7 +649,7 @@ impl Rack {
             self.fail(format!("Plugin non activé : {e}"));
         }
         let desc = format!(
-            "Audio démarré : {} vers {} · {} Hz · tampon {}",
+            "Audio démarré : {} vers {} · {} Hz · buffer {}",
             neg.in_device.clone().unwrap_or_else(|| "(pas d'entrée)".into()),
             neg.out_device,
             neg.sample_rate,
@@ -1348,7 +1348,7 @@ impl Rack {
     pub fn add_plugin_at(&mut self, entry: &ClassEntry, at: usize) -> Result<u64> {
         let k = self.cur();
         if self.chains[k].plugins.len() >= MAX_CHAIN {
-            return Err(anyhow!("chaîne pleine ({MAX_CHAIN} plugins)"));
+            return Err(anyhow!("rack plein ({MAX_CHAIN} plugins)"));
         }
         let uid = self.next_uid();
         let inst = PluginInstance::load(entry, uid)?;
@@ -1740,7 +1740,7 @@ impl Rack {
             msg += &format!(", {reloaded} plugin{} rechargé{}", plural(reloaded), plural(reloaded));
         }
         if protected > 0 {
-            msg += &format!(", {protected} protégé{}", plural(protected));
+            msg += &format!(", {protected} en safe");
         }
         self.info(msg);
     }
@@ -1836,7 +1836,7 @@ impl Rack {
     /// Protège un plugin : plus aucune scène ne le modifie (limiteur de sortie…).
     pub fn set_recall_safe(&mut self, uid: u64, safe: bool) {
         let Some(name) = self.plugin(uid).map(|p| p.entry.name.clone()) else { return };
-        let msg = if safe { format!("{name} protégé : les scènes ne le modifient plus") } else { format!("{name} n'est plus protégé") };
+        let msg = if safe { format!("{name} en safe : les scènes ne le modifient plus") } else { format!("{name} n'est plus en safe") };
         self.change_scopes(&msg, &[], &[(uid, safe)]);
         self.info(msg);
     }
@@ -1844,7 +1844,7 @@ impl Rack {
     pub fn toggle_mute(&mut self) {
         let m = !self.engine.controls.mute.load(Ordering::Relaxed);
         self.engine.controls.mute.store(m, Ordering::Relaxed);
-        self.info(if m { "Sortie coupée" } else { "Sortie rétablie" });
+        self.info(if m { "MUTE ALL : rien ne sort" } else { "MUTE ALL relâché : le son repart" });
     }
 
     /// Exécute une commande (touche, pédale MIDI).
@@ -1876,7 +1876,7 @@ impl Rack {
                     let m = !self.session.racks[k].mute;
                     self.set_rack_mute(k, m);
                     let name = self.session.racks[k].name.clone();
-                    self.info(format!("{name} {}", if m { "coupé" } else { "rétabli" }));
+                    self.info(format!("{name} {}", if m { "en mute" } else { "n'est plus en mute" }));
                 }
             }
             Target::RackSolo(id) => {
@@ -2007,7 +2007,7 @@ impl Rack {
             self.cuts_logged = cuts;
             self.last_cuts_note = Instant::now();
             let (date, time) = crate::journal::now();
-            let msg = format!("{new} coupure{} audio (total {cuts})", plural(new as usize));
+            let msg = format!("{new} dropout{} (total {cuts})", plural(new as usize));
             crate::journal::append(&date, &time, &msg);
             self.journal.push_back((time, msg));
         }

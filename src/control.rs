@@ -142,8 +142,8 @@ impl Trigger {
     /// Étiquette courte, en capitales, pour les pastilles ambre : « NOTE 36 · CAN. 10 ».
     pub fn tag(&self) -> String {
         match *self {
-            Trigger::Note { ch, note } => format!("NOTE {note} · CAN. {}", ch + 1),
-            Trigger::Cc { ch, cc } => format!("CC {cc} · CAN. {}", ch + 1),
+            Trigger::Note { ch, note } => format!("NOTE {note} · CH {}", ch + 1),
+            Trigger::Cc { ch, cc } => format!("CC {cc} · CH {}", ch + 1),
             Trigger::Key(c) => format!("TOUCHE {c}"),
         }
     }
@@ -234,7 +234,7 @@ mod tests {
     fn labels() {
         assert_eq!(Trigger::Note { ch: 0, note: 60 }.label(), "note 60 (do) · canal 1");
         assert_eq!(Trigger::Cc { ch: 9, cc: 64 }.label(), "CC 64 · canal 10");
-        assert_eq!(Trigger::Note { ch: 9, note: 36 }.tag(), "NOTE 36 · CAN. 10");
+        assert_eq!(Trigger::Note { ch: 9, note: 36 }.tag(), "NOTE 36 · CH 10");
         assert_eq!(Trigger::Key('G').tag(), "TOUCHE G");
     }
 }

@@ -219,7 +219,7 @@ fn bilan(f: &Fiche, s: &Session, ici: &Ici) -> Vec<Point> {
             Point {
                 bon: false,
                 titre: if un { "1 plugin pas encore trouvé".into() } else { format!("{manque} plugins pas encore trouvés") },
-                detail: format!("{noms}. L'analyse des plugins est en cours : {}", if un { "il prendra sa place s'il est trouvé." } else { "ils prendront leur place s'ils sont trouvés." }),
+                detail: format!("{noms}. Le scan des plugins est en cours : {}", if un { "il prendra sa place s'il est trouvé." } else { "ils prendront leur place s'ils sont trouvés." }),
             }
         } else {
             Point {

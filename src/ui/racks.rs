@@ -97,15 +97,15 @@ impl App {
             actions.push(Action::RackOn(k, !cfg.on));
             ui.close();
         }
-        if ui.button("Apprendre une commande MIDI : bypass").clicked() {
+        if ui.button("MIDI Learn : bypass").clicked() {
             actions.push(Action::Learn(Target::RackOn(id)));
             ui.close();
         }
-        if ui.button("Apprendre une commande MIDI : muet").clicked() {
+        if ui.button("MIDI Learn : mute").clicked() {
             actions.push(Action::Learn(Target::RackMute(id)));
             ui.close();
         }
-        if ui.button("Apprendre une commande MIDI : solo").clicked() {
+        if ui.button("MIDI Learn : solo").clicked() {
             actions.push(Action::Learn(Target::RackSolo(id)));
             ui.close();
         }

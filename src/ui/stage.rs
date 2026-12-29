@@ -139,7 +139,7 @@ pub(super) struct DisplayLook {
     pub(super) since: f32,
     pub(super) since_gap: f32,
     pub(super) since_dy: f32,
-    /// Pense-bête, sur une ligne puis sur deux.
+    /// Note, sur une ligne puis sur deux.
     pub(super) note_one: [f32; 3],
     pub(super) note_two: [f32; 2],
     /// Le nom, au plus, et l'air autour de lui (hauteur libre / taille).
@@ -184,7 +184,7 @@ pub(super) fn now_well(p: &Painter, r: Rect) {
     p.rect_stroke(r, 8.0, Stroke::new(1.0, Color32::from_white_alpha(16)), StrokeKind::Inside);
 }
 
-/// Un pense-bête sur une seule ligne.
+/// Une note sur une seule ligne.
 pub(super) fn one_line(note: &str) -> String {
     note.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" · ")
 }
@@ -429,10 +429,10 @@ impl App {
         let clip = live && (a.clip || b.clip);
         let hold = if live { a.digits.max(b.digits) } else { -120.0 };
         let nw = p.layout_no_wrap("−00,0".into(), bf.clone(), LIT).size().x;
-        p.text(pos2(x, y1), Align2::LEFT_CENTER, "Maître", lf.clone(), if clip { Color32::TRANSPARENT } else { DIM });
+        p.text(pos2(x, y1), Align2::LEFT_CENTER, "Master", lf.clone(), if clip { Color32::TRANSPARENT } else { DIM });
         if clip {
             // Mémorisé : la croix dit qu'un clic l'efface. Le chiffre, lui, reste la crête du moment.
-            let g = p.layout_no_wrap("SATURE".into(), caps(lf.size.min(15.0)), ua::INK);
+            let g = p.layout_no_wrap("CLIP".into(), caps(lf.size.min(15.0)), ua::INK);
             let b = Rect::from_center_size(pos2(x + (g.size().x + 24.0) / 2.0 - 4.0, y1), g.size() + vec2(28.0, 4.0));
             p.rect_filled(b, 4.0, ua::RED);
             ua::cross(&p, pos2(b.right() - 11.0, b.center().y), 3.6, ua::INK);
@@ -453,7 +453,7 @@ impl App {
             ua::level_bars(&p, bars, &[if live { a.bar() } else { quiet }, if live { b.bar() } else { quiet }], z.d(4.0).max(3.0));
         }
         let resp = ui.interact(Rect::from_min_max(pos2(x, y1 - 10.0), pos2(x1, y2 + bf.size * 0.4)), egui::Id::unique("st_level"), Sense::click());
-        if resp.hint(if clip { "Saturation détectée sur une sortie · clic : effacer" } else { "La plus forte des sorties, gauche et droite · le chiffre : la crête" }).clicked() {
+        if resp.hint(if clip { "Clip sur une sortie · clic : effacer" } else { "La plus forte des sorties, gauche et droite · le chiffre : le peak" }).clicked() {
             self.master_meters[0].clip = false;
             self.master_meters[1].clip = false;
         }
@@ -536,7 +536,7 @@ impl App {
             resp
         };
         if button(ui, a, "lock", texts[0])
-            .hint("Bloque Échap, F11 et la fermeture de la fenêtre pendant le concert. Les scènes, GO et la coupure restent actifs.")
+            .hint("Bloque Échap, F11 et la fermeture de la fenêtre pendant le concert. Les scènes, GO et MUTE ALL restent actifs.")
             .clicked()
         {
             self.stage_locked = true;
@@ -667,7 +667,7 @@ impl App {
         self.st_go(ui, go, z, actions);
     }
 
-    /// La scène en cours : son nom aussi grand que possible, depuis quand, et le pense-bête.
+    /// La scène en cours : son nom aussi grand que possible, depuis quand, et la note.
     fn st_display(&mut self, ui: &mut egui::Ui, r: Rect, z: &Fit) {
         let q = |v: f32| z.t(v);
         let look = DisplayLook {
@@ -692,7 +692,7 @@ impl App {
         self.now_display(ui, r, &look);
     }
 
-    /// Afficheur de la scène en cours, sur Jouer et sur Scènes. Rend la place du pense-bête.
+    /// Afficheur de la scène en cours, sur Jouer et sur Scènes. Rend la place de la note.
     pub(super) fn now_display(&self, ui: &egui::Ui, r: Rect, z: &DisplayLook) -> Option<Rect> {
         let n = self.rack.session.snapshots.len();
         let active = self.rack.current_scene();
@@ -764,13 +764,12 @@ impl App {
         let w = r.width() - 2.0 * z.d(16.0);
         let resp = ui.interact(r, egui::Id::unique("st_changes"), Sense::hover());
         if !safe.is_empty() {
-            let s = if safe.len() > 1 { "s" } else { "" };
-            resp.hint(format!("Protégé{s}, aucune scène n'y touche : {}", safe.join(", ")));
+            resp.hint(format!("En safe, aucune scène n'y touche : {}", safe.join(", ")));
         } else {
             resp.hint("Ce que GO va changer dans les racks en passant à la scène suivante");
         }
         if z.small {
-            let t = p.text(pos2(x, r.center().y), Align2::LEFT_CENTER, "AU GO, ÇA CHANGE", caps(z.t(14.0)), DIM);
+            let t = p.text(pos2(x, r.center().y), Align2::LEFT_CENTER, "AU PROCHAIN GO", caps(z.t(14.0)), DIM);
             let mut cx = t.right() + z.d(20.0);
             let f = caps(z.t(17.0));
             if lines.is_empty() {
@@ -807,9 +806,9 @@ impl App {
         let head = Rect::from_min_size(pos2(x, r.top() + z.d(12.0)), vec2(w, z.d(24.0)));
         let mut count = if lines.is_empty() { String::new() } else { format!("{} plugin{}", lines.len(), if lines.len() > 1 { "s" } else { "" }) };
         if !safe.is_empty() {
-            count += &format!("{}{} protégé{}", if count.is_empty() { "" } else { " · " }, safe.len(), if safe.len() > 1 { "s" } else { "" });
+            count += &format!("{}{} en safe", if count.is_empty() { "" } else { " · " }, safe.len());
         }
-        heading(&p, head, z.t(15.0), "AU GO, ÇA CHANGE", &count);
+        heading(&p, head, z.t(15.0), "AU PROCHAIN GO", &count);
         let top = head.bottom() + z.d(8.0);
         if lines.is_empty() {
             p.text(pos2(x, (top + r.bottom() - z.d(12.0)) / 2.0), Align2::LEFT_CENTER, empty, regular(z.t(20.0)), DIM);
@@ -1028,14 +1027,14 @@ impl App {
         self.cut_button(ui, cut, z.t(z.or(26.0, 20.0)), actions);
     }
 
-    /// COUPER TOUT, sous les racks de Jouer et de Scènes.
+    /// MUTE ALL, sous les racks de Jouer et de Scènes.
     pub(super) fn cut_button(&mut self, ui: &mut egui::Ui, cut: Rect, s: f32, actions: &mut Vec<Action>) {
         let p = ui.painter().clone();
         let muted = self.rack.engine.controls.mute.load(Ordering::Relaxed);
         let resp = ui.interact(cut, egui::Id::unique("st_cut"), Sense::click());
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), muted, "COUPER TOUT"));
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), muted, "MUTE ALL"));
         let down = resp.is_pointer_button_down_on();
-        let text = if muted { "SORTIE COUPÉE" } else { "COUPER TOUT" };
+        let text = "MUTE ALL";
         if muted {
             p.rect_filled(cut, 7.0, if down { ua::RED_DOWN } else { ua::RED });
         } else {
@@ -1045,7 +1044,7 @@ impl App {
         let g = grand(&p, text, cut.width() - 16.0, &[s, s * 0.9, s * 0.8], &[], caps, if muted { ua::INK } else { ua::RED_SOFT });
         put(&p, cut.center().x - g.size().x / 2.0, cut.center().y, g);
         p.text(cut.right_bottom() - vec2(9.0, 7.0), Align2::RIGHT_BOTTOM, "F9", caps(13.0), if muted { ua::INK } else { ua::RED_SOFT });
-        let resp = resp.hint(if muted { "Sortie coupée : clic, ou F9, pour rétablir le son" } else { "Coupe immédiatement tout le son de sortie (F9)" });
+        let resp = resp.hint(if muted { "Rien ne sort · clic, ou F9 : rétablir le son" } else { "Coupe immédiatement tout le son de sortie (F9)" });
         if !self.learn_spot(&resp, Target::Mute, actions) && resp.clicked() {
             actions.push(Action::Run(Target::Mute));
         }
@@ -1085,8 +1084,8 @@ impl App {
             p.rect_stroke(mr, 4.0, Stroke::new(2.0, ua::RED), StrokeKind::Inside);
             p.text(mr.center(), Align2::CENTER_CENTER, "M", caps(z.t(ms)), ua::REMOVE_SILVER);
         }
-        let mresp = mresp.hint(if cfg.mute { "Rack coupé · clic : rétablir" } else { "Couper ce rack" });
-        ua::tell(ui, &mresp, cfg.mute, format!("Muet · {}", cfg.name));
+        let mresp = mresp.hint(if cfg.mute { "En mute · clic : rétablir le son" } else { "Mettre ce rack en mute" });
+        ua::tell(ui, &mresp, cfg.mute, format!("Mute · {}", cfg.name));
         if !self.learn_spot(&mresp, Target::RackMute(id), actions) && mresp.clicked() {
             actions.push(Action::RackMute(k, !cfg.mute));
         }
@@ -1171,7 +1170,7 @@ impl App {
         (ui.painter().layout_no_wrap(tag.look().0.to_string(), caps(size), LIT).size().x + size * 1.3).min(most)
     }
 
-    /// Étiquette d'un rack, avec les mots de la Console. SATURE et SOLO s'effacent d'un clic.
+    /// Étiquette d'un rack, avec les mots de la Console. CLIP et SOLO s'effacent d'un clic.
     #[allow(clippy::too_many_arguments)]
     fn st_tag(&self, ui: &mut egui::Ui, tag: Tag, at: egui::Pos2, h: f32, size: f32, most: f32, rack: &str, id: u64) -> (Rect, bool) {
         let (text, fill, edge, ink) = tag.look();
@@ -1193,7 +1192,7 @@ impl App {
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), format!("{text} : {rack}")));
         }
         let resp = resp.hint(match tag {
-            Tag::Clip => "Saturation détectée à la sortie de ce rack · clic : effacer",
+            Tag::Clip => "Clip à la sortie de ce rack · clic : effacer",
             Tag::Solo => "En solo : seuls les racks en solo s'entendent · clic : annuler le solo",
             _ => tag.hint(),
         });

@@ -168,12 +168,12 @@ impl App {
             actions.push(Action::Bypass(k, i, !bypass));
             ui.close();
         }
-        if has_editor && ui.button("Ouvrir l'interface").clicked() {
+        if has_editor && ui.button("Ouvrir").clicked() {
             actions.push(Action::Editor(k, i));
             ui.close();
         }
         let mix = plug.mix();
-        ui.menu_button("Mélange", |ui| {
+        ui.menu_button("Mix", |ui| {
             for v in [1.0, 0.75, 0.5, 0.25] {
                 if ui.selectable_label((mix - v).abs() < 0.005, format!("{} %", (v * 100.0) as i32)).clicked() {
                     self.rack.set_gain(Gain::Mix(uid), v);
@@ -187,11 +187,11 @@ impl App {
             ui.close();
         }
         ui.separator();
-        if ui.button(if safe { "Ne plus protéger des scènes" } else { "Protéger des scènes" }).hint("Protégé : aucune scène ne modifie ce plugin (pratique pour un limiteur de sortie)").clicked() {
+        if ui.button(if safe { "Retirer le safe" } else { "Mettre en safe" }).hint("Safe : aucune scène ne modifie ce plugin (pratique pour un limiteur de sortie)").clicked() {
             actions.push(Action::SetSafe(uid, !safe));
             ui.close();
         }
-        if ui.button("Apprendre une commande MIDI : bypass").clicked() {
+        if ui.button("MIDI Learn : bypass").clicked() {
             actions.push(Action::Learn(Target::Bypass(uid)));
             ui.close();
         }

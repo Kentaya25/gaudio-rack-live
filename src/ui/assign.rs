@@ -1,5 +1,5 @@
 //! Page MIDI (style UA). À gauche les appareils (pédalier, clavier maître, clavier de l'ordi) et
-//! les réglages de celui qu'on a choisi ; au centre le mode MIDI « Apprendre partout » et la liste
+//! les réglages de celui qu'on a choisi ; au centre MIDI Learn et la liste
 //! des assignations ; à droite ce qui arrive en ce moment. Et la fenêtre pour en modifier une.
 
 use eframe::egui::scroll_area::ScrollBarVisibility;
@@ -37,9 +37,9 @@ const KINDS: [(Kind, &str); 8] = [
     (Kind::Go, "GO"),
     (Kind::Previous, "PRÉCÉDENTE"),
     (Kind::Scene, "UNE SCÈNE"),
-    (Kind::MuteAll, "COUPER TOUT"),
+    (Kind::MuteAll, "MUTE ALL"),
     (Kind::RackOn, "BYPASS D'UN RACK"),
-    (Kind::RackMute, "MUET D'UN RACK"),
+    (Kind::RackMute, "MUTE D'UN RACK"),
     (Kind::RackSolo, "SOLO D'UN RACK"),
     (Kind::Bypass, "BYPASS D'UN PLUGIN"),
 ];
@@ -365,7 +365,7 @@ impl App {
             // Le clavier de l'ordi : rien à régler, seulement à savoir.
             title("Clavier de l'ordi");
             let mut y = y1 + 18.0;
-            for (k, v) in [("À toi", "Lettres A à Z, quand Rack Live est au premier plan"), ("Déjà pris", "Espace : GO · 1 à 9 : scènes · F9 : couper tout")] {
+            for (k, v) in [("À toi", "Lettres A à Z, quand Rack Live est au premier plan"), ("Déjà pris", "Espace : GO · 1 à 9 : scènes · F9 : MUTE ALL")] {
                 p.text(pos2(inner.left(), y), Align2::LEFT_TOP, k, FontId::new(13.0, strong()), ua::INK_D);
                 let g = p.layout(v.into(), regular(13.0), SOFT, inner.width() - 72.0);
                 let h = g.size().y;
@@ -422,9 +422,9 @@ impl App {
     }
 
     // -----------------------------------------------------------------------
-    // Mode MIDI et assignations
+    // MIDI Learn et assignations
     // -----------------------------------------------------------------------
-    /// Bandeau du mode MIDI.
+    /// Bandeau de MIDI Learn.
     fn learn_card(&mut self, ui: &mut egui::Ui, r: Rect) {
         let p = ui.painter().clone();
         let on = self.learn_all;
@@ -440,10 +440,10 @@ impl App {
             .find(|g| g.rows.len() == 1)
             .unwrap_or_else(|| p.layout("Clique un bouton, puis touche ta pédale ou une lettre.".into(), regular(13.0), AM_SOFT, room));
         let top = r.center().y - (20.0 + 3.0 + sentence.size().y) / 2.0;
-        p.text(pos2(x, top + 10.0), Align2::LEFT_CENTER, "MODE MIDI", caps(17.0), AM_TITLE);
+        p.text(pos2(x, top + 10.0), Align2::LEFT_CENTER, "MIDI LEARN", caps(17.0), AM_TITLE);
         p.galley(pos2(x, top + 23.0), sentence, AM_SOFT);
         let label = if on { "TERMINÉ" } else { "LANCER" };
-        let hint = if on { "Quitter le mode MIDI (Échap)" } else { "Toute l'appli passe en ambre : chaque bouton qui se pilote est cerclé" };
+        let hint = if on { "Quitter MIDI Learn (Échap)" } else { "Toute l'appli passe en ambre : chaque bouton qui se pilote est cerclé" };
         if ua::button(ui, br, egui::Id::unique("midi_learn_all"), Label::Text(label), Some(ua::AMBER), ua::AMBER_INK, true, 14.0).hint(hint).clicked() {
             self.set_learn_all(!on);
         }
@@ -481,7 +481,7 @@ impl App {
         if binds.is_empty() {
             let c = list.center() - vec2(0.0, 14.0);
             p.text(c, Align2::CENTER_CENTER, "Aucune assignation", FontId::new(18.0, strong()), ua::INK_D);
-            p.text(c + vec2(0.0, 26.0), Align2::CENTER_CENTER, "Le plus simple : LANCER le mode MIDI, juste au-dessus.", regular(14.0), SOFT);
+            p.text(c + vec2(0.0, 26.0), Align2::CENTER_CENTER, "Le plus simple : LANCER MIDI Learn, juste au-dessus.", regular(14.0), SOFT);
             return;
         }
         let mut edit = None;
@@ -596,7 +596,7 @@ impl App {
     fn midi_monitor(&mut self, ui: &mut egui::Ui, r: Rect) {
         let p = ui.painter().clone();
         ua::dark_panel(&p, r);
-        panel_title(&p, r, "CE QUI ARRIVE", "");
+        panel_title(&p, r, "MIDI IN", "");
         let well = list_of(r);
         p.rect_filled(well, 5.0, ua::WELL_BG);
         p.line_segment([well.left_top() + vec2(4.0, 0.5), well.right_top() + vec2(-4.0, 0.5)], Stroke::new(1.0, Color32::BLACK));
@@ -688,7 +688,7 @@ impl App {
                 let (t, c) = match (waiting, d.trigger) {
                     (true, _) => ("Touche ta pédale, ton contrôleur ou une touche…".to_string(), ua::AMBER),
                     (false, Some(t)) => (t.tag(), ua::AMBER),
-                    (false, None) => ("Aucun : clique Apprendre".to_string(), ua::SEC_FADE),
+                    (false, None) => ("Aucun : clique LEARN".to_string(), ua::SEC_FADE),
                 };
                 let f = FontId::new(14.0, strong());
                 let tw = if !waiting && !dev_text.is_empty() { wr.width() * 0.6 } else { wr.width() - 24.0 };
@@ -698,7 +698,7 @@ impl App {
                     p.text(pos2(wr.right() - 10.0, wr.center().y), Align2::RIGHT_CENTER, fit(p, &dev_text, &sf, wr.width() * 0.35), sf, SEC_INK);
                 }
                 let (br, _) = ui.allocate_exact_size(vec2(120.0, 40.0), Sense::hover());
-                let label = if waiting { "ARRÊTER" } else { "APPRENDRE" };
+                let label = if waiting { "ARRÊTER" } else { "LEARN" };
                 if ua::button(ui, br, egui::Id::unique("assign_learn"), Label::Text(label), waiting.then_some(ua::AMBER), ua::AMBER_INK, true, 13.0).clicked() {
                     toggle_wait = true;
                 }
@@ -832,11 +832,11 @@ mod tests {
 
     #[test]
     fn the_log_reads_like_the_mockup() {
-        assert_eq!(msg_text(&[0xB0, 21, 127]).as_deref(), Some("CC 21 = 127 · CAN. 1"));
-        assert_eq!(msg_text(&[0x99, 36, 100]).as_deref(), Some("NOTE 36 · CAN. 10"));
+        assert_eq!(msg_text(&[0xB0, 21, 127]).as_deref(), Some("CC 21 = 127 · CH 1"));
+        assert_eq!(msg_text(&[0x99, 36, 100]).as_deref(), Some("NOTE 36 · CH 10"));
         assert_eq!(msg_text(&[0x99, 36, 0]), None, "note relâchée : pas dans le journal");
         assert_eq!(msg_text(&[0x89, 36, 64]), None);
-        assert_eq!(msg_text(&[0xC0, 3, 0]).as_deref(), Some("PC 3 · CAN. 1"));
+        assert_eq!(msg_text(&[0xC0, 3, 0]).as_deref(), Some("PC 3 · CH 1"));
         assert_eq!(plural(1, "assignation"), "1 assignation");
         assert_eq!(plural(12, "assignation"), "12 assignations");
     }

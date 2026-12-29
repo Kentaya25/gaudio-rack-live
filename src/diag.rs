@@ -151,7 +151,7 @@ impl Diag {
         };
         line(format!("Gaudio Rack Live {} — diagnostic", env!("CARGO_PKG_VERSION")));
         line(format!(
-            "Réglages : pilote {} · entrée {} · sortie {} · fréquence {} · tampon {} · sorties alignées : {}",
+            "Réglages : pilote {} · entrée {} · sortie {} · fréquence {} · buffer {} · sorties alignées : {}",
             a.host,
             match a.input.as_deref() { None => "aucune", Some("") => "par défaut", Some(n) => n },
             a.output.as_deref().unwrap_or("par défaut"),
@@ -161,7 +161,7 @@ impl Diag {
         ));
         match &rack.engine.running {
             Some(n) => line(format!(
-                "Moteur : démarré · entrée {} {} can. {} {} Hz · sortie {} {} can. {} {} Hz · tampon {} · bloc max {}{}",
+                "Moteur : démarré · entrée {} {} can. {} {} Hz · sortie {} {} can. {} {} Hz · buffer {} · bloc max {}{}",
                 n.in_device.as_deref().unwrap_or("aucune"), n.in_channels, n.in_format, n.in_rate, n.out_device, n.out_channels, n.out_format, n.sample_rate, match n.buffer { cpal::BufferSize::Fixed(b) => b.to_string(), cpal::BufferSize::Default => "du pilote".into() }, n.max_block,
                 if n.notes.is_empty() { String::new() } else { format!("\nAjustements : {}", n.notes.join(" ; ")) }
             )),
@@ -169,7 +169,7 @@ impl Diag {
         }
         let nch = (m.in_channels.load(Ordering::Relaxed) as usize).min(MAX_IN_CH);
         line(format!(
-            "Blocs audio : sortie {} · entrée {} · canaux d'entrée ouverts {} · trous {} · coupures du pilote {} · CPU {:.0} %",
+            "Blocs audio : sortie {} · entrée {} · canaux d'entrée ouverts {} · trous {} · dropouts du pilote {} · CPU {:.0} %",
             m.callbacks.load(Ordering::Relaxed),
             m.in_callbacks.load(Ordering::Relaxed),
             nch,
@@ -191,7 +191,7 @@ impl Diag {
             if outs.is_empty() { "aucune".into() } else { outs.join(", ") },
             dec(cfg.in_gain_db),
             dec(cfg.out_gain_db),
-            if cfg.on { "allumé" } else { "bypass" },
+            if cfg.on { "on" } else { "bypass" },
             if cfg.mute { " · coupé" } else { "" },
             if cfg.solo { " · solo" } else { "" },
             dec(ch.latency as f32 * 1000.0 / sr),
@@ -209,7 +209,7 @@ impl Diag {
                 i + 1,
                 p.entry.name,
                 p.entry.vendor,
-                if p.flags.bypass.load(Ordering::Relaxed) { "bypass" } else { "allumé" },
+                if p.flags.bypass.load(Ordering::Relaxed) { "bypass" } else { "on" },
                 oui(p.is_active()),
                 p.flags.process_calls.load(Ordering::Relaxed),
                 p.flags.proc_errors.load(Ordering::Relaxed),

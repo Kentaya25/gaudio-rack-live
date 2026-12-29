@@ -332,7 +332,7 @@ impl App {
         rack_tag(cfg.on, cfg.mute, cfg.solo, any_solo, clip)
     }
 
-    /// Étiquette d'un rack ; un clic sur SATURE l'efface.
+    /// Étiquette d'un rack ; un clic sur CLIP l'efface.
     fn baie_tag_spot(&mut self, ui: &mut egui::Ui, at: &'static str, k: usize, r: Rect, tag: Tag, size: f32) {
         draw_look(ui.painter(), r, tag.look(), size);
         let id = self.rack.chains[k].id;
@@ -411,7 +411,7 @@ impl App {
     fn baie_library(&mut self, ui: &mut egui::Ui, r: Rect, small: bool, actions: &mut Vec<Action>) {
         let p = ui.painter().clone();
         let hr = Rect::from_min_size(r.min, vec2(r.width(), 24.0));
-        heading(&p, hr, "BIBLIOTHÈQUE", "");
+        heading(&p, hr, "PLUGINS", "");
         // Classement : par type ou par marque.
         let mut xr = hr.right();
         for (label, by_vendor, hint) in [("MARQUE", true, "Classer les plugins par marque"), ("TYPE", false, "Classer les plugins par type")] {
@@ -475,10 +475,10 @@ impl App {
         let b2 = Rect::from_min_max(pos2(b1.right() + 6.0, foot.top()), foot.max);
         if !idle {
             self.stop_scan(ui, foot);
-        } else if dark_button(ui, b1, egui::Id::unique("baie_scan_new"), "ACTUALISER", idle, 13.0).hint("Cherche les plugins installés depuis la dernière analyse").clicked() && idle {
+        } else if dark_button(ui, b1, egui::Id::unique("baie_scan_new"), "ACTUALISER", idle, 13.0).hint("Cherche les plugins installés depuis le dernier scan").clicked() && idle {
             actions.push(Action::Rescan(false));
         }
-        if idle && dark_button(ui, b2, egui::Id::unique("baie_scan_all"), "TOUT RÉANALYSER", idle, 13.0).hint("Réanalyse tous les fichiers, même ceux déjà connus").clicked() && idle {
+        if idle && dark_button(ui, b2, egui::Id::unique("baie_scan_all"), "TOUT RESCANNER", idle, 13.0).hint("Rescanne tous les fichiers, même ceux déjà connus").clicked() && idle {
             actions.push(Action::Rescan(true));
         }
         let list_r = Rect::from_min_max(pos2(r.left(), sr.bottom() + 8.0), pos2(r.right(), foot.top() - 8.0));
@@ -488,8 +488,8 @@ impl App {
     /// Arrête l'analyse des plugins ; ce qui est déjà trouvé reste.
     pub(super) fn stop_scan(&mut self, ui: &mut egui::Ui, r: Rect) {
         let stopping = self.scan_ctl.as_ref().is_some_and(|c| c.cancel.load(Ordering::Relaxed));
-        let t = if stopping { "ARRÊT EN COURS…" } else { "ARRÊTER L'ANALYSE" };
-        if dark_button(ui, r, egui::Id::unique("scan_stop"), t, !stopping, 13.0).hint("Les plugins déjà analysés restent dans la bibliothèque").clicked() {
+        let t = if stopping { "ARRÊT EN COURS…" } else { "ARRÊTER LE SCAN" };
+        if dark_button(ui, r, egui::Id::unique("scan_stop"), t, !stopping, 13.0).hint("Les plugins déjà scannés restent dans la liste").clicked() {
             if let Some(c) = &self.scan_ctl {
                 c.cancel.store(true, Ordering::Relaxed);
             }
@@ -499,7 +499,7 @@ impl App {
     /// Familles (ou marques) et leurs plugins. Double-clic : monter au bout ; glisser : monter où on veut.
     fn baie_lib_list(&mut self, ui: &mut egui::Ui, r: Rect, actions: &mut Vec<Action>) {
         if let Some((d, t, name)) = &self.scan_progress {
-            widgets::progress(ui, if *t > 0 { *d as f32 / *t as f32 } else { 0.0 }, &format!("Analyse des plugins : {d} sur {t} ({name})"));
+            widgets::progress(ui, if *t > 0 { *d as f32 / *t as f32 } else { 0.0 }, &format!("Scan des plugins : {d} sur {t} ({name})"));
             ui.add_space(6.0);
         }
         // Rangée une fois par recherche, pas à chaque image : la liste peut avoir des centaines de plugins.
@@ -681,7 +681,7 @@ impl App {
         let at = |j: usize| Rect::from_min_size(pos2(block.left() + bpad + j as f32 * (bw + 6.0), r.center().y - bh / 2.0), vec2(bw, bh));
         let lit = cfg.on.then_some(if running { ua::GREEN } else { ua::GREEN_DIM });
         let b = ua::button(ui, at(0), egui::Id::unique(("baie_on", cfg.id)), Label::Power, lit, if running { ua::GO_INK } else { Color32::WHITE }, true, 13.0)
-            .hint(if cfg.on { "Allumé : la chaîne traite le son · clic : bypass (le son passe, sans les plugins)" } else { "Bypass : le son passe, sans les plugins · clic : rallumer" });
+            .hint(if cfg.on { "ON : les inserts traitent le son · clic : bypass (le son passe, sans les plugins)" } else { "Bypass : le son passe, sans les plugins · clic : rallumer" });
         ua::tell(ui, &b, cfg.on, format!("Marche · {}", cfg.name));
         if !self.learn_spot(&b, Target::RackOn(cfg.id), actions) && b.clicked() {
             actions.push(Action::RackOn(k, !cfg.on));
@@ -701,8 +701,8 @@ impl App {
         } else {
             ua::button(ui, at(2), mid, Label::Text("M"), cfg.mute.then_some(ua::RED), LIT_INK, true, 18.0)
         }
-        .hint(if cfg.mute { "Muet : clic pour rétablir le son" } else if by_solo { "Un autre rack est en solo : celui-ci ne s'entend pas · clic : le couper aussi" } else { "Couper la sortie de ce rack" });
-        ua::tell(ui, &b, cfg.mute, format!("Muet · {}", cfg.name));
+        .hint(if cfg.mute { "En mute · clic : rétablir le son" } else if by_solo { "Un autre rack est en solo : celui-ci ne s'entend pas · clic : le mettre aussi en mute" } else { "Mettre ce rack en mute" });
+        ua::tell(ui, &b, cfg.mute, format!("Mute · {}", cfg.name));
         if !self.learn_spot(&b, Target::RackMute(cfg.id), actions) && b.clicked() {
             actions.push(Action::RackMute(k, !cfg.mute));
         }
@@ -884,7 +884,7 @@ impl App {
         let ttw = if small { 54.0 } else { 62.0 };
         let tr = Rect::from_min_size(pos2(r.right() - pad - ttw, cy - 15.0), vec2(ttw, 30.0));
         if ua::button(ui, tr, egui::Id::unique("baie_tone"), Label::Text("TEST"), tone.then_some(LIT), LIT_INK, true, 13.0)
-            .hint("Signal de test 440 Hz à la place des entrées, dans tous les racks à la fois : pour vérifier les chaînes sans micro")
+            .hint("Signal de test 440 Hz à la place des entrées, dans tous les racks à la fois : pour vérifier les racks sans micro")
             .clicked()
         {
             // À l'arrêt, personne n'entend rien : pas de question.
@@ -898,7 +898,7 @@ impl App {
         // Niveau et crête en chiffres ; trop étroit : les chiffres seuls.
         let pw = if small { 50.0 } else { 56.0 };
         let pk = Rect::from_min_size(pos2(tr.left() - if small { 12.0 } else { 16.0 } - pw, cy - 13.0), vec2(pw, 26.0));
-        self.baie_levels(ui, "baie_inmeter", id, 0, Rect::from_min_max(pos2(x, cy - 9.0), pos2(pk.left() - 8.0, cy + 9.0)), pk, "Niveau d'entrée du rack, après le trim, gauche et droite, et sa crête");
+        self.baie_levels(ui, "baie_inmeter", id, 0, Rect::from_min_max(pos2(x, cy - 9.0), pos2(pk.left() - 8.0, cy + 9.0)), pk, "Niveau d'entrée du rack, après le trim, gauche et droite, et son peak");
     }
 
     /// Choix de l'entrée du rack.
@@ -938,7 +938,7 @@ impl App {
         }
         let quiet = peak <= widgets::METER_FLOOR;
         p.text(digits.center(), Align2::CENTER_CENTER, ua::peak_text(peak), caps(if quiet { 19.0 } else { 15.0 }), if clip { ua::INK } else { ua::LCD });
-        ui.interact(digits, egui::Id::unique((id, "crête", rack)), Sense::hover()).hint(hint);
+        ui.interact(digits, egui::Id::unique((id, "peak", rack)), Sense::hover()).hint(hint);
     }
 
     /// Les plugins du rack : une unité par place, puis la ligne « + PLUGIN ».
@@ -1014,7 +1014,7 @@ impl App {
 
         // Aide posée en dernier : elle passe avant celle de l'unité survolée.
         if let Some(e) = &lib {
-            widgets::set_hint(&ctx, format!("{} · lâche-le où tu veux dans la chaîne", e.name));
+            widgets::set_hint(&ctx, format!("{} · lâche-le où tu veux dans le rack", e.name));
         } else if let Some(m) = &moving {
             widgets::set_hint(&ctx, format!("{} · lâche-le à sa nouvelle place", m.1));
             drag_ghost(&ctx, &m.1);
@@ -1045,7 +1045,7 @@ impl App {
         if r.height() > 60.0 {
             p.text(c - vec2(0.0, 14.0), Align2::CENTER_CENTER, "Ce rack est vide", FontId::new(20.0, strong()), ua::LIT);
         }
-        let tip = "Clique ici pour en chercher un, ou glisse-le depuis la bibliothèque.";
+        let tip = "Clique ici pour en chercher un, ou glisse-le depuis la liste des plugins.";
         let f = regular(15.0);
         p.text(c + vec2(0.0, if r.height() > 60.0 { 15.0 } else { 0.0 }), Align2::CENTER_CENTER, fit(p, tip, &f, r.width() - 24.0), f, ua::PALE_HI);
     }
@@ -1064,7 +1064,7 @@ impl App {
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "+ PLUGIN"));
         dashed(ui.painter(), r, if resp.hovered() { ua::INK_D2 } else { ua::EDGE_SILVER });
         ui.painter().text(r.center(), Align2::CENTER_CENTER, "+ PLUGIN", caps(14.0), ua::PALE_HI);
-        if resp.hint("Clic : chercher un plugin · puis double-clique dessus dans la bibliothèque, ou glisse-le où tu veux dans la chaîne").clicked() {
+        if resp.hint("Clic : chercher un plugin · puis double-clique dessus dans la liste, ou glisse-le où tu veux dans le rack").clicked() {
             self.baie_find(ui);
         }
     }
@@ -1143,9 +1143,9 @@ impl App {
             } else if bypass {
                 "Bypass : le son passe sans ce plugin · clic : le rallumer"
             } else if !rack_on {
-                "Allumé, mais tout le rack est en bypass · clic : mettre ce plugin en bypass"
+                "ON, mais tout le rack est en bypass · clic : mettre ce plugin en bypass"
             } else {
-                "Allumé : il traite le son · clic : bypass"
+                "ON : il traite le son · clic : bypass"
             };
             let b = ua::button(ui, pw, egui::Id::unique(("baie_pw", uid)), Label::Power, lit, ink, false, 13.0).hint(hint);
             if !self.learn_spot(&b, Target::Bypass(uid), actions) && b.clicked() {
@@ -1177,7 +1177,7 @@ impl App {
                 }
             }
             Some(i) if has_editor => {
-                if ua::button(ui, ib, egui::Id::unique(("baie_ed", uid)), Label::Text(if editor_open { "FERMER" } else { "INTERFACE" }), None, LIT_INK, false, 13.0)
+                if ua::button(ui, ib, egui::Id::unique(("baie_ed", uid)), Label::Text(if editor_open { "FERMER" } else { "OUVRIR" }), None, LIT_INK, false, 13.0)
                     .hint(if editor_open { "Fermer l'interface du plugin" } else { "Ouvrir l'interface du plugin" })
                     .clicked()
                 {
@@ -1254,8 +1254,8 @@ impl App {
         }
         let name = &entry.name;
         let hint = if loaded.is_some() {
-            let dosage = if mix < 0.995 { format!(" · mélange à {} %", (mix * 100.0).round() as i32) } else { String::new() };
-            format!("{name} · {fam}{dosage} · clic : choisir · double-clic : interface · glisser : déplacer · clic droit : actions")
+            let dosage = if mix < 0.995 { format!(" · mix à {} %", (mix * 100.0).round() as i32) } else { String::new() };
+            format!("{name} · {fam}{dosage} · clic : choisir · double-clic : ouvrir · glisser : déplacer · clic droit : actions")
         } else {
             format!("{name} · {}", missing_note(aside))
         };
@@ -1299,7 +1299,7 @@ impl App {
             let kr = Rect::from_min_size(pos2(x, cy - 13.0), vec2(26.0, 26.0));
             let mut v = db;
             let (ch, kresp) = ua::db_knob(ui, kr.expand(6.0), egui::Id::unique(("baie_send", id, j)), &mut v, Course::Fader, ua::MAGENTA, true);
-            kresp.hint(format!("Niveau envoyé vers {label} : glisse vers le haut ou le bas · double-clic : 0 dB"));
+            kresp.hint(format!("Niveau du send vers {label} : glisse vers le haut ou le bas · double-clic : 0 dB"));
             let tx = kr.right() + kgap;
             let nr = Rect::from_min_max(pos2(tx, cy - 19.5), pos2(tx + dw + dgap - 7.0, cy - 4.5));
             let f = caps(13.0);
@@ -1314,7 +1314,7 @@ impl App {
                 }
             });
             let (typed, lresp) = ua::db_lcd(ui, Rect::from_min_size(pos2(tx, cy - 2.5), vec2(dw, 22.0)), egui::Id::unique(("baie_send_db", id, j)), &mut v, Course::Fader, (ua::LCD, if small { 13.0 } else { 14.0 }, false));
-            lresp.hint(format!("Niveau envoyé vers {label}, en chiffres · clic : écrire la valeur"));
+            lresp.hint(format!("Niveau du send vers {label}, en chiffres · clic : écrire la valeur"));
             if ch || typed {
                 self.rack.set_gain(Gain::Send(id, *o), v);
             }
@@ -1340,7 +1340,7 @@ impl App {
         let (ch, fresp) = ua::hfader(ui, fr, egui::Id::unique(("baie_fader", id)), &mut vol);
         fresp.hint("Volume du rack : glisse, ou molette · double-clic : 0 dB");
         let bars = Rect::from_min_size(pos2(fr.right() + 14.0, y), vec2(room - fw, 23.0));
-        self.baie_levels(ui, "baie_outmeter", id, 2, bars, Rect::from_min_size(pos2(right - pw, y), vec2(pw, 26.0)), "Sortie du rack, après le volume, gauche et droite, et sa crête");
+        self.baie_levels(ui, "baie_outmeter", id, 2, bars, Rect::from_min_size(pos2(right - pw, y), vec2(pw, 26.0)), "Sortie du rack, après le volume, gauche et droite, et son peak");
         ua::level_scale(&p, bars.left() + 2.0, y + 36.0, bars.width() - 4.0, 13.0);
         if ch || typed {
             self.rack.set_gain(Gain::Rack(id), vol);
@@ -1361,8 +1361,8 @@ impl App {
         let k = self.rack.cur();
         let n = self.rack.chains[k].places().len();
         let Some(j) = self.sel_place() else {
-            heading(&p, line(y, 22.0), "UNITÉ CHOISIE", "");
-            let g = p.layout("Le rack est vide. Ajoute un plugin de la bibliothèque\u{a0}: double-clic, ou glisse-le sur le rack.".to_string(), regular(15.0), ua::SCALE_INK, w);
+            heading(&p, line(y, 22.0), "PLUGIN CHOISI", "");
+            let g = p.layout("Le rack est vide. Ajoute un plugin de la liste\u{a0}: double-clic, ou glisse-le sur le rack.".to_string(), regular(15.0), ua::SCALE_INK, w);
             p.galley(pos2(x0, y + 32.0), g, ua::SCALE_INK);
             return;
         };
@@ -1381,7 +1381,7 @@ impl App {
         let bh = if small { 28.0 } else { 32.0 };
 
         // Nom, marque, famille.
-        heading(&p, line(y, 22.0), "UNITÉ CHOISIE", &format!("{:02}", j + 1));
+        heading(&p, line(y, 22.0), "PLUGIN CHOISI", &format!("{:02}", j + 1));
         y += 22.0;
         let (ns, nh, ss) = if small { (26.0, 32.0, 14.0) } else { (32.0, 40.0, 15.0) };
         let nf = FontId::new(ns, strong());
@@ -1397,10 +1397,10 @@ impl App {
         let half = (w - 6.0) / 2.0;
         let up = Rect::from_min_size(mv.min, vec2(half, bh));
         let down = Rect::from_min_size(pos2(up.right() + 6.0, mv.top()), vec2(half, bh));
-        if dark_button(ui, up, egui::Id::unique(("baie_up", uid)), "MONTER", j > 0, 13.0).hint(if j > 0 { "Monter ce plugin d'un cran dans la chaîne" } else { "Il est déjà en haut de la chaîne" }).clicked() && j > 0 {
+        if dark_button(ui, up, egui::Id::unique(("baie_up", uid)), "MONTER", j > 0, 13.0).hint(if j > 0 { "Monter ce plugin d'un cran" } else { "Il est déjà en haut du rack" }).clicked() && j > 0 {
             actions.push(Action::MoveTo(k, uid, j - 1));
         }
-        if dark_button(ui, down, egui::Id::unique(("baie_down", uid)), "DESCENDRE", j + 1 < n, 13.0).hint(if j + 1 < n { "Descendre ce plugin d'un cran dans la chaîne" } else { "Il est déjà en bas de la chaîne" }).clicked() && j + 1 < n {
+        if dark_button(ui, down, egui::Id::unique(("baie_down", uid)), "DESCENDRE", j + 1 < n, 13.0).hint(if j + 1 < n { "Descendre ce plugin d'un cran" } else { "Il est déjà en bas du rack" }).clicked() && j + 1 < n {
             actions.push(Action::MoveTo(k, uid, j + 1));
         }
         if ua::button_ink(ui, rm, egui::Id::unique(("baie_rm", uid)), "RETIRER DU RACK…", ua::REMOVE_INK, 13.0).hint("Retirer ce plugin du rack (une confirmation est demandée)").clicked() {
@@ -1427,12 +1427,12 @@ impl App {
         if ch {
             self.rack.set_gain(Gain::Mix(uid), (t * 100.0).round() / 100.0);
         }
-        kresp.hint("Mélange : à fond = 100 % traité · glisse vers le haut ou le bas, ou molette · double-clic : à fond");
+        kresp.hint("Mix : à fond = 100 % wet · glisse vers le haut ou le bas, ou molette · double-clic : à fond");
         let tx = kr.right() + if small { 16.0 } else { 20.0 };
         let (vs, dy) = if small { (28.0, 16.0) } else { (34.0, 19.0) };
-        p.text(pos2(tx, mp.center().y - dy), Align2::LEFT_CENTER, "MÉLANGE", caps(13.0), ua::TITLE);
+        p.text(pos2(tx, mp.center().y - dy), Align2::LEFT_CENTER, "MIX", caps(13.0), ua::TITLE);
         p.text(pos2(tx, mp.center().y + 9.0), Align2::LEFT_CENTER, format!("{} %", (mix * 100.0).round() as i32), caps(vs), CYAN_INK);
-        for (t, dy) in [("0 % : son direct", -8.5), ("100 % : traité", 8.5)] {
+        for (t, dy) in [("0 % : dry", -8.5), ("100 % : wet", 8.5)] {
             p.text(pos2(mp.right() - 10.0, mp.center().y + dy), Align2::RIGHT_CENTER, t, regular(13.0), ua::SCALE_INK);
         }
         y = mp.bottom() + 8.0;
@@ -1479,12 +1479,12 @@ impl App {
         y += 26.0;
         let unit = (w - 10.0) / 3.1;
         let mut sx = x0;
-        for (q, (a, b, weight)) in [("RÉGLAGES", "+ BYPASS", 1.1), ("BYPASS", "SEUL", 1.0), ("PROTÉGÉ", "PARTOUT", 1.0)].into_iter().enumerate() {
+        for (q, (a, b, weight)) in [("RÉGLAGES", "+ BYPASS", 1.1), ("BYPASS", "SEUL", 1.0), ("SAFE", "PARTOUT", 1.0)].into_iter().enumerate() {
             let br = Rect::from_min_size(pos2(sx, y), vec2(unit * weight, seg_h));
             sx = br.right() + 5.0;
             let sel = current == q;
             let hint = match q {
-                0 => "Toutes les scènes rappellent ses réglages et son état (allumé ou en bypass)",
+                0 => "Toutes les scènes rappellent ses réglages et son état (ON ou bypass)",
                 1 => "Toutes les scènes l'allument ou le mettent en bypass, sans toucher à ses réglages",
                 _ => "Aucune scène ne touche ce plugin, même les prochaines (pratique pour un limiteur de sortie)",
             };
@@ -1527,7 +1527,7 @@ impl App {
         let tf = FontId::new(14.0, strong());
         p.text(wr.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, fit(&p, &t, &tf, wr.width() - 16.0), tf, if learning || trig.is_some() { ua::AMBER } else { ua::SCALE_INK });
         let ar = Rect::from_min_size(pos2(wr.right() + 6.0, y), vec2(100.0, bh));
-        if ua::button(ui, ar, egui::Id::unique(("baie_learn", uid)), Label::Text("APPRENDRE"), learning.then_some(ua::AMBER), LIT_INK, true, 13.0)
+        if ua::button(ui, ar, egui::Id::unique(("baie_learn", uid)), Label::Text("LEARN"), learning.then_some(ua::AMBER), LIT_INK, true, 13.0)
             .hint("Associe une note ou un CC au bypass de ce plugin : clique, puis touche ta pédale ou ton contrôleur")
             .clicked()
         {
@@ -1547,11 +1547,11 @@ impl App {
         let content = snaps.len() as f32 * row;
         let scrolls = content > r.height() + 0.5;
         let state = |e: &Option<(bool, Scope)>| match (safe, e) {
-            (true, _) => ("Protégé", false),
+            (true, _) => ("Safe", false),
             (_, None) => ("Absent", false),
             (_, Some((_, Scope::Ignore))) => ("Pas touché", false),
             (_, Some((true, _))) => ("Bypass", false),
-            (_, Some((false, _))) => ("Allumé", true),
+            (_, Some((false, _))) => ("On", true),
         };
         let sf = FontId::new(14.0, strong());
         let st_w = snaps.iter().map(|(_, e)| width(ui.painter(), state(e).0, &sf)).fold(52.0, f32::max);
@@ -1604,7 +1604,7 @@ fn missing_note(aside: bool) -> &'static str {
     if aside {
         "Rack Live ne l'a pas chargé cette fois : il a planté, ou refusé de s'ouvrir. Sa place et ses réglages sont gardés : clique sur RÉESSAYER, ou attends le prochain lancement."
     } else {
-        "Pas installé sur cet ordinateur. Sa place et ses réglages sont gardés : installe-le, puis clique sur ACTUALISER dans la bibliothèque."
+        "Pas installé sur cet ordinateur. Sa place et ses réglages sont gardés : installe-le, puis clique sur ACTUALISER dans la liste des plugins."
     }
 }
 

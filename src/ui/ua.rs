@@ -26,7 +26,7 @@ pub const SCALE_INK: Color32 = hex(0xB6BAC0);
 pub const SEC_FADE: Color32 = hex(0x7C8086);
 /// Encre noire : sur les couleurs de rack et sur tout ce qui est allumé.
 pub const INK: Color32 = hex(0x101113);
-/// Rouge lisible sur fond sombre ou noir (« COUPER TOUT », le 0 des vumètres).
+/// Rouge lisible sur fond sombre ou noir (« MUTE ALL », le 0 des vumètres).
 pub const RED_SOFT: Color32 = hex(0xFF8A82);
 /// « En marche », mais sans courant : l'audio est arrêté.
 pub const GREEN_DIM: Color32 = hex(0x3F7A55);
@@ -73,7 +73,7 @@ pub const DARK: Color32 = hex(0x1B1D1F);
 pub const GO_DOWN: Color32 = hex(0x159A3F);
 pub const GO_DOWN_LOW: Color32 = hex(0x1BAB49);
 pub const GO_HOT_LOW: Color32 = hex(0x27CC5A);
-/// COUPER TOUT enfoncé.
+/// MUTE ALL enfoncé.
 pub const RED_DOWN: Color32 = hex(0xC92A21);
 /// Alerte ambre : enfoncée, survolée, et le bas du bandeau MIDI.
 pub const AMBER_DOWN: Color32 = hex(0xD98F0C);
@@ -81,7 +81,7 @@ pub const AMBER_HOT: Color32 = hex(0xFFC55A);
 pub const AMBER_LOW: Color32 = hex(0xE59A10);
 /// Bouton sombre du bandeau ambre, survolé.
 pub const AMBER_INK_HOT: Color32 = hex(0x2E2000);
-/// « M » et « MUET » sur le sombre.
+/// « M » et « MUTE » sur le sombre.
 pub const MUTE_INK: Color32 = hex(0xFF9A93);
 /// Fond d'un repère jaune.
 pub const YELLOW_WELL: Color32 = hex(0x3A3410);
@@ -201,7 +201,7 @@ pub fn well(p: &Painter, r: Rect, on_silver: bool) {
     p.line_segment([r.left_bottom() + vec2(2.0, 0.5), r.right_bottom() + vec2(-2.0, 0.5)], Stroke::new(1.0, lip));
 }
 
-/// Bandeau de section (« SORTIE », « MAÎTRE ») : gris foncé, texte en capitales.
+/// Bandeau de section (« SORTIE », « MASTER ») : gris foncé, texte en capitales.
 pub fn band(p: &Painter, r: Rect, text: &str) {
     vgrad(p, r, &[(0.0, EDGE), (1.0, RULE)]);
     band_edges(p, r);
@@ -213,7 +213,7 @@ fn band_edges(p: &Painter, r: Rect) {
     p.line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(1.0, DARK));
 }
 
-/// Bandeau d'une partie qui s'ouvre et se referme (« CHAÎNE », « DÉPARTS ») : chevron, titre, nombre.
+/// Bandeau d'une partie qui s'ouvre et se referme (« INSERTS », « SENDS ») : chevron, titre, nombre.
 pub fn band_fold(ui: &mut egui::Ui, r: Rect, id: egui::Id, text: &str, right: &str, open: bool) -> Response {
     let resp = ui.interact(r, id, Sense::click());
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), open, text));
@@ -1257,6 +1257,52 @@ mod tests {
         assert_eq!(db_text(4.0), "+4,0 dB");
         assert_eq!(db_text(-60.0), "−∞ dB");
         assert_eq!([peak_text(-5.1), peak_text(0.02), peak_text(1.3), peak_text(-90.0)], ["−5,1", "0,0", "+1,3", "−∞"]);
+    }
+
+    /// Les mots gravés sur une console sont ceux du métier : MUTE ALL, SENDS, MASTER, et pas leur traduction.
+    /// Liste arrêtée le 29/12/2026 ; les phrases et les gestes restent en français.
+    #[test]
+    fn console_words_are_the_ones_of_the_trade() {
+        const OLD: [&str; 43] = [
+            "COUPER TOUT", "ouper tout", "SORTIE COUPÉE", "ortie coupée", "MUET", "Muet", "· muet", ": muet", "MAÎTRE", "aître",
+            "DÉPARTS", "départs", "NIVEAU ENVOYÉ", "iveau envoyé", "CHAÎNE", "a chaîne", "ATTÉNU", "tténué", "ALIGNÉE", "SATURE",
+            "aturation détectée", "MÉLANGE", "élange", "crête", "ampon", "oupures", "PROTÉG", "rotégé", "MODE MIDI", "ode MIDI",
+            "APPRENDRE", "Apprendre", "CE QUI ARRIVE", "· CAN.", "ALLUMÉ", "ANALYSE", "éanalys", "BIBLIO", "iblioth", "UNITÉ",
+            "INTERFACE", "ense-bête", "ÇA CHANGE",
+        ];
+        let files = [
+            ("app.rs", include_str!("../app.rs")),
+            ("control.rs", include_str!("../control.rs")),
+            ("rack.rs", include_str!("../rack.rs")),
+            ("retour.rs", include_str!("../rack/retour.rs")),
+            ("scan.rs", include_str!("../vst/scan.rs")),
+            ("apprendre.rs", include_str!("apprendre.rs")),
+            ("assign.rs", include_str!("assign.rs")),
+            ("baie.rs", include_str!("baie.rs")),
+            ("console.rs", include_str!("console.rs")),
+            ("micros.rs", include_str!("micros.rs")),
+            ("modifier.rs", include_str!("modifier.rs")),
+            ("projets.rs", include_str!("projets.rs")),
+            ("racks.rs", include_str!("racks.rs")),
+            ("regie.rs", include_str!("regie.rs")),
+            ("reglages.rs", include_str!("reglages.rs")),
+            ("routage.rs", include_str!("routage.rs")),
+            ("scenes.rs", include_str!("scenes.rs")),
+            ("stage.rs", include_str!("stage.rs")),
+        ];
+        let mut left = Vec::new();
+        for (name, src) in files {
+            let code = src.split("mod tests {").next().unwrap_or(src);
+            for (n, line) in code.lines().enumerate().filter(|(_, l)| !l.trim_start().starts_with("//")) {
+                // Entre guillemets : ce qui se lit à l'écran.
+                for text in line.split('"').skip(1).step_by(2) {
+                    if OLD.iter().any(|w| text.contains(w)) || text == "Allumé" {
+                        left.push(format!("{name}:{} {text}", n + 1));
+                    }
+                }
+            }
+        }
+        assert!(left.is_empty(), "{} textes à reprendre :\n{}", left.len(), left.join("\n"));
     }
 }
 

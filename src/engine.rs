@@ -846,7 +846,7 @@ fn plain_kind(k: cpal::ErrorKind) -> &'static str {
         K::DeviceBusy => "un autre logiciel occupe la carte son : ferme-le, ou choisis une autre sortie",
         K::DeviceChanged | K::StreamInvalidated => "la carte son a changé de réglage",
         K::PermissionDenied => "le système refuse l'accès au micro : autorise Rack Live dans ses réglages de confidentialité",
-        K::UnsupportedConfig | K::UnsupportedOperation | K::InvalidInput => "la carte son refuse ces réglages : essaie une autre fréquence, ou un tampon sur Auto",
+        K::UnsupportedConfig | K::UnsupportedOperation | K::InvalidInput => "la carte son refuse ces réglages : essaie une autre fréquence, ou un buffer sur Auto",
         K::HostUnavailable => "ce pilote ne répond pas : choisis-en un autre",
         K::ResourceExhausted => "l'ordinateur manque de mémoire : ferme d'autres logiciels",
         _ => "la carte son ou son pilote a rencontré une erreur : rebranche-la, puis relance l'audio",

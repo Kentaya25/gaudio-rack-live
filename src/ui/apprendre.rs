@@ -1,5 +1,5 @@
 //! MIDI côté interface : les appareils branchés (seuls les appareils allumés sont ouverts),
-//! les messages reçus et leur journal, les touches du clavier, et le mode MIDI
+//! les messages reçus et leur journal, les touches du clavier, et MIDI Learn
 //! « Apprendre partout » : toute l'appli passe en ambre, on clique ce qu'on veut piloter,
 //! puis on touche la pédale, le contrôleur ou une touche du clavier.
 
@@ -38,7 +38,7 @@ pub(super) struct DevView {
     pub listening: bool,
 }
 
-/// Mode d'emploi du mode MIDI, du plus long au plus court : il ne cite que ce qui est à l'écoute.
+/// Mode d'emploi de MIDI Learn, du plus long au plus court : il ne cite que ce qui est à l'écoute.
 fn learn_help(pedal: bool, keys: bool) -> [String; 3] {
     let what = match (pedal, keys) {
         (true, true) => "touche ta pédale, ton contrôleur ou une lettre du clavier",
@@ -55,12 +55,12 @@ pub(super) fn msg_text(msg: &[u8; 3]) -> Option<String> {
     let ch = (msg[0] & 0x0F) + 1;
     let (a, b) = (msg[1], msg[2]);
     Some(match msg[0] & 0xF0 {
-        0x90 if b > 0 => format!("NOTE {a} · CAN. {ch}"),
+        0x90 if b > 0 => format!("NOTE {a} · CH {ch}"),
         0x80 | 0x90 => return None,
-        0xB0 => format!("CC {a} = {b} · CAN. {ch}"),
-        0xC0 => format!("PC {a} · CAN. {ch}"),
-        0xE0 => format!("PITCH BEND · CAN. {ch}"),
-        0xD0 | 0xA0 => format!("PRESSION · CAN. {ch}"),
+        0xB0 => format!("CC {a} = {b} · CH {ch}"),
+        0xC0 => format!("PC {a} · CH {ch}"),
+        0xE0 => format!("PITCH BEND · CH {ch}"),
+        0xD0 | 0xA0 => format!("PRESSION · CH {ch}"),
         _ => return None,
     })
 }
@@ -324,7 +324,7 @@ impl App {
                         if self.midi_draft.is_some() {
                             self.rack.info(format!("PC {pc} reçu : {what}"));
                         }
-                        "PC : rien n'est rappelé pendant l'apprentissage".to_string()
+                        "PC : rien n'est rappelé pendant le MIDI Learn".to_string()
                     } else if !cfg.as_ref().is_none_or(|d| d.program_change) {
                         "PC non suivi (à allumer en bas à gauche)".to_string()
                     } else if k < n {
@@ -377,7 +377,7 @@ impl App {
         }
         if self.learn_all {
             self.learn_done = Some((format!("{} reçu : clique d'abord ce que tu veux piloter", trigger.tag()), Instant::now()));
-            return "mode MIDI : clique d'abord ce que tu veux piloter".into();
+            return "MIDI Learn : clique d'abord ce que tu veux piloter".into();
         }
         let dev = if dev == KEYBOARD { ANY_DEVICE } else { dev };
         match control::find(&self.rack.session.midi_bindings, dev, trigger) {
@@ -422,10 +422,10 @@ impl App {
         match t {
             Target::Next => "GO".into(),
             Target::Previous => "Précédente".into(),
-            Target::Mute => "Couper tout".into(),
+            Target::Mute => "MUTE ALL".into(),
             Target::Scene(k) => format!("Scène {}", k + 1),
             Target::RackOn(id) => format!("{} · bypass", rack(id)),
-            Target::RackMute(id) => format!("{} · muet", rack(id)),
+            Target::RackMute(id) => format!("{} · mute", rack(id)),
             Target::RackSolo(id) => format!("{} · solo", rack(id)),
             Target::Bypass(uid) => match self.rack.locate(uid) {
                 Some((k, i)) => format!("{} · bypass", self.rack.chains[k].plugins[i].entry.name),
@@ -435,7 +435,7 @@ impl App {
     }
 
     // -----------------------------------------------------------------------
-    // Mode MIDI « Apprendre partout »
+    // MIDI Learn partout
     // -----------------------------------------------------------------------
 
     pub(super) fn set_learn_all(&mut self, on: bool) {
@@ -448,7 +448,7 @@ impl App {
         }
     }
 
-    /// Ce bouton peut se piloter. En mode MIDI, il est cerclé d'ambre et son clic le choisit
+    /// Ce bouton peut se piloter. En MIDI Learn, il est cerclé d'ambre et son clic le choisit
     /// (rend vrai : le bouton ne fait alors pas son effet habituel).
     pub(super) fn learn_spot(&self, resp: &Response, target: Target, actions: &mut Vec<Action>) -> bool {
         if !self.learn_all {
@@ -458,7 +458,7 @@ impl App {
         if resp.interact_rect.width() > 4.0 && resp.interact_rect.height() > 4.0 {
             resp.ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<(Rect, Target)>>(marks_id()).push((resp.interact_rect, target)));
         }
-        let _ = resp.clone().hint(format!("Mode MIDI · {} : clique, puis touche ta pédale ou une touche du clavier", self.target_short(target)));
+        let _ = resp.clone().hint(format!("MIDI Learn · {} : clique, puis touche ta pédale ou une touche du clavier", self.target_short(target)));
         if resp.clicked() {
             actions.push(Action::Learn(target));
         }
@@ -474,7 +474,7 @@ impl App {
         let c = pos2(r.left() + 20.0, r.center().y);
         p.circle_filled(c, 9.0, Color32::from_rgba_unmultiplied(27, 18, 0, 64));
         p.circle_filled(c, 6.0, ua::AMBER_INK);
-        let t = p.text(pos2(r.left() + 40.0, r.center().y), Align2::LEFT_CENTER, "MODE MIDI", caps(15.0), ua::AMBER_INK);
+        let t = p.text(pos2(r.left() + 40.0, r.center().y), Align2::LEFT_CENTER, "MIDI LEARN", caps(15.0), ua::AMBER_INK);
         // Terminé.
         let f = caps(13.0);
         let bw = p.layout_no_wrap("TERMINÉ".into(), f.clone(), ua::AMBER).size().x + 28.0;
@@ -483,12 +483,12 @@ impl App {
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "TERMINÉ"));
         p.rect_filled(br, 4.0, if resp.hovered() { ua::AMBER_INK_HOT } else { ua::AMBER_INK });
         p.text(br.center(), Align2::CENTER_CENTER, "TERMINÉ", f, ua::AMBER);
-        if resp.hint("Quitter le mode MIDI (Échap)").clicked() {
+        if resp.hint("Quitter MIDI Learn (Échap)").clicked() {
             self.set_learn_all(false);
-            self.rack.status("Mode MIDI terminé");
+            self.rack.status("MIDI Learn terminé");
             return;
         }
-        // Ici, COUPER TOUT coupe : celui de la Console s'assigne pendant ce temps.
+        // Ici, MUTE ALL coupe : celui de la Console s'assigne pendant ce temps.
         let mut end = br.left() - 16.0;
         let fault = self.fault();
         if fault.as_ref().is_none_or(|f| f.fix.still_loud()) {
