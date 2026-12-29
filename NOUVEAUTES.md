@@ -1,5 +1,13 @@
 # Nouveautés
 
+## Version 0.9.9 : Routing, MIDI, Projets et Réglages refaites
+
+- **Toutes les pages ont maintenant la même tête** : panneaux sombres, racks en argent avec leur couleur, menu de gauche.
+- **Routing** : GRILLE ou CÂBLES se choisit à gauche, avec TOUT pour voir tous les canaux de la carte. Les niveaux d'entrée et de sortie se voient sur la page, une barre fait défiler les sorties.
+- **MIDI** : les appareils et leurs réglages à gauche, les assignations au milieu, ce qui arrive en direct à droite. Chaque appareil compte ses propres assignations.
+- **Projets** : le projet ouvert montre ses racks et ses scènes par leur nom ; un clic sur un rack l'ouvre.
+- **Réglages** : une partie à la fois (carte son, affichage, plugins, diagnostic), sans faire défiler. Les plugins ignorés par l'analyse sont listés avec la raison.
+
 ## Version 0.9.8 : la page Scènes refaite
 
 - **Corrigé : le GO repartait à la première scène** quand tu déplaçais une scène, ou quand tu supprimais
