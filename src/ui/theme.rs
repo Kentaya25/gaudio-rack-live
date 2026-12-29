@@ -1,49 +1,22 @@
-//! Identité visuelle Gaudio (voir CHARTE.md du projet maître) : le noir et la crème du site gaudio.pro,
-//! des filets plutôt que des boîtes, et des LED dont chaque couleur a un sens (vert : signal, ambre : proche du
-//! maximum, rouge : saturation) et l'ambre « lampe » pour la scène active.
+//! Polices, couleurs des racks et habillage des menus d'egui. Les couleurs de la console sont dans `ua.rs`.
 
 use std::sync::Arc;
 
 use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, FontId, TextStyle};
 
-// Direction « Régie » : noirs neutres, filets fins, une seule couleur de sélection (bleu).
-// Châssis et façades
-pub const TOPBAR: Color32 = Color32::from_rgb(0x09, 0x09, 0x0A);
-pub const CHASSIS: Color32 = Color32::from_rgb(0x12, 0x12, 0x14);
-pub const CHASSIS_DEEP: Color32 = Color32::from_rgb(0x0E, 0x0E, 0x10);
-pub const PANEL_TOP: Color32 = Color32::from_rgb(0x1F, 0x1F, 0x23);
-pub const PANEL_BOTTOM: Color32 = Color32::from_rgb(0x15, 0x15, 0x17);
-pub const PANEL_EDGE: Color32 = Color32::from_rgb(0x2B, 0x2B, 0x30);
-/// Filet appuyé (boutons, cases) : plus visible que `PANEL_EDGE`.
-pub const EDGE_STRONG: Color32 = Color32::from_rgb(0x3A, 0x3A, 0x40);
-pub const HIGHLIGHT: Color32 = Color32::from_rgb(0x2A, 0x2A, 0x30);
-pub const GROOVE: Color32 = Color32::from_rgb(0x1B, 0x1B, 0x1E);
-/// Fond d'une jauge vide.
-pub const WELL: Color32 = Color32::from_rgb(0x26, 0x26, 0x2B);
+// Fenêtres, menus et champs d'egui : les mêmes gris que la console (`ua.rs`).
+const FLOOR: Color32 = Color32::from_rgb(0x14, 0x15, 0x17);
+const WINDOW: Color32 = Color32::from_rgb(0x23, 0x25, 0x28);
+const EDGE: Color32 = Color32::from_rgb(0x3A, 0x3D, 0x42);
+const BUTTON: Color32 = Color32::from_rgb(0x2E, 0x30, 0x34);
+const HOVER: Color32 = Color32::from_rgb(0x3A, 0x3D, 0x42);
+pub const WELL: Color32 = Color32::from_rgb(0x0A, 0x0B, 0x0C);
+pub const TEXT: Color32 = Color32::from_rgb(0xF2, 0xF3, 0xF4);
+/// Texte secondaire : ≥ 7:1 sur les fonds sombres.
+pub const TEXT_DIM: Color32 = Color32::from_rgb(0xA9, 0xAD, 0xB4);
 
-// Sérigraphie
-pub const INK: Color32 = Color32::from_rgb(0xF2, 0xF2, 0xF2);
-/// Texte secondaire : ≥ 7:1 sur toutes les surfaces.
-pub const INK_DIM: Color32 = Color32::from_rgb(0xA6, 0xAA, 0xB2);
-/// Texte discret : ≥ 4,5:1 sur le châssis et les cartes.
-pub const INK_FAINT: Color32 = Color32::from_rgb(0x82, 0x87, 0x90);
-
-// Sélection : bleu de la trichromie nuit.
+/// Choisi au clavier, choisi dans une liste : le bleu de la trichromie nuit, et rien d'autre.
 pub const ACCENT: Color32 = Color32::from_rgb(0x2F, 0x6B, 0xFF);
-/// Texte bleu lisible sur fond sombre.
-pub const ACCENT_INK: Color32 = Color32::from_rgb(0x8C, 0xAB, 0xFF);
-/// Fond d'un élément choisi.
-pub const SELECT_BG: Color32 = Color32::from_rgb(0x17, 0x20, 0x38);
-
-// LED
-pub const LED_GREEN: Color32 = Color32::from_rgb(0x27, 0xD8, 0x5E);
-pub const LED_AMBER: Color32 = Color32::from_rgb(0xF2, 0xB3, 0x3D);
-pub const LED_RED: Color32 = Color32::from_rgb(0xFF, 0x3B, 0x30);
-/// Texte rouge lisible (bouton « Couper tout » au repos).
-pub const RED_INK: Color32 = Color32::from_rgb(0xFF, 0x6A, 0x61);
-/// Encre foncée posée sur un aplat vert.
-pub const ON_GREEN: Color32 = Color32::from_rgb(0x06, 0x14, 0x0A);
-pub const LAMP: Color32 = LED_AMBER;
 
 /// Couleurs des racks, adoucies (28/12) : aucune ne se confond avec un état (vert « marche »,
 /// jaune « solo », rouge « muet », magenta des départs), et l'encre noire se lit sur toutes.
@@ -100,36 +73,36 @@ pub fn install(ctx: &egui::Context) {
             (TextStyle::Heading, FontId::new(20.0, strong())),
             (TextStyle::Body, FontId::new(14.5, FontFamily::Proportional)),
             (TextStyle::Button, FontId::new(14.5, FontFamily::Proportional)),
-            (TextStyle::Small, FontId::new(12.0, FontFamily::Proportional)),
-            (TextStyle::Monospace, FontId::new(12.0, FontFamily::Monospace)),
+            (TextStyle::Small, FontId::new(13.0, FontFamily::Proportional)),
+            (TextStyle::Monospace, FontId::new(13.0, FontFamily::Monospace)),
         ]
         .into();
         s.spacing.item_spacing = egui::vec2(8.0, 6.0);
         s.spacing.button_padding = egui::vec2(12.0, 5.0);
         let v = &mut s.visuals;
-        v.panel_fill = CHASSIS;
-        v.window_fill = PANEL_BOTTOM;
-        v.window_stroke = egui::Stroke::new(1.0, PANEL_EDGE);
-        v.extreme_bg_color = GROOVE;
-        v.faint_bg_color = PANEL_BOTTOM;
-        v.override_text_color = Some(INK);
+        v.panel_fill = FLOOR;
+        v.window_fill = WINDOW;
+        v.window_stroke = egui::Stroke::new(1.0, EDGE);
+        v.extreme_bg_color = WELL;
+        v.faint_bg_color = WINDOW;
+        v.override_text_color = Some(TEXT);
         v.selection.bg_fill = ACCENT.gamma_multiply(0.55);
         v.selection.stroke = egui::Stroke::new(1.0, ACCENT);
-        v.hyperlink_color = ACCENT_INK;
+        v.hyperlink_color = TEXT;
         for w in [&mut v.widgets.inactive, &mut v.widgets.noninteractive] {
-            w.bg_fill = PANEL_TOP;
-            w.weak_bg_fill = PANEL_TOP;
-            w.bg_stroke = egui::Stroke::new(1.0, EDGE_STRONG);
-            w.fg_stroke = egui::Stroke::new(1.0, INK);
+            w.bg_fill = BUTTON;
+            w.weak_bg_fill = BUTTON;
+            w.bg_stroke = egui::Stroke::new(1.0, EDGE);
+            w.fg_stroke = egui::Stroke::new(1.0, TEXT);
         }
-        v.widgets.noninteractive.bg_fill = CHASSIS;
-        v.widgets.noninteractive.weak_bg_fill = CHASSIS;
-        v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, PANEL_EDGE);
-        v.widgets.hovered.bg_fill = HIGHLIGHT;
-        v.widgets.hovered.weak_bg_fill = HIGHLIGHT;
-        v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, INK_DIM);
-        v.widgets.active.bg_fill = PANEL_BOTTOM;
-        v.widgets.active.weak_bg_fill = PANEL_BOTTOM;
+        v.widgets.noninteractive.bg_fill = FLOOR;
+        v.widgets.noninteractive.weak_bg_fill = FLOOR;
+        v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, EDGE);
+        v.widgets.hovered.bg_fill = HOVER;
+        v.widgets.hovered.weak_bg_fill = HOVER;
+        v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, TEXT_DIM);
+        v.widgets.active.bg_fill = WINDOW;
+        v.widgets.active.weak_bg_fill = WINDOW;
         v.widgets.active.bg_stroke = egui::Stroke::new(1.0, ACCENT);
         for w in [
             &mut v.widgets.inactive,

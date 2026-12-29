@@ -11,8 +11,17 @@ fn db(v: f32) -> String {
     if v <= 1e-6 {
         "-inf".into()
     } else {
-        format!("{:.1}", 20.0 * v.log10())
+        dec(20.0 * v.log10())
     }
+}
+
+/// Une décimale, à la française.
+fn dec(v: f32) -> String {
+    format!("{v:.1}").replace('.', ",")
+}
+
+fn oui(b: bool) -> &'static str {
+    if b { "oui" } else { "non" }
 }
 
 /// Niveaux « tenus » (retombée lente) pour juger de la présence d'un signal.
@@ -54,13 +63,13 @@ impl Problem {
         match self {
             Problem::NoInputSelected => {
                 if a.host.eq_ignore_ascii_case("asio") {
-                    "Aucune entrée n'est ouverte : dans Réglages audio, coche « Utiliser les entrées du pilote ASIO ».".into()
+                    "Aucune entrée n'est ouverte : dans Réglages audio, choisis le pilote de ta carte dans « Entrée ».".into()
                 } else {
                     "Aucune entrée n'est ouverte : choisis ta carte son comme entrée dans Réglages audio.".into()
                 }
             }
             Problem::NoInputData => "Le pilote ne livre aucun son d'entrée. Ferme les autres logiciels qui utilisent la carte \
-                 (OBS, logiciel de la carte, DAW), puis clique sur Arrêter puis Démarrer."
+                 (OBS, logiciel de la carte, DAW), puis clique sur « Relancer l'audio »."
                 .into(),
             Problem::DigitalSilence => "Silence absolu sur toutes les entrées : rien n'arrive de la carte. En WASAPI, vérifie \
                  Paramètres Windows > Confidentialité > Microphone > « autoriser les applications de bureau ». \
@@ -142,25 +151,25 @@ impl Diag {
         };
         line(format!("Gaudio Rack Live {} — diagnostic", env!("CARGO_PKG_VERSION")));
         line(format!(
-            "Réglages : pilote {} · entrée {} · sortie {} · {} Hz · tampon {} · sorties alignées : {}",
+            "Réglages : pilote {} · entrée {} · sortie {} · fréquence {} · tampon {} · sorties alignées : {}",
             a.host,
             match a.input.as_deref() { None => "aucune", Some("") => "par défaut", Some(n) => n },
             a.output.as_deref().unwrap_or("par défaut"),
-            a.sample_rate,
-            a.buffer,
-            if rack.session.align_outputs { "oui" } else { "non" }
+            if a.sample_rate == 0 { "auto".into() } else { format!("{} Hz", a.sample_rate) },
+            if a.buffer == 0 { "auto".into() } else { a.buffer.to_string() },
+            oui(rack.session.align_outputs)
         ));
         match &rack.engine.running {
             Some(n) => line(format!(
-                "Moteur : démarré · entrée {} {} can. {:?} {} Hz · sortie {} {} can. {:?} {} Hz · tampon {:?} · bloc max {}{}",
-                n.in_device.as_deref().unwrap_or("aucune"), n.in_channels, n.in_format, n.in_rate, n.out_device, n.out_channels, n.out_format, n.sample_rate, n.buffer, n.max_block,
+                "Moteur : démarré · entrée {} {} can. {} {} Hz · sortie {} {} can. {} {} Hz · tampon {} · bloc max {}{}",
+                n.in_device.as_deref().unwrap_or("aucune"), n.in_channels, n.in_format, n.in_rate, n.out_device, n.out_channels, n.out_format, n.sample_rate, match n.buffer { cpal::BufferSize::Fixed(b) => b.to_string(), cpal::BufferSize::Default => "du pilote".into() }, n.max_block,
                 if n.notes.is_empty() { String::new() } else { format!("\nAjustements : {}", n.notes.join(" ; ")) }
             )),
             None => line("Moteur : arrêté".into()),
         }
         let nch = (m.in_channels.load(Ordering::Relaxed) as usize).min(MAX_IN_CH);
         line(format!(
-            "Callbacks : sortie {} · entrée {} · canaux d'entrée ouverts {} · trous {} · coupures pilote {} · CPU {:.0} %",
+            "Blocs audio : sortie {} · entrée {} · canaux d'entrée ouverts {} · trous {} · coupures du pilote {} · CPU {:.0} %",
             m.callbacks.load(Ordering::Relaxed),
             m.in_callbacks.load(Ordering::Relaxed),
             nch,
@@ -170,42 +179,45 @@ impl Diag {
         ));
         let chans: Vec<String> = (0..nch).map(|c| format!("{}:{}", c + 1, db(self.ch_hold[c]))).collect();
         line(format!("Niveau par canal d'entrée (dBFS) : {}", if chans.is_empty() { "-".into() } else { chans.join("  ") }));
-        line(format!("Sortie générale coupée : {}", rack.engine.controls.mute.load(Ordering::Relaxed)));
+        line(format!("Volume général {} dB · sortie générale coupée : {}", dec(rack.session.master_db), oui(rack.engine.controls.mute.load(Ordering::Relaxed))));
         let sr = rack.engine.running.as_ref().map(|n| n.sample_rate as f32).unwrap_or(48_000.0);
         for (k, (cfg, ch)) in rack.session.racks.iter().zip(&rack.chains).enumerate() {
         let outs: Vec<String> = cfg.outs.iter().map(|o| crate::rack::pair_label(o.l, o.r)).collect();
         line(format!(
-            "Rack {} « {} » : entrée {} › sorties {} · gain {:.1} dB · volume {:.1} dB · {}{}{} · latence {:.1} ms · retard d'alignement {:?} · CPU {:.0} % · {} plugin(s)",
+            "Rack {} « {} » : entrée {} › sorties {} · gain {} dB · volume {} dB · {}{}{} · latence {} ms · retard d'alignement {} · CPU {:.0} % · plugins : {}",
             k + 1,
             cfg.name,
             crate::rack::pair_label(cfg.in_l, cfg.in_r),
             if outs.is_empty() { "aucune".into() } else { outs.join(", ") },
-            cfg.in_gain_db,
-            cfg.out_gain_db,
-            if cfg.on { "allumé" } else { "éteint" },
+            dec(cfg.in_gain_db),
+            dec(cfg.out_gain_db),
+            if cfg.on { "allumé" } else { "bypass" },
             if cfg.mute { " · coupé" } else { "" },
             if cfg.solo { " · solo" } else { "" },
-            ch.latency as f32 * 1000.0 / sr,
-            &ch.delays[..cfg.outs.len().min(ch.delays.len())],
+            dec(ch.latency as f32 * 1000.0 / sr),
+            match &ch.delays[..cfg.outs.len().min(ch.delays.len())] {
+                [] => "aucun".to_string(),
+                d => d.iter().map(|d| format!("{} ms", dec(*d as f32 * 1000.0 / sr))).collect::<Vec<_>>().join(", "),
+            },
             engine::rack_cpu(&ch.controls) * 100.0,
             ch.plugins.len()
         ));
         for (i, p) in ch.plugins.iter().enumerate() {
             let (pi, po) = self.plug.get(&p.uid).copied().unwrap_or((0.0, 0.0));
             line(format!(
-                "  {}. {} ({}) · {} · actif dans le moteur : {} · process {} · erreurs {} · NaN {} · en erreur {} · E/S {}/{} · latence {} · niveau {} > {} dBFS · interface {}",
+                "  {}. {} ({}) · {} · dans le moteur : {} · blocs traités {} · erreurs {} · valeurs invalides {} · en erreur : {} · entrées/sorties {}/{} · latence {} ms · niveau {} › {} dBFS · fenêtre {}",
                 i + 1,
                 p.entry.name,
                 p.entry.vendor,
-                if p.flags.bypass.load(Ordering::Relaxed) { "bypass" } else { "actif" },
-                p.is_active(),
+                if p.flags.bypass.load(Ordering::Relaxed) { "bypass" } else { "allumé" },
+                oui(p.is_active()),
                 p.flags.process_calls.load(Ordering::Relaxed),
                 p.flags.proc_errors.load(Ordering::Relaxed),
                 p.flags.nan_events.load(Ordering::Relaxed),
-                p.flags.faulted.load(Ordering::Relaxed),
+                oui(p.flags.faulted.load(Ordering::Relaxed)),
                 p.in_channels,
                 p.out_channels,
-                p.latency,
+                dec(p.latency as f32 * 1000.0 / sr),
                 db(pi),
                 db(po),
                 if p.editor.is_some() { "ouverte" } else { "fermée" }
@@ -217,5 +229,22 @@ impl Diag {
             line(format!("  {msg}"));
         }
         s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Le texte à envoyer se lit sans être développeur.
+    #[test]
+    fn the_report_speaks_plain_french() {
+        let mut rack = Rack::new(crate::session::Session::default());
+        rack.add_plugin(&crate::vst::essai::gain()).unwrap();
+        let t = Diag::default().report(&rack);
+        for w in ["true", "false", "NaN", "Fixed(", "Some(", "Callbacks", "process ", "plugin(s)", "[]"] {
+            assert!(!t.contains(w), "« {w} » dans :\n{t}");
+        }
+        assert!(t.contains("sortie générale coupée : non"), "{t}");
     }
 }

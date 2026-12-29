@@ -6,10 +6,11 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Fram
 use super::baie::{dark_button, regular};
 use super::console::LIT;
 use super::racks::fit;
-use super::scenes::{midi_tag, REMOVE_INK};
+use super::scenes::REMOVE_INK;
 use super::stage::{one_line, DIM};
 use super::ua::{self, caps, hex};
 use super::{Action, App};
+use crate::rack::Words;
 use crate::control::{self, Target};
 use crate::session::Scope;
 use crate::ui::theme::{rack_color, strong};
@@ -143,15 +144,21 @@ fn cell(ui: &mut egui::Ui, r: Rect, id: egui::Id, state: Whole, strong: bool, on
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, on, state == Whole::All, name));
     let p = ui.painter();
     if state == Whole::All {
-        let (a, b) = if strong { (hex(0xFFFFFF), hex(0xDADCDF)) } else { (hex(0xB9BDC3), hex(0x9A9EA5)) };
+        let (a, b) = if strong { (hex(0xFFFFFF), ua::PALE_TOP) } else { (hex(0xB9BDC3), ua::INK_D2) };
         ua::vgrad_rounded(p, r, a, b);
         p.rect_stroke(r, 4.0, Stroke::new(1.0, Color32::from_black_alpha(150)), StrokeKind::Inside);
+        let (c, s) = (r.center(), (r.height() / 26.0).clamp(0.7, 1.1));
+        p.add(egui::Shape::line(vec![c + vec2(-6.0, 0.5) * s, c + vec2(-2.0, 4.5) * s, c + vec2(6.5, -5.0) * s], Stroke::new(2.4, ua::INK)));
         return resp;
     }
     let hot = on && resp.hovered();
-    p.rect_filled(r, 3.0, if hot { hex(0x2B2D31) } else { hex(0x17181A) });
-    let edge = if state == Whole::Some { Stroke::new(2.0, ua::INK_D3) } else { Stroke::new(1.0, if hot { ua::INK_D3 } else { hex(0x3F4247) }) };
+    p.rect_filled(r, 3.0, if hot { ua::RULE_HI } else { ua::DEEP });
+    let edge = if state == Whole::Some { Stroke::new(2.0, ua::INK_D3) } else { Stroke::new(1.0, if hot { ua::INK_D3 } else { ua::SEC_FADE }) };
     p.rect_stroke(r, 3.0, edge, StrokeKind::Inside);
+    if state == Whole::Some {
+        // Une partie des plugins du rack seulement : un trait, comme une case à moitié cochée.
+        p.line_segment([r.center() - vec2(6.0, 0.0), r.center() + vec2(6.0, 0.0)], Stroke::new(2.4, ua::INK_D));
+    }
     resp
 }
 
@@ -216,7 +223,12 @@ impl App {
         let close = Rect::from_min_size(pos2(inner.right() - or(104.0, 90.0), cy - or(16.0, 14.0)), vec2(or(104.0, 90.0), or(32.0, 28.0)));
         let t = p.text(pos2(inner.left(), cy), Align2::LEFT_CENTER, format!("Modifier la scène {}", k + 1), caps(or(20.0, 17.0)), LIT);
         let sf = regular(or(15.0, 14.0));
-        p.text(pos2(t.right() + 12.0, cy + 1.0), Align2::LEFT_CENTER, fit(&p, "Rien ne s'entend avant le prochain rappel.", &sf, close.left() - 12.0 - t.right() - 12.0), sf, DIM);
+        // La phrase entière, ou la plus courte qui tient : jamais coupée au milieu.
+        let room = close.left() - 12.0 - t.right() - 12.0;
+        let says = ["Rien ne s'entend avant le prochain rappel · touches de jeu en pause", "Rien ne s'entend avant le prochain rappel", "Touches de jeu en pause"];
+        if let Some(s) = says.into_iter().find(|s| p.layout_no_wrap(s.to_string(), sf.clone(), DIM).size().x <= room) {
+            p.text(pos2(t.right() + 12.0, cy + 1.0), Align2::LEFT_CENTER, s, sf, DIM);
+        }
         let closed = dark_button(ui, close, egui::Id::unique("sc_close"), "FERMER", true, 13.0).hint("Revenir à la scène en cours ; tout est déjà enregistré").clicked();
 
         // Nom, pense-bête, commande MIDI.
@@ -226,16 +238,15 @@ impl App {
         let name_r = Rect::from_min_size(pos2(inner.left(), top), vec2(name_w, fh));
         let midi_r = Rect::from_min_size(pos2(inner.right() - midi_w, top), vec2(midi_w, fh));
         let note_r = Rect::from_min_max(pos2(name_r.right() + fg, top), pos2(midi_r.left() - fg, top + fh));
-        let snap = &mut self.rack.session.snapshots[k];
-        let mut dirty = field(ui, "NOM", name_r, egui::Id::unique(("sc_name", k)), &mut snap.name, caps(or(21.0, 17.0)), "Nom de la scène");
+        let snap = &self.rack.session.snapshots[k];
+        let mut name = snap.name.clone();
         // Le pense-bête tient sur une ligne, comme à l'écran.
         let mut note = if snap.note.contains('\n') { one_line(&snap.note) } else { snap.note.clone() };
-        if field(ui, "PENSE-BÊTE", note_r, egui::Id::unique(("sc_note", k)), &mut note, regular(or(17.0, 15.0)), "À lire en jouant…") {
-            snap.note = note;
-            dirty = true;
+        if field(ui, "NOM", name_r, egui::Id::unique(("sc_name", k)), &mut name, caps(or(21.0, 17.0)), "Nom de la scène") {
+            self.rack.write(Words::Scene(k), &name);
         }
-        if dirty {
-            self.rack.mark_dirty();
+        if field(ui, "PENSE-BÊTE", note_r, egui::Id::unique(("sc_note", k)), &mut note, regular(or(17.0, 15.0)), "À lire en jouant…") {
+            self.rack.write(Words::Note(k), &note);
         }
         p.text(pos2(midi_r.left(), midi_r.top() - 11.0), Align2::LEFT_CENTER, "COMMANDE MIDI", caps(13.0), DIM);
         let learn = Rect::from_min_max(pos2(midi_r.right() - learn_w, top), midi_r.max);
@@ -244,7 +255,7 @@ impl App {
         let waiting = self.learning == Some(Target::Scene(k));
         let (text, ink) = match control::trigger_of(&self.rack.session.midi_bindings, Target::Scene(k)) {
             _ if waiting => ("En attente…".to_string(), ua::AMBER),
-            Some(t) => (midi_tag(t), ua::AMBER),
+            Some(t) => (t.tag(), ua::AMBER),
             None => ("Aucune".to_string(), ua::SOFT),
         };
         let mf = caps(14.0);
@@ -266,13 +277,13 @@ impl App {
         if dark_button(ui, recall, egui::Id::unique("sc_recall"), "RAPPELER", true, f).hint("Rappelle cette scène tout de suite").clicked() {
             actions.push(Action::SnapRecall(k));
         }
-        if dark_button(ui, update, egui::Id::unique("sc_update"), "REMPLACER PAR LES RÉGLAGES ACTUELS", true, f)
+        if dark_button(ui, update, egui::Id::unique("sc_update"), "REMPLACER PAR LES RÉGLAGES ACTUELS…", true, f)
             .hint("Enregistre les réglages de maintenant dans cette scène (une confirmation est demandée)")
             .clicked()
         {
             self.confirm_scene_update = Some(k);
         }
-        if ua::button_ink(ui, remove, egui::Id::unique("sc_remove"), "SUPPRIMER", REMOVE_INK, f).hint("Supprime cette scène (une confirmation est demandée)").clicked() {
+        if ua::button_ink(ui, remove, egui::Id::unique("sc_remove"), "SUPPRIMER…", REMOVE_INK, f).hint("Supprime cette scène (une confirmation est demandée)").clicked() {
             self.confirm_scene_delete = Some(k);
         }
 
@@ -332,7 +343,7 @@ impl App {
             .inner;
         if scrolls {
             let track = Rect::from_min_max(pos2(r.right() - 6.0, view.top()), view.max);
-            p.rect_filled(track, 3.0, hex(0x0E0F10));
+            p.rect_filled(track, 3.0, ua::BAR_BG);
             ua::scroll_mark(&p, track, out.state.clamped_offset().y, view.height(), content);
         }
     }
@@ -340,11 +351,8 @@ impl App {
     /// Referme « Modifier la scène » ; une scène garde toujours un nom.
     pub(super) fn close_scene_editor(&mut self) {
         let Some(idx) = self.editing_scene.take() else { return };
-        if let Some(s) = self.rack.session.snapshots.get_mut(idx) {
-            if s.name.trim().is_empty() {
-                s.name = format!("Scène {}", idx + 1);
-                self.rack.mark_dirty();
-            }
+        if self.rack.session.snapshots.get(idx).is_some_and(|s| s.name.trim().is_empty()) {
+            self.rack.write(Words::Scene(idx), &format!("Scène {}", idx + 1));
         }
     }
 }
@@ -355,9 +363,9 @@ fn scene_block(ui: &mut egui::Ui, r: Rect, b: &Block, scene: usize, rows: Rows, 
         return;
     }
     let p = ui.painter().clone();
-    p.rect_filled(r, 4.0, hex(0x232528));
+    p.rect_filled(r, 4.0, ua::TILE);
     let head = Rect::from_min_size(r.min, vec2(r.width(), rows.head));
-    p.rect_filled(head, CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 }, hex(0x383B40));
+    p.rect_filled(head, CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 }, ua::EDGE);
     p.rect_filled(Rect::from_min_size(r.min, vec2(BAND, r.height())), CornerRadius { nw: 4, sw: 4, ne: 0, se: 0 }, b.color);
     let x = r.left() + NAME_X;
     let cells = r.right() - 3.0 * COL;
@@ -367,7 +375,7 @@ fn scene_block(ui: &mut egui::Ui, r: Rect, b: &Block, scene: usize, rows: Rows, 
     let scopes: Vec<Option<Scope>> = b.lines.iter().map(|l| l.scope).collect();
     let free = scopes.iter().any(Option::is_some);
     for (i, (s, _, what)) in SCOPES.iter().enumerate() {
-        let resp = cell(ui, place(i, head.center().y, rows.head - 10.0), egui::Id::unique(("sc_rack_scope", b.rack, i)), whole(&scopes, *s), true, free, &format!("{} : {what}", b.name));
+        let resp = cell(ui, place(i, head.center().y, rows.head - 8.0), egui::Id::unique(("sc_rack_scope", b.rack, i)), whole(&scopes, *s), true, free, &format!("{} : {what}", b.name));
         let hint = if free { format!("Tout le rack « {} » : {what}", b.name) } else { "Tous les plugins de ce rack sont protégés".to_string() };
         if resp.hint(hint).clicked() {
             actions.push(Action::SetRackScope(scene, b.rack, *s));
@@ -377,7 +385,7 @@ fn scene_block(ui: &mut egui::Ui, r: Rect, b: &Block, scene: usize, rows: Rows, 
         let lr = Rect::from_min_size(pos2(r.left(), head.bottom() + j as f32 * rows.line), vec2(r.width(), rows.line));
         let cy = lr.center().y;
         if j > 0 {
-            p.line_segment([pos2(lr.left() + BAND, lr.top()), pos2(lr.right(), lr.top())], Stroke::new(1.0, hex(0x2E3034)));
+            p.line_segment([pos2(lr.left() + BAND, lr.top()), pos2(lr.right(), lr.top())], Stroke::new(1.0, ua::RULE));
         }
         let name_font = FontId::new(15.0, strong());
         let mut ink = LIT;
@@ -398,7 +406,7 @@ fn scene_block(ui: &mut egui::Ui, r: Rect, b: &Block, scene: usize, rows: Rows, 
             Some(scope) => {
                 for (i, (s, _, what)) in SCOPES.iter().enumerate() {
                     let state = if scope == *s { Whole::All } else { Whole::None };
-                    let resp = cell(ui, place(i, cy, rows.line - 8.0), egui::Id::unique(("sc_scope", l.uid, i)), state, false, true, &format!("{} · {} : {what}", b.name, l.name));
+                    let resp = cell(ui, place(i, cy, rows.line - 4.0), egui::Id::unique(("sc_scope", l.uid, i)), state, false, true, &format!("{} · {} : {what}", b.name, l.name));
                     if resp.hint(format!("{} : {what}", l.name)).clicked() && scope != *s {
                         actions.push(Action::SetScope(scene, l.uid, *s));
                     }
@@ -409,7 +417,7 @@ fn scene_block(ui: &mut egui::Ui, r: Rect, b: &Block, scene: usize, rows: Rows, 
                 } else {
                     // Ce que la scène fera du plugin.
                     let sx = cells - rows.state_w;
-                    let (word, ink) = if l.bypass { ("Bypass", DIM) } else { ("Allumé", hex(0xF1F2F3)) };
+                    let (word, ink) = if l.bypass { ("Bypass", DIM) } else { ("Allumé", ua::TITLE) };
                     if l.bypass {
                         p.circle_stroke(pos2(sx + 4.0, cy), 3.3, Stroke::new(1.2, ua::INK_D3));
                     } else {

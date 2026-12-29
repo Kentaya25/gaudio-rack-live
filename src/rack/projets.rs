@@ -3,6 +3,7 @@
 //! `session.json` garde toujours tout le travail sur l'ordinateur ; le fichier projet est écrit en
 //! plus, dans un fil à part : une clé USB lente ou retirée ne retarde ni l'interface ni les pédales.
 
+use super::{minuscule, Cure};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -148,7 +149,7 @@ impl Rack {
                     p.emises.drain(..trop);
                 }
             }
-            Err(e) => self.info(format!("Projet non enregistré : {e:#}")),
+            Err(e) => self.fail(format!("Projet non enregistré : {e:#}")),
         }
     }
 
@@ -202,6 +203,7 @@ impl Rack {
                         self.projet.enregistre = Some(SystemTime::now());
                         let nom = p.nom.clone();
                         if self.projet.echec.take().is_some() {
+                            self.cured(Cure::Projects);
                             self.info(format!("« {nom} » est de nouveau enregistré"));
                         }
                         if let Some(a) = pose.autre {
@@ -212,7 +214,7 @@ impl Rack {
                     Err(e) => {
                         let nom = p.nom.clone();
                         if self.projet.echec.replace(format!("{e:#}")).is_none() {
-                            self.info(format!("« {nom} » n'est pas enregistré dans son fichier ({e:#}) : ton travail reste sur cet ordinateur, Rack Live réessaie"));
+                            self.fail_at(Cure::Projects, format!("« {nom} » n'est pas enregistré dans son fichier ({e:#}) : ton travail reste sur cet ordinateur, Rack Live réessaie"));
                         }
                     }
                 }
@@ -235,8 +237,8 @@ impl Rack {
                 self.dirty = true;
             }
             (But::Exporter, Ok(_)) => self.info(format!("Exporté : {}", f.fichier.display())),
-            (But::Basculer(_), Err(e)) => self.info(format!("Enregistrer sous : impossible ({e:#})")),
-            (But::Exporter, Err(e)) => self.info(format!("Exporter : impossible ({e:#})")),
+            (But::Basculer(_), Err(e)) => self.fail(format!("Enregistrer sous : impossible ({e:#})")),
+            (But::Exporter, Err(e)) => self.fail(format!("Exporter : impossible ({e:#})")),
         }
     }
 
@@ -264,7 +266,7 @@ impl Rack {
         self.save();
         match self.fini_de_charger().and_then(|()| projet::octets(&self.session, nom)) {
             Ok(c) => self.envoyer(f, Arc::new(c), Vec::new(), but),
-            Err(e) => self.info(format!("Copie impossible : {e:#}")),
+            Err(e) => self.fail(format!("Copie impossible : {e:#}")),
         }
     }
 
@@ -361,6 +363,7 @@ impl Rack {
         self.restore_queue.clear();
         self.projet = EtatProjet::default();
         self.projet_change = true;
+        self.forget_steps();
         self.session = s;
         self.preparer();
         self.audio_wanted = sonne;
@@ -462,6 +465,23 @@ impl Rack {
                 }
                 self.mark_dirty();
             }
+        }
+    }
+
+    /// Recharge tout de suite un plugin mis de côté, à sa place et avec ses réglages.
+    pub fn reload_aside(&mut self, uid: u64) {
+        let found = self.chains.iter().enumerate().find_map(|(k, c)| c.missing.iter().position(|(_, m)| m.uid == uid).map(|j| (k, j)));
+        let Some((k, j)) = found else { return };
+        let (at, sc) = self.chains[k].missing[j].clone();
+        let name = sc.entry.name.clone();
+        match self.recharger_absent(k, at, sc) {
+            Ok(()) => {
+                self.chains[k].missing.remove(j);
+                self.chains[k].aside.retain(|u| *u != uid);
+                self.info(format!("{name} est de retour, avec ses réglages"));
+                self.mark_dirty();
+            }
+            Err(e) => self.fail(format!("{name} ne s'ouvre toujours pas : {}", minuscule(&crate::vst::scan::plain_reason(&format!("{e:#}"))))),
         }
     }
 

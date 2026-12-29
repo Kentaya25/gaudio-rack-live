@@ -8,12 +8,12 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Pain
 
 use super::console::{ms_text, rack_tag, Menu, Tag, LIT, LIT_INK, NAV_W};
 use super::racks::fit;
-use super::regie::{family, family_rank, short_trigger};
-use super::ua::{self, caps, hex, Label};
+use super::regie::{family, family_rank};
+use super::ua::{self, caps, hex, Course, Label};
 use super::{Action, App};
 use crate::control::{self, Target};
 use crate::engine;
-use crate::rack::Place;
+use crate::rack::{Gain, Place, Switch};
 use crate::session::{OutPair, RackConfig, Scope};
 use crate::ui::theme::{rack_color, strong};
 use crate::ui::widgets::{self, Hint};
@@ -23,15 +23,11 @@ use crate::vst::module::ClassEntry;
 #[derive(Clone)]
 struct UnitDrag(u64, String);
 
-pub(super) const SEC_INK: Color32 = hex(0x8C9096);
-/// Fond de la page, derrière la plaque et le meuble.
-const FLOOR: Color32 = hex(0x141517);
-/// Encre secondaire sur l'argent, retrait en rouge sur l'argent, cyan lisible sur le noir.
-const INK_SILVER: Color32 = hex(0x33363A);
-const REMOVE_SILVER: Color32 = hex(0xA30F07);
-const REMOVE_DARK: Color32 = hex(0xFFA9A3);
+pub(super) const SEC_INK: Color32 = ua::INK_D3;
+/// Encre secondaire sur l'argent.
+const INK_SILVER: Color32 = ua::KEY;
+/// Cyan lisible sur le noir.
 const CYAN_INK: Color32 = hex(0x6FD3FF);
-const WHITE_INK: Color32 = hex(0xF4F5F6);
 
 pub(super) fn regular(size: f32) -> FontId {
     FontId::new(size, egui::FontFamily::Proportional)
@@ -49,10 +45,10 @@ pub(super) fn panel_title(p: &Painter, r: Rect, title: &str, count: &str) {
 /// Plaque d'argent d'un rack, sur une ligne : sa couleur, son nom, et `info` à droite.
 pub(super) fn rack_plate(p: &Painter, b: Rect, name: &str, color: Color32, info: &str, hot: bool) {
     p.rect_filled(b.translate(vec2(0.0, 1.5)), 4.0, Color32::from_black_alpha(110));
-    p.rect_filled(b, 4.0, hex(0xA9ACB1));
-    p.rect_filled(b.shrink(1.0), 3.0, if hot { hex(0xDDDFE2) } else { hex(0xC4C7CB) });
+    p.rect_filled(b, 4.0, ua::SILVER_LOW);
+    p.rect_filled(b.shrink(1.0), 3.0, if hot { hex(0xDDDFE2) } else { ua::SILVER });
     p.rect_filled(Rect::from_min_size(b.min, vec2(7.0, b.height())), CornerRadius { nw: 4, sw: 4, ne: 0, se: 0 }, color);
-    let info = p.text(pos2(b.right() - 9.0, b.center().y), Align2::RIGHT_CENTER, info, regular(13.0), hex(0x33363A));
+    let info = p.text(pos2(b.right() - 9.0, b.center().y), Align2::RIGHT_CENTER, info, regular(13.0), ua::KEY);
     let f = FontId::new(15.0, strong());
     let x = b.left() + 15.0;
     p.text(pos2(x, b.center().y), Align2::LEFT_CENTER, fit(p, name, &f, info.left() - 8.0 - x), f, ua::INK);
@@ -70,16 +66,16 @@ fn heading(p: &Painter, r: Rect, left: &str, right: &str) {
 pub(super) fn dark_button(ui: &mut egui::Ui, r: Rect, id: egui::Id, text: &str, enabled: bool, size: f32) -> egui::Response {
     let resp = ua::button(ui, r, id, Label::Text(text), None, LIT_INK, true, size);
     if !enabled {
-        ui.painter().rect_filled(r, 4.0, Color32::from_black_alpha(130));
+        ua::dim(ui, r, &resp, text);
     }
     resp
 }
 
 /// Vis de façade.
 fn screw(p: &Painter, c: Pos2) {
-    p.circle_filled(c, 4.5, hex(0x5A5D62));
-    p.circle_filled(c - vec2(0.4, 0.5), 3.8, hex(0x8E9196));
-    p.circle_filled(c - vec2(1.2, 1.4), 2.0, hex(0xD9DBDE));
+    p.circle_filled(c, 4.5, ua::EDGE_HOT);
+    p.circle_filled(c - vec2(0.4, 0.5), 3.8, ua::INK_D3);
+    p.circle_filled(c - vec2(1.2, 1.4), 2.0, ua::PALE_TOP);
     let a = 30f32.to_radians();
     let d = vec2(a.cos(), -a.sin()) * 3.4;
     p.line_segment([c - d, c + d], Stroke::new(1.0, Color32::from_black_alpha(130)));
@@ -92,7 +88,7 @@ fn width(p: &Painter, text: &str, font: &FontId) -> f32 {
 /// Étiquette de famille (« DYN », « EQ ») sur un aplat sombre.
 fn code_tag(p: &Painter, left_center: Pos2, code: &str, w: f32) -> Rect {
     let r = Rect::from_min_size(pos2(left_center.x, left_center.y - 10.0), vec2(w, 20.0));
-    p.rect_filled(r, 3.0, hex(0x1B1C1E));
+    p.rect_filled(r, 3.0, ua::DARK);
     p.text(r.center(), Align2::CENTER_CENTER, code, caps(13.0), ua::INK_D);
     r
 }
@@ -141,7 +137,7 @@ fn drag_ghost(ctx: &egui::Context, name: &str) {
     let g = lp.layout_no_wrap(name.to_string(), FontId::new(16.0, strong()), ua::INK);
     let r = Rect::from_min_size(pos + vec2(14.0, 16.0), vec2(g.size().x + 28.0, 34.0));
     lp.rect_filled(r.translate(vec2(0.0, 6.0)).expand(2.0), 6.0, Color32::from_black_alpha(110));
-    lp.rect_filled(r, 4.0, WHITE_INK);
+    lp.rect_filled(r, 4.0, ua::LIT);
     lp.galley(pos2(r.left() + 14.0, r.center().y - g.size().y / 2.0), g, ua::INK);
 }
 
@@ -168,8 +164,9 @@ fn cols(w: f32, show: [bool; 3]) -> Cols {
 fn list_fit(inner_h: f32, n: usize, small: bool, lib: bool) -> (f32, f32, f32) {
     let n = n.max(1) as f32;
     let (row, gap) = if small { (38.0, 4.0) } else { (48.0, 5.0) };
-    // Avec la bibliothèque : son titre, sa recherche, ses deux boutons et trois familles restent visibles.
-    let room = inner_h - LIST_TOP - if lib { list_gap(small) + 32.0 + 40.0 + 36.0 + 3.0 * 32.0 } else { 0.0 };
+    // Avec la bibliothèque : son titre, sa recherche, ses deux boutons et au moins ces familles restent visibles.
+    let families = if small { 4.0 } else { 3.0 };
+    let room = inner_h - LIST_TOP - if lib { list_gap(small) + 32.0 + 40.0 + 36.0 + families * 32.0 } else { 0.0 };
     let (row, gap) = if lib { (row, gap) } else { ((room / n - 6.0).clamp(row, 64.0), 6.0) };
     let seen = ((room + gap) / (row + gap)).floor().clamp(1.0, n);
     (row, gap, seen * (row + gap) - gap)
@@ -207,6 +204,40 @@ fn side_fit(room: f32, stats_h: f32, note_h: f32, scenes: usize, row: f32) -> (b
     let note = room >= note_h + scenes.min(1) as f32 * row;
     let room = room - if note { note_h } else { 0.0 };
     (stats, note, (room / row).floor().clamp(0.0, scenes as f32) * row)
+}
+
+/// Une famille de la bibliothèque (un type ou une marque) et ses plugins.
+pub(super) struct Family {
+    key: String,
+    label: String,
+    plugins: Vec<ClassEntry>,
+}
+
+/// Les plugins qui répondent à la recherche `f` (en minuscules), par type ou par marque.
+fn library(classes: &[ClassEntry], f: &str, by_vendor: bool) -> Vec<Family> {
+    let mut out: Vec<Family> = Vec::new();
+    let has = |t: &str| t.to_lowercase().contains(f);
+    for c in classes.iter().filter(|c| f.is_empty() || has(&c.name) || has(&c.vendor) || has(&c.sub_categories)) {
+        let (key, label) = if by_vendor {
+            let v = if c.vendor.is_empty() { "Éditeur inconnu" } else { &c.vendor };
+            (v, v)
+        } else {
+            family(&c.sub_categories, &c.name)
+        };
+        match out.iter_mut().find(|g| g.key == key) {
+            Some(g) => g.plugins.push(c.clone()),
+            None => out.push(Family { key: key.to_string(), label: label.to_string(), plugins: vec![c.clone()] }),
+        }
+    }
+    if by_vendor {
+        out.sort_by_key(|g| g.key.to_lowercase());
+    } else {
+        out.sort_by_key(|g| family_rank(&g.key));
+    }
+    for g in &mut out {
+        g.plugins.sort_by_key(|c| c.name.to_lowercase());
+    }
+    out
 }
 
 impl App {
@@ -257,7 +288,7 @@ impl App {
     // -----------------------------------------------------------------------
     fn baie_left(&mut self, ui: &mut egui::Ui, r: Rect, small: bool, actions: &mut Vec<Action>) {
         let p = ui.painter().clone();
-        p.rect_filled(r, 0.0, hex(0x1B1D1F));
+        p.rect_filled(r, 0.0, ua::DARK);
         p.line_segment([r.right_top(), r.right_bottom()], Stroke::new(1.0, Color32::BLACK));
         let inner = r.shrink(if small { 10.0 } else { 12.0 });
         let [racks, lib, _] = self.rack.session.rack_show;
@@ -283,7 +314,7 @@ impl App {
             });
             if scrolls {
                 let track = Rect::from_min_max(pos2(lr.right() - 5.0, lr.top()), lr.max);
-                p.rect_filled(track, 3.0, hex(0x0E0F10));
+                p.rect_filled(track, 3.0, ua::BAR_BG);
                 ua::scroll_mark(&p, track, out.inner.state.clamped_offset().y, view, content);
             }
             top = lr.bottom() + list_gap(small);
@@ -317,7 +348,7 @@ impl App {
 
     /// Un rack de la liste : couleur, nom, nombre de plugins ou état, niveau de sortie.
     fn baie_row(&mut self, ui: &mut egui::Ui, k: usize, r: Rect, resp: egui::Response, small: bool, actions: &mut Vec<Action>) {
-        let cfg = self.rack.session.racks[k].clone();
+        let cfg = self.rack.session.racks[k].face();
         let id = self.rack.chains[k].id;
         let n_plug = self.rack.chains[k].places().len();
         let sel = k == self.rack.cur();
@@ -329,9 +360,9 @@ impl App {
         // Coupé : l'état prend la place du niveau. Sinon le niveau reste, et l'état va à droite du nom.
         let silent = matches!(tag, Some(Tag::Muted | Tag::BySolo));
         let p = ui.painter().clone();
-        p.rect_filled(r, 4.0, if sel { hex(0x383B40) } else if resp.hovered() { hex(0x2C2F33) } else { hex(0x232528) });
+        p.rect_filled(r, 4.0, if sel { ua::EDGE } else if resp.hovered() { ua::RULE } else { ua::TILE });
         p.rect_filled(Rect::from_min_size(r.min, vec2(8.0, r.height())), CornerRadius { nw: 4, sw: 4, ne: 0, se: 0 }, rack_color(cfg.color));
-        p.rect_stroke(r, 4.0, if sel { Stroke::new(2.0, Color32::WHITE) } else { Stroke::new(1.0, hex(0x34373B)) }, StrokeKind::Inside);
+        p.rect_stroke(r, 4.0, if sel { Stroke::new(2.0, Color32::WHITE) } else { Stroke::new(1.0, ua::KEY) }, StrokeKind::Inside);
 
         let (x0, x1) = (r.left() + 19.0, r.right() - 10.0);
         let (line_h, low_h, mid) = match (small, silent) {
@@ -353,14 +384,14 @@ impl App {
             None => right = p.text(pos2(x1, cy), Align2::RIGHT_CENTER, plugins_text(n_plug), regular(13.0), ua::SCALE_INK).left().min(right),
         }
         let nf = FontId::new(if small { 15.0 } else { 16.0 }, strong());
-        p.text(pos2(x0, cy), Align2::LEFT_CENTER, fit(&p, &cfg.name, &nf, right - 8.0 - x0), nf, WHITE_INK);
+        p.text(pos2(x0, cy), Align2::LEFT_CENTER, fit(&p, &cfg.name, &nf, right - 8.0 - x0), nf, ua::LIT);
         let low = Rect::from_min_size(pos2(x0, y + line_h + mid), vec2(x1 - x0, low_h));
         if let Some(t) = tag.filter(|_| silent) {
             let tr = Rect::from_min_size(low.min, vec2(look_w(&p, t.look(), 13.0, 7.0), low_h));
             self.baie_tag_spot(ui, "baie_rowtag", k, tr, t, 13.0);
         } else {
             let lvl = self.rack_meters.get(&id).filter(|_| self.rack.engine.is_running()).map_or(widgets::NO_LEVEL.0, |m| m[2].level.max(m[3].level));
-            p.rect_filled(low, 2.0, hex(0x0B0C0D));
+            p.rect_filled(low, 2.0, ua::WELL_BG);
             ua::level_bars(&p, low.shrink(1.0), &[(lvl, widgets::NO_LEVEL.1)], 4.0);
         }
 
@@ -409,7 +440,7 @@ impl App {
         let typed = !self.filter.is_empty();
         let field = Rect::from_min_max(pos2(sr.left() + 32.0, sr.top() + 4.0), pos2(sr.right() - if typed { 28.0 } else { 6.0 }, sr.bottom() - 4.0));
         ui.scope_builder(UiBuilder::new().max_rect(field), |ui| {
-            ui.add(
+            let te = ui.add(
                 egui::TextEdit::singleline(&mut self.filter)
                     .frame(egui::Frame::NONE)
                     .hint_text(RichText::new(if small { "Chercher un plugin" } else { "Chercher : Pro-Q, Waves…" }).color(ua::SCALE_INK))
@@ -420,6 +451,10 @@ impl App {
                     .min_size(field.size())
                     .align(egui::Align2::LEFT_CENTER),
             );
+            if ui.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique("baie_find_go"))).is_some() {
+                te.request_focus();
+            }
+            te.hint("Nom, marque ou type du plugin · Échap : quitter la recherche");
         });
         if typed {
             // Effacer la recherche : une croix.
@@ -438,52 +473,47 @@ impl App {
         let idle = self.scan_rx.is_none();
         let b1 = Rect::from_min_size(foot.min, vec2(if small { 84.0 } else { 96.0 }, 28.0));
         let b2 = Rect::from_min_max(pos2(b1.right() + 6.0, foot.top()), foot.max);
-        if dark_button(ui, b1, egui::Id::unique("baie_scan_new"), "NOUVEAUX", idle, 13.0).hint("Cherche les plugins installés depuis la dernière analyse").clicked() && idle {
+        if !idle {
+            self.stop_scan(ui, foot);
+        } else if dark_button(ui, b1, egui::Id::unique("baie_scan_new"), "ACTUALISER", idle, 13.0).hint("Cherche les plugins installés depuis la dernière analyse").clicked() && idle {
             actions.push(Action::Rescan(false));
         }
-        if dark_button(ui, b2, egui::Id::unique("baie_scan_all"), "TOUT RÉANALYSER", idle, 13.0).hint("Réanalyse tous les fichiers, même ceux déjà connus").clicked() && idle {
+        if idle && dark_button(ui, b2, egui::Id::unique("baie_scan_all"), "TOUT RÉANALYSER", idle, 13.0).hint("Réanalyse tous les fichiers, même ceux déjà connus").clicked() && idle {
             actions.push(Action::Rescan(true));
         }
         let list_r = Rect::from_min_max(pos2(r.left(), sr.bottom() + 8.0), pos2(r.right(), foot.top() - 8.0));
         ui.scope_builder(UiBuilder::new().max_rect(list_r), |ui| self.baie_lib_list(ui, list_r, actions));
     }
 
+    /// Arrête l'analyse des plugins ; ce qui est déjà trouvé reste.
+    pub(super) fn stop_scan(&mut self, ui: &mut egui::Ui, r: Rect) {
+        let stopping = self.scan_ctl.as_ref().is_some_and(|c| c.cancel.load(Ordering::Relaxed));
+        let t = if stopping { "ARRÊT EN COURS…" } else { "ARRÊTER L'ANALYSE" };
+        if dark_button(ui, r, egui::Id::unique("scan_stop"), t, !stopping, 13.0).hint("Les plugins déjà analysés restent dans la bibliothèque").clicked() {
+            if let Some(c) = &self.scan_ctl {
+                c.cancel.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
     /// Familles (ou marques) et leurs plugins. Double-clic : monter au bout ; glisser : monter où on veut.
     fn baie_lib_list(&mut self, ui: &mut egui::Ui, r: Rect, actions: &mut Vec<Action>) {
         if let Some((d, t, name)) = &self.scan_progress {
             widgets::progress(ui, if *t > 0 { *d as f32 / *t as f32 } else { 0.0 }, &format!("Analyse des plugins : {d} sur {t} ({name})"));
-            if ui.small_button("Arrêter l'analyse").clicked() {
-                if let Some(c) = &self.scan_ctl {
-                    c.cancel.store(true, Ordering::Relaxed);
-                }
-            }
+            ui.add_space(6.0);
         }
-        let f = self.filter.to_lowercase();
-        let by_vendor = self.lib_by_vendor;
-        let mut list: Vec<(String, String, ClassEntry)> = self
-            .classes
-            .iter()
-            .filter(|c| f.is_empty() || c.name.to_lowercase().contains(&f) || c.vendor.to_lowercase().contains(&f) || c.sub_categories.to_lowercase().contains(&f))
-            .map(|c| {
-                if by_vendor {
-                    let v = if c.vendor.is_empty() { "Éditeur inconnu".to_string() } else { c.vendor.clone() };
-                    (v.clone(), v, c.clone())
-                } else {
-                    let (code, label) = family(&c.sub_categories, &c.name);
-                    (code.to_string(), label.to_string(), c.clone())
-                }
-            })
-            .collect();
-        if by_vendor {
-            list.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()).then(a.2.name.to_lowercase().cmp(&b.2.name.to_lowercase())));
-        } else {
-            list.sort_by(|a, b| family_rank(&a.0).cmp(&family_rank(&b.0)).then(a.2.name.to_lowercase().cmp(&b.2.name.to_lowercase())));
+        // Rangée une fois par recherche, pas à chaque image : la liste peut avoir des centaines de plugins.
+        let key = (self.filter.to_lowercase(), self.lib_by_vendor, self.classes_gen);
+        if self.lib_list.0 != key {
+            self.lib_list = (key.clone(), library(&self.classes, &key.0, key.1).into());
         }
+        let (f, by_vendor, _) = key;
+        let list = self.lib_list.1.clone();
         let target = self.rack.session.racks.get(self.rack.cur()).map(|r| r.name.clone()).unwrap_or_default();
         let held = egui::DragAndDrop::payload::<ClassEntry>(ui.ctx());
         let view = (r.bottom() - ui.cursor().top()).max(28.0);
         ui.spacing_mut().scroll.fade.strength = 0.0;
-        egui::ScrollArea::vertical().id_salt("baie_lib").auto_shrink([false, false]).min_scrolled_height(view).max_height(view).show(ui, |ui| {
+        let shown = egui::ScrollArea::vertical().id_salt("baie_lib").auto_shrink([false, false]).min_scrolled_height(view).max_height(view).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             if self.classes.is_empty() && self.scan_rx.is_none() {
                 ui.label(RichText::new("Aucun plugin VST3 trouvé. Dossiers parcourus :").font(regular(14.0)).color(ua::INK_D));
@@ -496,46 +526,54 @@ impl App {
             } else if list.is_empty() && !f.is_empty() {
                 ui.label(RichText::new("Aucun résultat.").font(regular(14.0)).color(ua::SCALE_INK));
             }
-            let mut group: Option<String> = None;
-            let mut open = false;
-            for (key, label, c) in &list {
-                if group.as_deref() != Some(key.as_str()) {
-                    group = Some(key.clone());
-                    let store = format!("{}:{key}", if by_vendor { "v" } else { "t" });
-                    open = !f.is_empty() || self.open_vendors.contains(&store);
-                    let count = list.iter().filter(|x| &x.0 == key).count();
+            for Family { key, label, plugins } in list.iter() {
+                let store = format!("{}:{key}", if by_vendor { "v" } else { "t" });
+                let open = !f.is_empty() || self.open_vendors.contains(&store);
+                {
+                    let count = plugins.len();
                     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{label} ({count})")));
                     let p = ui.painter();
                     if open {
-                        p.rect_filled(r, 4.0, hex(0x383B40));
+                        p.rect_filled(r, 4.0, ua::EDGE);
                     } else if resp.hovered() {
-                        p.rect_filled(r, 4.0, hex(0x2C2F33));
+                        p.rect_filled(r, 4.0, ua::RULE);
                     }
                     let mut x = r.left() + 6.0;
+                    // Un petit triangle dit que la famille s'ouvre.
+                    let (tc, up) = (pos2(x + 5.0, r.center().y), open);
+                    let tri = if up { vec![tc + vec2(-4.5, -2.5), tc + vec2(4.5, -2.5), tc + vec2(0.0, 3.5)] } else { vec![tc + vec2(-2.5, -4.5), tc + vec2(3.5, 0.0), tc + vec2(-2.5, 4.5)] };
+                    p.add(egui::Shape::convex_polygon(tri, ua::SCALE_INK, Stroke::NONE));
+                    x += 16.0;
                     if !by_vendor {
                         x = code_tag(p, pos2(x, r.center().y), key, 42.0).right() + 10.0;
                     }
                     let nf = FontId::new(15.0, strong());
                     let nr = p.text(pos2(r.right() - 8.0, r.center().y), Align2::RIGHT_CENTER, count.to_string(), regular(13.0), ua::SCALE_INK);
-                    p.text(pos2(x, r.center().y), Align2::LEFT_CENTER, fit(p, label, &nf, nr.left() - 8.0 - x), nf, hex(0xF1F2F3));
+                    p.text(pos2(x, r.center().y), Align2::LEFT_CENTER, fit(p, label, &nf, nr.left() - 8.0 - x), nf, ua::TITLE);
                     let resp = resp.hint(if open { format!("{label} : clic pour refermer") } else { format!("{label} : clic pour voir les plugins") });
                     if resp.clicked() && f.is_empty() && !self.open_vendors.remove(&store) {
                         self.open_vendors.insert(store);
                     }
                 }
-                if open {
-                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click_and_drag());
+                for c in plugins.iter().filter(|_| open) {
+                    let r = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover()).0;
+                    let resp = ui.interact(r, egui::Id::unique(("baie_plug", &c.path, &c.cid)), Sense::click_and_drag());
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &c.name));
+                    if resp.gained_focus() {
+                        resp.scroll_to_me(None);
+                    }
                     let p = ui.painter();
                     let dragged = held.as_ref().is_some_and(|h| h.path == c.path && h.cid == c.cid);
                     if dragged {
-                        p.rect_stroke(r, 4.0, Stroke::new(1.0, hex(0x6B6E73)), StrokeKind::Inside);
+                        p.rect_stroke(r, 4.0, Stroke::new(1.0, ua::EDGE_SILVER), StrokeKind::Inside);
                     } else if resp.hovered() {
-                        p.rect_filled(r, 4.0, hex(0x2C2F33));
+                        p.rect_filled(r, 4.0, ua::RULE);
                     }
                     let nf = regular(14.0);
                     let x = r.left() + if by_vendor { 18.0 } else { 58.0 };
                     let end = r.right() - 8.0;
-                    let ink = if dragged { ua::SEC_FADE } else { hex(0xF1F2F3) };
+                    let ink = if dragged { ua::SEC_FADE } else { ua::TITLE };
                     let used = p.text(pos2(x, r.center().y), Align2::LEFT_CENTER, fit(p, &c.name, &nf, end - x), nf, ink).right();
                     let extra = if by_vendor { family(&c.sub_categories, &c.name).1.to_string() } else { c.vendor.clone() };
                     if end - used - 8.0 > 40.0 && !extra.is_empty() {
@@ -545,13 +583,16 @@ impl App {
                     if resp.drag_started() {
                         resp.dnd_set_drag_payload(c.clone());
                     }
-                    let hint = format!("{} · double-clic : monter dans « {target} » · ou glisse-le où tu veux dans la chaîne", if c.sub_categories.is_empty() { c.vendor.clone() } else { c.sub_categories.replace('|', " · ") });
+                    let hint = format!("{} · double-clic ou Entrée : ajouter à « {target} » · ou glisse-le où tu veux · {}", c.name, if c.sub_categories.is_empty() { c.vendor.clone() } else { c.sub_categories.replace('|', " · ") });
                     let resp = resp.hint(hint);
-                    if resp.double_clicked() {
+                    if resp.clicked() && !resp.double_clicked() {
+                        self.rack.status(format!("Double-clic sur « {} » pour l'ajouter à « {target} », ou glisse-le où tu veux", c.name));
+                    }
+                    if resp.double_clicked() || resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         actions.push(Action::Add(c.clone(), usize::MAX));
                     }
                     resp.context_menu(|ui| {
-                        if ui.button("Monter dans le rack").clicked() {
+                        if ui.button("Ajouter au rack").clicked() {
                             actions.push(Action::Add(c.clone(), usize::MAX));
                             ui.close();
                         }
@@ -559,6 +600,9 @@ impl App {
                 }
             }
         });
+        // Même repère que la liste des racks, dans la marge du panneau.
+        let track = Rect::from_min_max(pos2(r.right() + 2.0, shown.inner_rect.top()), pos2(r.right() + 5.0, shown.inner_rect.bottom()));
+        ua::scroll_mark(&ui.painter().with_clip_rect(track.expand(1.0)), track, shown.state.clamped_offset().y, shown.inner_rect.height(), shown.content_size.y);
         // Sous la souris, même hors de la liste.
         if let Some(c) = held {
             drag_ghost(ui.ctx(), &c.name);
@@ -569,16 +613,13 @@ impl App {
     // Centre : la plaque et le meuble
     // -----------------------------------------------------------------------
     fn baie_center(&mut self, ui: &mut egui::Ui, r: Rect, small: bool, actions: &mut Vec<Action>) {
-        ui.painter().rect_filled(r, 0.0, FLOOR);
+        ui.painter().rect_filled(r, 0.0, ua::DEEPER);
         let inner = r.shrink(if small { 10.0 } else { 12.0 });
         let k = self.rack.cur();
         let mut top = inner.top();
         // Sans aucun son d'entrée, le bandeau rouge du haut le dit déjà.
         if self.diag.problem(&self.rack).is_some_and(|p| !matches!(p, crate::diag::Problem::NoInputData)) {
-            let resp = ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| self.diag_banner(ui)).response;
-            if resp.rect.height() > 0.0 {
-                top = resp.rect.bottom() + 10.0;
-            }
+            top = self.input_notice(ui, inner) + 10.0;
         }
         let plate = Rect::from_min_size(pos2(inner.left(), top), vec2(inner.width(), if small { 56.0 } else { 74.0 }));
         self.baie_plate(ui, k, plate, small, actions);
@@ -586,9 +627,44 @@ impl App {
         self.baie_cabinet(ui, k, cab, small, actions);
     }
 
+    /// Entrée muette ou pas choisie : une ligne ambre au-dessus du rack, et ce qu'on peut y faire.
+    /// Renvoie le bas de la ligne.
+    fn input_notice(&mut self, ui: &mut egui::Ui, inner: Rect) -> f32 {
+        let Some(problem) = self.diag.problem(&self.rack) else { return inner.top() - 10.0 };
+        let p = ui.painter().clone();
+        let why = self.banner_details.then(|| p.layout(problem.message(&self.rack), regular(14.0), ua::INK_D, inner.width() - 32.0));
+        let h = 46.0 + why.as_ref().map_or(0.0, |g| g.size().y + 12.0);
+        let r = Rect::from_min_size(inner.min, vec2(inner.width(), h));
+        let cy = r.top() + 23.0;
+        p.rect_filled(r, 6.0, hex(0x2A2214));
+        p.rect_stroke(r, 6.0, Stroke::new(1.0, ua::AMBER.gamma_multiply(0.7)), egui::StrokeKind::Inside);
+        ua::led(&p, pos2(r.left() + 18.0, cy), 4.5, ua::AMBER, true);
+        let mut x = r.right() - 8.0;
+        for (id, t, w, aide) in [
+            ("set", "RÉGLAGES AUDIO", 142.0, "Ouvrir les réglages de la carte son"),
+            ("why", if self.banner_details { "MASQUER" } else { "POURQUOI ?" }, 104.0, "Ce qui peut bloquer l'entrée, et quoi faire"),
+        ] {
+            let b = Rect::from_min_size(pos2(x - w, cy - 16.0), vec2(w, 32.0));
+            x = b.left() - 8.0;
+            if dark_button(ui, b, egui::Id::unique(("input_notice", id)), t, true, 13.0).hint(aide).clicked() {
+                if id == "set" {
+                    self.open_audio_settings();
+                } else {
+                    self.banner_details = !self.banner_details;
+                }
+            }
+        }
+        let f = FontId::new(15.0, strong());
+        p.text(pos2(r.left() + 34.0, cy), Align2::LEFT_CENTER, fit(&p, &problem.title(), &f, x - r.left() - 40.0), f, ua::INK_D);
+        if let Some(g) = why {
+            p.galley(pos2(r.left() + 16.0, r.top() + 46.0), g, ua::INK_D);
+        }
+        r.bottom()
+    }
+
     /// Plaque de la couleur du rack : nom, place, occupation, charge, état, taille ; puis marche, Solo, Muet.
     fn baie_plate(&mut self, ui: &mut egui::Ui, k: usize, r: Rect, small: bool, actions: &mut Vec<Action>) {
-        let cfg = self.rack.session.racks[k].clone();
+        let cfg = self.rack.session.racks[k].face();
         let running = self.rack.engine.is_running();
         let tag = self.baie_tag(k);
         let p = ui.painter().clone();
@@ -599,17 +675,19 @@ impl App {
         p.rect_filled(face, CornerRadius { nw: 5, sw: 5, ne: 0, se: 0 }, rack_color(cfg.color));
         p.line_segment([face.left_top() + vec2(4.0, 0.5), face.right_top() + vec2(0.0, 0.5)], Stroke::new(1.0, Color32::from_white_alpha(115)));
         ua::anthracite(&p, block);
-        ua::round_off(&p, r, 5.0, FLOOR);
+        ua::round_off(&p, r, 5.0, ua::DEEPER);
 
         // Marche, Solo, Muet.
         let at = |j: usize| Rect::from_min_size(pos2(block.left() + bpad + j as f32 * (bw + 6.0), r.center().y - bh / 2.0), vec2(bw, bh));
         let lit = cfg.on.then_some(if running { ua::GREEN } else { ua::GREEN_DIM });
-        let b = ua::button(ui, at(0), egui::Id::unique(("baie_on", cfg.id)), Label::Power, lit, if running { hex(0x06130A) } else { Color32::WHITE }, true, 13.0)
+        let b = ua::button(ui, at(0), egui::Id::unique(("baie_on", cfg.id)), Label::Power, lit, if running { ua::GO_INK } else { Color32::WHITE }, true, 13.0)
             .hint(if cfg.on { "Allumé : la chaîne traite le son · clic : bypass (le son passe, sans les plugins)" } else { "Bypass : le son passe, sans les plugins · clic : rallumer" });
+        ua::tell(ui, &b, cfg.on, format!("Marche · {}", cfg.name));
         if !self.learn_spot(&b, Target::RackOn(cfg.id), actions) && b.clicked() {
             actions.push(Action::RackOn(k, !cfg.on));
         }
         let b = ua::button(ui, at(1), egui::Id::unique(("baie_solo", cfg.id)), Label::Text("S"), cfg.solo.then_some(ua::YELLOW), LIT_INK, true, 18.0).hint("Solo : seuls les racks en solo s'entendent");
+        ua::tell(ui, &b, cfg.solo, format!("Solo · {}", cfg.name));
         if !self.learn_spot(&b, Target::RackSolo(cfg.id), actions) && b.clicked() {
             actions.push(Action::RackSolo(k, !cfg.solo));
         }
@@ -617,21 +695,26 @@ impl App {
         let by_solo = tag == Some(Tag::BySolo);
         let mid = egui::Id::unique(("baie_mute", cfg.id));
         let b = if by_solo {
-            let b = ua::button_ink(ui, at(2), mid, "M", hex(0xFF9A93), 18.0);
+            let b = ua::button_ink(ui, at(2), mid, "M", ua::MUTE_INK, 18.0);
             p.rect_stroke(at(2), 4.0, Stroke::new(2.0, ua::RED), StrokeKind::Inside);
             b
         } else {
             ua::button(ui, at(2), mid, Label::Text("M"), cfg.mute.then_some(ua::RED), LIT_INK, true, 18.0)
         }
         .hint(if cfg.mute { "Muet : clic pour rétablir le son" } else if by_solo { "Un autre rack est en solo : celui-ci ne s'entend pas · clic : le couper aussi" } else { "Couper la sortie de ce rack" });
+        ua::tell(ui, &b, cfg.mute, format!("Muet · {}", cfg.name));
         if !self.learn_spot(&b, Target::RackMute(cfg.id), actions) && b.clicked() {
             actions.push(Action::RackMute(k, !cfg.mute));
         }
 
-        // Taille du rack, puis son état.
+        // Menu du rack, sa taille, puis son état.
         let pad = if small { 12.0 } else { 16.0 };
         let wide = r.width() >= 560.0;
-        let mut x = face.right() - pad;
+        let ds = if small { 28.0 } else { 32.0 };
+        let dr = Rect::from_min_size(pos2(face.right() - 8.0 - ds, r.center().y - ds / 2.0), vec2(ds, ds));
+        let dots = ua::dots(ui, dr, egui::Id::unique(("baie_dots", cfg.id)), &format!("Menu du rack « {} »", cfg.name), ua::INK).hint(super::console::RACK_MENU);
+        egui::Popup::menu(&dots).show(|ui| self.rack_menu(ui, k, actions));
+        let mut x = dr.left() - 8.0;
         if wide {
             let (uw, uh, us) = if small { (46.0, 28.0, 14.0) } else { (52.0, 32.0, 15.0) };
             for u in [24usize, 12] {
@@ -646,7 +729,7 @@ impl App {
                     p.rect_filled(br, 4.0, Color32::from_black_alpha(if resp.is_pointer_button_down_on() { 60 } else { 28 }));
                 }
                 p.rect_stroke(br, 4.0, Stroke::new(2.0, ua::INK), StrokeKind::Inside);
-                p.text(br.center(), Align2::CENTER_CENTER, t, caps(us), if on { WHITE_INK } else { ua::INK });
+                p.text(br.center(), Align2::CENTER_CENTER, t, caps(us), if on { ua::LIT } else { ua::INK });
                 let hint = if u == 12 { "Rack de 12 unités : grandes façades (un rack plein grandit tout seul)" } else { "Rack de 24 unités : façades serrées, pour en voir plus d'un coup" };
                 if resp.hint(hint).clicked() && !on {
                     self.rack.session.racks[k].units = u;
@@ -671,7 +754,7 @@ impl App {
         let y = r.center().y - (nh + sh) / 2.0;
         let name_r = Rect::from_min_size(pos2(left, y), vec2(text_w, nh));
         if matches!(&self.renaming_rack, Some((rk, _)) if *rk == k) {
-            self.baie_rename(ui, k, name_r);
+            self.rack_rename(ui, k, name_r, 20.0);
         } else {
             let nf = FontId::new(ns, strong());
             let nw = p.text(name_r.left_center(), Align2::LEFT_CENTER, fit(&p, &cfg.name, &nf, text_w), nf, ua::INK).width();
@@ -699,12 +782,12 @@ impl App {
         ui.interact(sr, egui::Id::unique(("baie_sub", cfg.id)), Sense::hover()).hint("Place du rack, unités occupées, charge du rack et retard ajouté par ses plugins");
     }
 
-    /// Le nom du rack se tape sur sa plaque.
-    fn baie_rename(&mut self, ui: &mut egui::Ui, k: usize, r: Rect) {
+    /// Le nom du rack se tape sur sa plaque, ou au pied de sa tranche.
+    pub(super) fn rack_rename(&mut self, ui: &mut egui::Ui, k: usize, r: Rect, size: f32) {
         let (mut done, mut cancel) = (false, false);
         if let Some((_, text)) = &mut self.renaming_rack {
             ui.scope_builder(UiBuilder::new().max_rect(r), |ui| {
-                let te = ui.add(egui::TextEdit::singleline(text).desired_width(r.width().min(360.0)).font(FontId::new(20.0, strong())));
+                let te = ui.add(egui::TextEdit::singleline(text).desired_width(r.width().min(360.0)).font(FontId::new(size, strong())));
                 if ui.input(|x| x.key_pressed(egui::Key::Escape)) {
                     cancel = true;
                 } else if te.lost_focus() || ui.input(|x| x.key_pressed(egui::Key::Enter)) {
@@ -731,12 +814,12 @@ impl App {
         p.rect_filled(r, 5.0, ua::INK);
         for x in [r.left(), r.right() - rail] {
             let rr = Rect::from_min_size(pos2(x, r.top()), vec2(rail, r.height()));
-            ua::hgrad(&p, rr, &[(0.0, hex(0x3A3D42)), (0.45, hex(0x5E6166)), (1.0, hex(0x3A3D42))]);
+            ua::hgrad(&p, rr, &[(0.0, ua::EDGE), (0.45, ua::EDGE_MID), (1.0, ua::EDGE)]);
             p.rect_stroke(rr, 0.0, Stroke::new(1.0, Color32::from_black_alpha(115)), StrokeKind::Inside);
             // Perçages carrés, tous les 19 px.
             let mut y = r.top() + 8.0;
             while y + 9.0 <= r.bottom() - 6.0 {
-                p.rect_filled(Rect::from_min_size(pos2(rr.center().x - 4.0, y), vec2(8.0, 9.0)), 0.0, hex(0x0E0F10));
+                p.rect_filled(Rect::from_min_size(pos2(rr.center().x - 4.0, y), vec2(8.0, 9.0)), 0.0, ua::BAR_BG);
                 y += 19.0;
             }
         }
@@ -746,10 +829,10 @@ impl App {
         let bay = Rect::from_min_max(inb.left_bottom(), outb.right_top());
         for b in [inb, outb] {
             ua::anthracite(&p, b);
-            p.line_segment([b.left_top() + vec2(0.0, 0.5), b.right_top() + vec2(0.0, 0.5)], Stroke::new(1.0, hex(0x4A4D52)));
+            p.line_segment([b.left_top() + vec2(0.0, 0.5), b.right_top() + vec2(0.0, 0.5)], Stroke::new(1.0, ua::INK_S2));
             p.line_segment([b.left_bottom() - vec2(0.0, 0.5), b.right_bottom() - vec2(0.0, 0.5)], Stroke::new(1.0, Color32::BLACK));
         }
-        ua::round_off(&p, r, 5.0, FLOOR);
+        ua::round_off(&p, r, 5.0, ua::DEEPER);
         self.baie_in(ui, k, inb, small, actions);
         if bay.height() > 20.0 {
             self.baie_bay(ui, k, bay, small, actions);
@@ -759,7 +842,7 @@ impl App {
 
     /// Unité d'entrée : canal, trim, phase, signal de test, niveau.
     fn baie_in(&mut self, ui: &mut egui::Ui, k: usize, r: Rect, small: bool, actions: &mut Vec<Action>) {
-        let cfg = self.rack.session.racks[k].clone();
+        let cfg = self.rack.session.racks[k].face();
         let id = self.rack.chains[k].id;
         let p = ui.painter().clone();
         let cy = r.center().y;
@@ -771,27 +854,21 @@ impl App {
         self.baie_in_select(ui, k, &cfg, sel, actions);
         x = sel.right() + 12.0;
 
-        let mut changed = false;
         let ks = if small { 32.0 } else { 38.0 };
         // Le bouton a 6 px d'air de plus de chaque côté, pour son anneau, quand la largeur le permet.
         let air = if r.width() >= 510.0 { 6.0 } else { 0.0 };
         let kr = Rect::from_min_size(pos2(x + air, cy - ks / 2.0), vec2(ks, ks));
-        let mut t = (cfg.in_gain_db + 24.0) / 48.0;
-        let (ch, kresp) = ua::knob(ui, kr.expand(6.0), egui::Id::unique(("baie_trim", id)), &mut t, 0.5, ua::CYAN, true, 0.5 / 48.0);
-        if ch {
-            self.rack.session.racks[k].in_gain_db = ((t * 48.0 - 24.0) * 2.0).round() / 2.0;
-            changed = true;
-        }
-        if kresp.double_clicked() {
-            self.rack.session.racks[k].in_gain_db = 0.0;
-            changed = true;
-        }
+        let mut gain = cfg.in_gain_db;
+        let (ch, kresp) = ua::db_knob(ui, kr.expand(6.0), egui::Id::unique(("baie_trim", id)), &mut gain, Course::Trim, ua::CYAN, true);
         kresp.hint("Trim : niveau numérique après la carte · glisse vers le haut ou le bas, ou molette · double-clic : 0 dB");
         x = kr.right() + air + if small { 6.0 } else { 8.0 };
         let tw = if small { 74.0 } else { 80.0 };
         p.text(pos2(x, cy - 12.0), Align2::LEFT_CENTER, "TRIM", caps(13.0), ua::INK_D);
-        let gain = self.rack.session.racks[k].in_gain_db;
-        ua::lcd(&p, Rect::from_min_size(pos2(x, cy - 2.5), vec2(tw, 22.0)), &ua::db_text(gain), ua::LCD, if small { 13.0 } else { 14.0 }, false);
+        let (typed, lresp) = ua::db_lcd(ui, Rect::from_min_size(pos2(x, cy - 2.5), vec2(tw, 22.0)), egui::Id::unique(("baie_trim_db", id)), &mut gain, Course::Trim, (ua::LCD, if small { 13.0 } else { 14.0 }, false));
+        lresp.hint("Trim en chiffres · clic : écrire la valeur");
+        if ch || typed {
+            self.rack.set_gain(Gain::Trim(id), gain);
+        }
         x += tw + if small { 8.0 } else { 14.0 };
 
         let phr = Rect::from_min_size(pos2(x, cy - 15.0), vec2(if small { 32.0 } else { 36.0 }, 30.0));
@@ -799,33 +876,37 @@ impl App {
             .hint(if cfg.invert { "Phase inversée · clic : remettre" } else { "Inverser la phase de l'entrée" })
             .clicked()
         {
-            self.rack.set_rack_invert(k, !cfg.invert);
+            self.rack.switch(Switch::Phase(id), !cfg.invert);
         }
-        x = phr.right() + if small { 6.0 } else { 8.0 };
+        x = phr.right() + if small { 12.0 } else { 14.0 };
+        // Loin de Ø : il remplace les entrées de tous les racks.
         let tone = self.rack.engine.controls.test_tone.load(Ordering::Relaxed);
-        let tr = Rect::from_min_size(pos2(x, cy - 15.0), vec2(if small { 54.0 } else { 62.0 }, 30.0));
+        let ttw = if small { 54.0 } else { 62.0 };
+        let tr = Rect::from_min_size(pos2(r.right() - pad - ttw, cy - 15.0), vec2(ttw, 30.0));
         if ua::button(ui, tr, egui::Id::unique("baie_tone"), Label::Text("TEST"), tone.then_some(LIT), LIT_INK, true, 13.0)
             .hint("Signal de test 440 Hz à la place des entrées, dans tous les racks à la fois : pour vérifier les chaînes sans micro")
             .clicked()
         {
-            self.rack.engine.controls.test_tone.store(!tone, Ordering::Relaxed);
+            // À l'arrêt, personne n'entend rien : pas de question.
+            if !tone && self.rack.engine.running.is_some() {
+                self.confirm_tone = true;
+            } else {
+                self.rack.engine.controls.test_tone.store(!tone, Ordering::Relaxed);
+            }
         }
-        x = tr.right() + if small { 12.0 } else { 14.0 };
 
         // Niveau et crête en chiffres ; trop étroit : les chiffres seuls.
         let pw = if small { 50.0 } else { 56.0 };
-        let pk = Rect::from_min_size(pos2(r.right() - pad - pw, cy - 13.0), vec2(pw, 26.0));
+        let pk = Rect::from_min_size(pos2(tr.left() - if small { 12.0 } else { 16.0 } - pw, cy - 13.0), vec2(pw, 26.0));
         self.baie_levels(ui, "baie_inmeter", id, 0, Rect::from_min_max(pos2(x, cy - 9.0), pos2(pk.left() - 8.0, cy + 9.0)), pk, "Niveau d'entrée du rack, après le trim, gauche et droite, et sa crête");
-        if changed {
-            self.rack.apply_rack_controls(k);
-            self.rack.mark_dirty();
-        }
     }
 
     /// Choix de l'entrée du rack.
     fn baie_in_select(&mut self, ui: &mut egui::Ui, k: usize, cfg: &RackConfig, r: Rect, actions: &mut Vec<Action>) {
         let p = ui.painter().clone();
         let resp = ui.interact(r, egui::Id::unique(("baie_in", cfg.id)), Sense::click());
+        let heard = if cfg.has_input() { format!("entrée {}", crate::rack::pair_label(cfg.in_l, cfg.in_r)) } else { "aucune entrée".to_string() };
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), format!("Entrée du rack : {heard}")));
         ua::well(&p, r, false);
         if resp.hovered() {
             p.rect_stroke(r, 3.0, Stroke::new(1.0, Color32::from_white_alpha(46)), StrokeKind::Inside);
@@ -863,7 +944,7 @@ impl App {
     /// Les plugins du rack : une unité par place, puis la ligne « + PLUGIN ».
     fn baie_bay(&mut self, ui: &mut egui::Ui, k: usize, r: Rect, small: bool, actions: &mut Vec<Action>) {
         let p = ui.painter().clone();
-        ua::vgrad(&p, r, &[(0.0, hex(0x0B0C0D)), ((12.0 / r.height()).min(0.9), hex(0x15161A)), (1.0, hex(0x17181B))]);
+        ua::vgrad(&p, r, &[(0.0, ua::WELL_BG), ((12.0 / r.height()).min(0.9), ua::DEEP), (1.0, ua::DEEP)]);
         let ctx = ui.ctx().clone();
         let places = self.rack.chains[k].places();
         let n = places.len();
@@ -951,38 +1032,51 @@ impl App {
     }
 
     /// Rack vide : quoi faire.
-    fn baie_empty(&self, ui: &mut egui::Ui, r: Rect) {
+    fn baie_empty(&mut self, ui: &mut egui::Ui, r: Rect) {
+        let resp = ui.interact(r, egui::Id::unique("baie_empty"), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Chercher un plugin"));
+        let hot = resp.hovered();
+        if resp.hint("Clic : chercher un plugin à ajouter à ce rack").clicked() {
+            self.baie_find(ui);
+        }
         let p = ui.painter();
-        dashed(p, r, hex(0x6B6E73));
+        dashed(p, r, if hot { ua::INK_D2 } else { ua::EDGE_SILVER });
         let c = r.center();
         if r.height() > 60.0 {
-            p.text(c - vec2(0.0, 14.0), Align2::CENTER_CENTER, "Ce rack est vide", FontId::new(20.0, strong()), WHITE_INK);
+            p.text(c - vec2(0.0, 14.0), Align2::CENTER_CENTER, "Ce rack est vide", FontId::new(20.0, strong()), ua::LIT);
         }
-        let tip = if self.rack.session.rack_show[1] { "Glisse un plugin depuis la bibliothèque, ou double-clique dessus." } else { "Affiche BIBLIO, dans le menu de gauche, puis glisse un plugin ici." };
+        let tip = "Clique ici pour en chercher un, ou glisse-le depuis la bibliothèque.";
         let f = regular(15.0);
-        p.text(c + vec2(0.0, if r.height() > 60.0 { 15.0 } else { 0.0 }), Align2::CENTER_CENTER, fit(p, tip, &f, r.width() - 24.0), f, hex(0xD5D7DA));
+        p.text(c + vec2(0.0, if r.height() > 60.0 { 15.0 } else { 0.0 }), Align2::CENTER_CENTER, fit(p, tip, &f, r.width() - 24.0), f, ua::PALE_HI);
     }
 
-    /// Ligne « + PLUGIN », au bout de la chaîne. Bibliothèque cachée : un clic la montre.
-    fn baie_add(&mut self, ui: &mut egui::Ui, r: Rect) {
-        let lib = self.rack.session.rack_show[1];
-        let resp = ui.interact(r, egui::Id::unique("baie_add"), if lib { Sense::hover() } else { Sense::click() });
-        dashed(ui.painter(), r, if resp.hovered() { hex(0x9A9DA3) } else { hex(0x6B6E73) });
-        ui.painter().text(r.center(), Align2::CENTER_CENTER, "+ PLUGIN · GLISSE-LE DEPUIS LA BIBLIOTHÈQUE", caps(14.0), hex(0xD5D7DA));
-        let hint = if lib { "Monter un plugin : double-clique dessus dans la bibliothèque, ou glisse-le où tu veux dans la chaîne" } else { "Clic : afficher la bibliothèque de plugins" };
-        if resp.hint(hint).clicked() {
+    /// Aller chercher un plugin : la bibliothèque s'ouvre si elle était cachée, le curseur est dans la recherche.
+    fn baie_find(&mut self, ui: &egui::Ui) {
+        if !self.rack.session.rack_show[1] {
             self.baie_toggle(1);
+        }
+        ui.data_mut(|d| d.insert_temp(egui::Id::unique("baie_find_go"), true));
+    }
+
+    /// Ligne « + PLUGIN », au bout de la chaîne : un clic mène à la recherche.
+    fn baie_add(&mut self, ui: &mut egui::Ui, r: Rect) {
+        let resp = ui.interact(r, egui::Id::unique("baie_add"), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "+ PLUGIN"));
+        dashed(ui.painter(), r, if resp.hovered() { ua::INK_D2 } else { ua::EDGE_SILVER });
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, "+ PLUGIN", caps(14.0), ua::PALE_HI);
+        if resp.hint("Clic : chercher un plugin · puis double-clique dessus dans la bibliothèque, ou glisse-le où tu veux dans la chaîne").clicked() {
+            self.baie_find(ui);
         }
     }
 
     /// La place où le plugin va se monter.
     fn baie_slot(p: &Painter, r: Rect, at: usize, name: &str) {
         p.rect_filled(r, 3.0, Color32::from_white_alpha(26));
-        p.rect_stroke(r, 3.0, Stroke::new(2.0, WHITE_INK), StrokeKind::Inside);
+        p.rect_stroke(r, 3.0, Stroke::new(2.0, ua::LIT), StrokeKind::Inside);
         let cy = r.center().y;
-        p.text(pos2(r.left() + 28.0, cy), Align2::LEFT_CENTER, format!("{:02}", at + 1), caps(14.0), WHITE_INK);
-        let nr = p.text(pos2(r.left() + 60.0, cy), Align2::LEFT_CENTER, fit(p, name, &FontId::new(20.0, strong()), r.width() - 190.0), FontId::new(20.0, strong()), WHITE_INK);
-        p.text(pos2(nr.right() + 12.0, cy + 1.0), Align2::LEFT_CENTER, "se monte ici", regular(15.0), ua::INK_D);
+        p.text(pos2(r.left() + 28.0, cy), Align2::LEFT_CENTER, format!("{:02}", at + 1), caps(14.0), ua::LIT);
+        let nr = p.text(pos2(r.left() + 60.0, cy), Align2::LEFT_CENTER, fit(p, name, &FontId::new(20.0, strong()), r.width() - 190.0), FontId::new(20.0, strong()), ua::LIT);
+        p.text(pos2(nr.right() + 12.0, cy + 1.0), Align2::LEFT_CENTER, "s'ajoute ici", regular(15.0), ua::INK_D);
     }
 
     /// Une unité : vis, numéro, marche, famille, nom et marque, commande MIDI, niveau ou état, interface.
@@ -1036,7 +1130,7 @@ impl App {
             let (lit, ink) = if faulted {
                 (Some(ua::RED), ua::INK)
             } else if active && live {
-                (Some(ua::GREEN), hex(0x06130A))
+                (Some(ua::GREEN), ua::GO_INK)
             } else if active {
                 (Some(ua::GREEN_DIM), Color32::WHITE)
             } else {
@@ -1058,7 +1152,7 @@ impl App {
                 actions.push(if faulted || nans { Action::ResetFault(k, i) } else { Action::Bypass(k, i, !bypass) });
             }
         } else {
-            dashed(&p, pw.shrink(1.0), hex(0x6B6E73));
+            dashed(&p, pw.shrink(1.0), ua::EDGE_SILVER);
         }
         x = pw.right() + gap;
         x = code_tag(&p, pos2(x, cy), code, code_w).right() + gap;
@@ -1067,8 +1161,13 @@ impl App {
         let mut xr = r.right() - pad;
         let ib = Rect::from_min_size(pos2(xr - ib_w, cy - 15.0), vec2(ib_w, 30.0));
         match loaded {
+            None if aside => {
+                if ua::button(ui, ib, egui::Id::unique(("baie_again", uid)), Label::Text("RÉESSAYER"), None, LIT_INK, false, 13.0).hint("Le charger maintenant, à sa place et avec ses réglages").clicked() {
+                    actions.push(Action::Reload(uid));
+                }
+            }
             None => {
-                if ua::button_ink_on(ui, ib, egui::Id::unique(("baie_gone", uid)), "RETIRER", REMOVE_SILVER, false, 13.0).hint("Retirer ce plugin du rack (une confirmation est demandée)").clicked() {
+                if ua::button_ink_on(ui, ib, egui::Id::unique(("baie_gone", uid)), "RETIRER…", ua::REMOVE_SILVER, false, 13.0).hint("Retirer ce plugin du rack (une confirmation est demandée)").clicked() {
                     self.confirm_remove = Some((self.rack.chains[k].id, uid));
                 }
             }
@@ -1119,7 +1218,7 @@ impl App {
             }
         }
         if let Some(t) = control::trigger_of(&self.rack.session.midi_bindings, Target::Bypass(uid)) {
-            let txt = short_trigger(t).replace(" c", " · c").to_uppercase();
+            let txt = t.tag();
             let tw = width(&p, &txt, &caps(13.0)) + 20.0;
             if xr - tw - x > 90.0 {
                 let mr = Rect::from_min_max(pos2(xr - tw, cy - 12.0), pos2(xr, cy + 12.0));
@@ -1155,13 +1254,14 @@ impl App {
         }
         let name = &entry.name;
         let hint = if loaded.is_some() {
-            let dosage = if mix < 0.995 { format!(" · dosé à {} %", (mix * 100.0).round() as i32) } else { String::new() };
+            let dosage = if mix < 0.995 { format!(" · mélange à {} %", (mix * 100.0).round() as i32) } else { String::new() };
             format!("{name} · {fam}{dosage} · clic : choisir · double-clic : interface · glisser : déplacer · clic droit : actions")
         } else {
             format!("{name} · {}", missing_note(aside))
         };
         let resp = resp.hint(hint);
-        if resp.clicked() {
+        // Le clic droit choisit aussi : le menu et le panneau de droite parlent du même plugin.
+        if resp.clicked() || resp.secondary_clicked() {
             self.unit_sel = Some(uid);
         }
         if resp.double_clicked() && has_editor {
@@ -1175,7 +1275,7 @@ impl App {
 
     /// Unité de sortie : sorties et leurs départs ; dessous, volume et niveau.
     fn baie_out(&mut self, ui: &mut egui::Ui, k: usize, r: Rect, small: bool, actions: &mut Vec<Action>) {
-        let cfg = self.rack.session.racks[k].clone();
+        let cfg = self.rack.session.racks[k].face();
         let id = self.rack.chains[k].id;
         let p = ui.painter().clone();
         let (pad, lw, sw) = if small { (14.0, 64.0, 108.0) } else { (18.0, 74.0, 150.0) };
@@ -1197,14 +1297,8 @@ impl App {
             let label = self.out_name(o);
             let db = cfg.out_db(o);
             let kr = Rect::from_min_size(pos2(x, cy - 13.0), vec2(26.0, 26.0));
-            let mut t = 1.0 - ua::fader_pos(db);
-            let (ch, kresp) = ua::knob(ui, kr.expand(6.0), egui::Id::unique(("baie_send", id, j)), &mut t, 0.0, ua::MAGENTA, true, 0.01);
-            if ch {
-                self.rack.set_out_level(k, *o, (ua::fader_db(1.0 - t) * 2.0).round() / 2.0);
-            }
-            if kresp.double_clicked() {
-                self.rack.set_out_level(k, *o, 0.0);
-            }
+            let mut v = db;
+            let (ch, kresp) = ua::db_knob(ui, kr.expand(6.0), egui::Id::unique(("baie_send", id, j)), &mut v, Course::Fader, ua::MAGENTA, true);
             kresp.hint(format!("Niveau envoyé vers {label} : glisse vers le haut ou le bas · double-clic : 0 dB"));
             let tx = kr.right() + kgap;
             let nr = Rect::from_min_max(pos2(tx, cy - 19.5), pos2(tx + dw + dgap - 7.0, cy - 4.5));
@@ -1219,7 +1313,11 @@ impl App {
                     ui.close();
                 }
             });
-            ua::lcd(&p, Rect::from_min_size(pos2(tx, cy - 2.5), vec2(dw, 22.0)), &ua::db_text(db), ua::LCD, if small { 13.0 } else { 14.0 }, false);
+            let (typed, lresp) = ua::db_lcd(ui, Rect::from_min_size(pos2(tx, cy - 2.5), vec2(dw, 22.0)), egui::Id::unique(("baie_send_db", id, j)), &mut v, Course::Fader, (ua::LCD, if small { 13.0 } else { 14.0 }, false));
+            lresp.hint(format!("Niveau envoyé vers {label}, en chiffres · clic : écrire la valeur"));
+            if ch || typed {
+                self.rack.set_gain(Gain::Send(id, *o), v);
+            }
             x += step;
         }
         if shown < cfg.outs.len() {
@@ -1233,25 +1331,19 @@ impl App {
         let (vw, pw) = if small { (78.0, 50.0) } else { (86.0, 56.0) };
         p.text(pos2(left, y + 12.0), Align2::LEFT_CENTER, "VOLUME", caps(13.0), ua::INK_D);
         let vr = Rect::from_min_size(pos2(left + lw, y), vec2(vw, 24.0));
-        let (mut changed, vresp) = ua::drag_lcd(ui, vr, egui::Id::unique(("baie_vol", id)), &mut self.rack.session.racks[k].out_gain_db, -60.0, 12.0, ua::LCD, 14.0);
-        if vresp.double_clicked() {
-            self.rack.session.racks[k].out_gain_db = 0.0;
-            changed = true;
-        }
-        const VOL_HINT: &str = "Volume du rack : glisse, ou molette · double-clic : 0 dB";
-        vresp.hint(VOL_HINT);
+        let mut vol = cfg.out_gain_db;
+        let (typed, vresp) = ua::db_lcd(ui, vr, egui::Id::unique(("baie_vol", id)), &mut vol, Course::Fader, (ua::LCD, 14.0, false));
+        vresp.hint("Volume du rack, en chiffres · clic : écrire la valeur");
         let room = right - pw - 8.0 - 14.0 - (vr.right() + 14.0);
         let fw = (room * if small { 0.56 } else { 0.54 }).round();
         let fr = Rect::from_min_size(pos2(vr.right() + 14.0, y), vec2(fw, ua::HFADER_H));
-        let (ch, fresp) = ua::hfader(ui, fr, egui::Id::unique(("baie_fader", id)), &mut self.rack.session.racks[k].out_gain_db);
-        changed |= ch;
-        fresp.hint(VOL_HINT);
+        let (ch, fresp) = ua::hfader(ui, fr, egui::Id::unique(("baie_fader", id)), &mut vol);
+        fresp.hint("Volume du rack : glisse, ou molette · double-clic : 0 dB");
         let bars = Rect::from_min_size(pos2(fr.right() + 14.0, y), vec2(room - fw, 23.0));
         self.baie_levels(ui, "baie_outmeter", id, 2, bars, Rect::from_min_size(pos2(right - pw, y), vec2(pw, 26.0)), "Sortie du rack, après le volume, gauche et droite, et sa crête");
         ua::level_scale(&p, bars.left() + 2.0, y + 36.0, bars.width() - 4.0, 13.0);
-        if changed {
-            self.rack.apply_rack_controls(k);
-            self.rack.mark_dirty();
+        if ch || typed {
+            self.rack.set_gain(Gain::Rack(id), vol);
         }
     }
 
@@ -1270,7 +1362,7 @@ impl App {
         let n = self.rack.chains[k].places().len();
         let Some(j) = self.sel_place() else {
             heading(&p, line(y, 22.0), "UNITÉ CHOISIE", "");
-            let g = p.layout("Le rack est vide. Monte un plugin depuis la bibliothèque\u{a0}: double-clic, ou glisse-le sur le rack.".to_string(), regular(15.0), ua::SCALE_INK, w);
+            let g = p.layout("Le rack est vide. Ajoute un plugin de la bibliothèque\u{a0}: double-clic, ou glisse-le sur le rack.".to_string(), regular(15.0), ua::SCALE_INK, w);
             p.galley(pos2(x0, y + 32.0), g, ua::SCALE_INK);
             return;
         };
@@ -1293,7 +1385,7 @@ impl App {
         y += 22.0;
         let (ns, nh, ss) = if small { (26.0, 32.0, 14.0) } else { (32.0, 40.0, 15.0) };
         let nf = FontId::new(ns, strong());
-        p.text(line(y, nh).left_center(), Align2::LEFT_CENTER, fit(&p, &entry.name, &nf, w), nf, WHITE_INK);
+        p.text(line(y, nh).left_center(), Align2::LEFT_CENTER, fit(&p, &entry.name, &nf, w), nf, ua::LIT);
         y += nh;
         let sub = format!("{} · VST3 · {}", if entry.vendor.is_empty() { "Éditeur inconnu" } else { &entry.vendor }, family(&entry.sub_categories, &entry.name).1);
         p.text(line(y, 20.0).left_center(), Align2::LEFT_CENTER, fit(&p, &sub, &regular(ss), w), regular(ss), ua::SCALE_INK);
@@ -1305,13 +1397,13 @@ impl App {
         let half = (w - 6.0) / 2.0;
         let up = Rect::from_min_size(mv.min, vec2(half, bh));
         let down = Rect::from_min_size(pos2(up.right() + 6.0, mv.top()), vec2(half, bh));
-        if dark_button(ui, up, egui::Id::unique(("baie_up", uid)), "MONTER", j > 0, 13.0).hint("Monter ce plugin d'un cran dans la chaîne").clicked() && j > 0 {
+        if dark_button(ui, up, egui::Id::unique(("baie_up", uid)), "MONTER", j > 0, 13.0).hint(if j > 0 { "Monter ce plugin d'un cran dans la chaîne" } else { "Il est déjà en haut de la chaîne" }).clicked() && j > 0 {
             actions.push(Action::MoveTo(k, uid, j - 1));
         }
-        if dark_button(ui, down, egui::Id::unique(("baie_down", uid)), "DESCENDRE", j + 1 < n, 13.0).hint("Descendre ce plugin d'un cran dans la chaîne").clicked() && j + 1 < n {
+        if dark_button(ui, down, egui::Id::unique(("baie_down", uid)), "DESCENDRE", j + 1 < n, 13.0).hint(if j + 1 < n { "Descendre ce plugin d'un cran dans la chaîne" } else { "Il est déjà en bas de la chaîne" }).clicked() && j + 1 < n {
             actions.push(Action::MoveTo(k, uid, j + 1));
         }
-        if ua::button_ink(ui, rm, egui::Id::unique(("baie_rm", uid)), "RETIRER DU RACK", REMOVE_DARK, 13.0).hint("Retirer ce plugin du rack (une confirmation est demandée)").clicked() {
+        if ua::button_ink(ui, rm, egui::Id::unique(("baie_rm", uid)), "RETIRER DU RACK…", ua::REMOVE_INK, 13.0).hint("Retirer ce plugin du rack (une confirmation est demandée)").clicked() {
             self.confirm_remove = Some((self.rack.chains[k].id, uid));
         }
         if !loaded {
@@ -1326,23 +1418,21 @@ impl App {
         // Mélange.
         let mp = line(y, if small { 72.0 } else { 88.0 });
         ua::anthracite(&p, mp);
-        ua::round_off(&p, mp, 4.0, hex(0x25272A));
+        ua::round_off(&p, mp, 4.0, ua::RAISED);
         let ks = if small { 52.0 } else { 66.0 };
         let kr = Rect::from_min_size(pos2(mp.left() + if small { 14.0 } else { 16.0 }, mp.center().y - ks / 2.0), vec2(ks, ks));
         let mut t = mix;
-        let (ch, kresp) = ua::knob(ui, kr.expand(6.0), egui::Id::unique(("baie_mix", uid)), &mut t, 0.0, ua::CYAN, true, 0.01);
+        let (ch, kresp) = ua::knob(ui, kr.expand(6.0), egui::Id::unique(("baie_mix", uid)), &mut t, 0.0, ua::CYAN, true, (0.01, 1.0));
+        ua::say_value(ui, kresp.id, format!("{} %", (t * 100.0).round() as i32));
         if ch {
-            self.rack.set_plugin_mix(uid, (t * 100.0).round() / 100.0);
-        }
-        if kresp.double_clicked() {
-            self.rack.set_plugin_mix(uid, 1.0);
+            self.rack.set_gain(Gain::Mix(uid), (t * 100.0).round() / 100.0);
         }
         kresp.hint("Mélange : à fond = 100 % traité · glisse vers le haut ou le bas, ou molette · double-clic : à fond");
         let tx = kr.right() + if small { 16.0 } else { 20.0 };
         let (vs, dy) = if small { (28.0, 16.0) } else { (34.0, 19.0) };
-        p.text(pos2(tx, mp.center().y - dy), Align2::LEFT_CENTER, "MÉLANGE", caps(13.0), hex(0xF1F2F3));
+        p.text(pos2(tx, mp.center().y - dy), Align2::LEFT_CENTER, "MÉLANGE", caps(13.0), ua::TITLE);
         p.text(pos2(tx, mp.center().y + 9.0), Align2::LEFT_CENTER, format!("{} %", (mix * 100.0).round() as i32), caps(vs), CYAN_INK);
-        for (t, dy) in [("À fond =", -8.5), ("100 % traité", 8.5)] {
+        for (t, dy) in [("0 % : son direct", -8.5), ("100 % : traité", 8.5)] {
             p.text(pos2(mp.right() - 10.0, mp.center().y + dy), Align2::RIGHT_CENTER, t, regular(13.0), ua::SCALE_INK);
         }
         y = mp.bottom() + 8.0;
@@ -1389,19 +1479,19 @@ impl App {
         y += 26.0;
         let unit = (w - 10.0) / 3.1;
         let mut sx = x0;
-        for (q, (a, b, weight)) in [("RÉGLAGES", "+ BYPASS", 1.1), ("BYPASS", "SEUL", 1.0), ("PROTÉGÉ", "", 1.0)].into_iter().enumerate() {
+        for (q, (a, b, weight)) in [("RÉGLAGES", "+ BYPASS", 1.1), ("BYPASS", "SEUL", 1.0), ("PROTÉGÉ", "PARTOUT", 1.0)].into_iter().enumerate() {
             let br = Rect::from_min_size(pos2(sx, y), vec2(unit * weight, seg_h));
             sx = br.right() + 5.0;
             let sel = current == q;
             let hint = match q {
-                0 => "Chaque scène rappelle ses réglages et son état (allumé ou en bypass)",
-                1 => "Les scènes allument ce plugin ou le mettent en bypass, sans toucher à ses réglages",
+                0 => "Toutes les scènes rappellent ses réglages et son état (allumé ou en bypass)",
+                1 => "Toutes les scènes l'allument ou le mettent en bypass, sans toucher à ses réglages",
                 _ => "Aucune scène ne touche ce plugin, même les prochaines (pratique pour un limiteur de sortie)",
             };
             let name = if b.is_empty() { a.to_string() } else { format!("{a} {b}") };
             let resp = ua::button(ui, br, egui::Id::unique(("baie_scope", q, uid)), Label::Text(""), sel.then_some(LIT), LIT_INK, true, 13.0);
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, sel, &name));
-            let ink = if sel { LIT_INK } else { hex(0xF1F2F3) };
+            let ink = if sel { LIT_INK } else { ua::TITLE };
             if b.is_empty() {
                 p.text(br.center(), Align2::CENTER_CENTER, a, caps(13.0), ink);
             } else {
@@ -1411,13 +1501,7 @@ impl App {
             if resp.hint(hint).clicked() && !sel {
                 match q {
                     2 => actions.push(Action::SetSafe(uid, true)),
-                    _ => {
-                        if safe {
-                            actions.push(Action::SetSafe(uid, false));
-                        }
-                        let sc = if q == 0 { Scope::Full } else { Scope::BypassOnly };
-                        actions.extend((0..snaps.len()).map(|s| Action::SetScope(s, uid, sc)));
-                    }
+                    _ => actions.push(Action::SetScopeAll(uid, if q == 0 { Scope::Full } else { Scope::BypassOnly })),
                 }
             }
         }
@@ -1484,15 +1568,15 @@ impl App {
                         resp.scroll_to_me(None);
                     }
                     if cur {
-                        p.rect_filled(rr, 4.0, hex(0x3A3D42));
+                        p.rect_filled(rr, 4.0, ua::EDGE);
                     } else if resp.hovered() {
-                        p.rect_filled(rr, 4.0, hex(0x2E3034));
+                        p.rect_filled(rr, 4.0, ua::RULE);
                     }
                     let cy = rr.center().y;
                     let num = p.text(pos2(rr.left() + 8.0, cy), Align2::LEFT_CENTER, (s + 1).to_string(), caps(14.0), if cur { ua::YELLOW } else { ua::SCALE_INK });
                     let (txt, lit) = state(e);
                     let sx = rr.right() - 10.0 - st_w;
-                    p.text(pos2(sx, cy), Align2::LEFT_CENTER, txt, sf.clone(), if lit { hex(0xF1F2F3) } else { ua::SCALE_INK });
+                    p.text(pos2(sx, cy), Align2::LEFT_CENTER, txt, sf.clone(), if lit { ua::TITLE } else { ua::SCALE_INK });
                     let lc = pos2(sx - 14.0, cy);
                     if !lit {
                         ua::led_off(p, lc, 3.5);
@@ -1503,7 +1587,7 @@ impl App {
                     }
                     let nx = (rr.left() + 32.0).max(num.right() + 8.0);
                     let nf = FontId::new(15.0, strong());
-                    p.text(pos2(nx, cy), Align2::LEFT_CENTER, fit(p, sname, &nf, lc.x - 12.0 - nx), nf, WHITE_INK);
+                    p.text(pos2(nx, cy), Align2::LEFT_CENTER, fit(p, sname, &nf, lc.x - 12.0 - nx), nf, ua::LIT);
                     if resp.hint(format!("Scène {} « {sname} » : {} · clic : modifier la scène", s + 1, txt.to_lowercase())).clicked() {
                         actions.push(Action::EditScene(s));
                     }
@@ -1518,9 +1602,9 @@ impl App {
 /// Pourquoi un plugin n'est pas chargé, et ce qui est gardé.
 fn missing_note(aside: bool) -> &'static str {
     if aside {
-        "Rack Live ne l'a pas chargé cette fois : il a planté, ou refusé de s'ouvrir. Il réessaiera au prochain lancement. Sa place et ses réglages sont gardés."
+        "Rack Live ne l'a pas chargé cette fois : il a planté, ou refusé de s'ouvrir. Sa place et ses réglages sont gardés : clique sur RÉESSAYER, ou attends le prochain lancement."
     } else {
-        "Pas installé sur cet ordinateur. Sa place et ses réglages sont gardés : installe-le, puis clique sur NOUVEAUX dans la bibliothèque."
+        "Pas installé sur cet ordinateur. Sa place et ses réglages sont gardés : installe-le, puis clique sur ACTUALISER dans la bibliothèque."
     }
 }
 
@@ -1548,7 +1632,7 @@ mod tests {
         for (inner, small) in [(906.0, false), (630.0, true), (550.0, true), (490.0, true)] {
             let (row, gap, view) = list_fit(inner, 16, small, true);
             assert!(view >= 5.0 * (row + gap) - gap, "au moins cinq racks : {view}");
-            assert!(inner - LIST_TOP - view - list_gap(small) >= 32.0 + 40.0 + 36.0 + 3.0 * 32.0, "trois familles");
+            assert!(inner - LIST_TOP - view - list_gap(small) >= 32.0 + 40.0 + 36.0 + if small { 4.0 } else { 3.0 } * 32.0, "au moins trois familles, quatre dans une petite fenêtre");
             assert!(((view + gap) % (row + gap)).abs() < 0.01, "des lignes entières");
         }
         assert_eq!(list_fit(630.0, 8, true, false).0, 64.0, "sans la bibliothèque, les lignes s'aèrent");
@@ -1581,5 +1665,18 @@ mod tests {
     #[test]
     fn plugins_are_counted_in_words() {
         assert_eq!([plugins_text(0), plugins_text(1), plugins_text(5)], ["vide", "1 plugin", "5 plugins"]);
+    }
+
+    #[test]
+    fn the_library_groups_and_searches() {
+        let c = |name: &str, vendor: &str, sub: &str| ClassEntry { name: name.into(), vendor: vendor.into(), sub_categories: sub.into(), ..crate::vst::essai::gain() };
+        let all = [c("Pro-Q 3", "FabFilter", "Fx|EQ"), c("alpha EQ", "Zed", "Fx|EQ"), c("Pro-R", "FabFilter", "Fx|Reverb"), c("Rien", "", "Fx|EQ")];
+        let read = |l: &[Family]| l.iter().map(|g| (g.key.clone(), g.plugins.iter().map(|p| p.name.clone()).collect::<Vec<_>>())).collect::<Vec<_>>();
+        let by_type = library(&all, "", false);
+        assert_eq!(by_type.len(), 2);
+        assert!(by_type.iter().any(|g| g.plugins.iter().map(|p| p.name.as_str()).eq(["alpha EQ", "Pro-Q 3", "Rien"])), "par nom, sans tenir compte des majuscules : {:?}", read(&by_type));
+        assert_eq!(read(&library(&all, "fab", true)), [("FabFilter".to_string(), vec!["Pro-Q 3".to_string(), "Pro-R".to_string()])]);
+        assert_eq!(read(&library(&all, "", true)).iter().map(|g| g.0.as_str()).collect::<Vec<_>>(), ["FabFilter", "Zed", "Éditeur inconnu"]);
+        assert!(library(&all, "introuvable", false).is_empty());
     }
 }

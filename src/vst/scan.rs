@@ -61,6 +61,29 @@ impl PluginCache {
     }
 }
 
+/// Pourquoi un fichier est ignoré, dit simplement ; le détail technique reste dans l'analyse.
+pub fn plain_reason(why: &str) -> String {
+    let has = |t: &str| why.contains(t);
+    let t = if has("planté") {
+        "Il plante dès qu'on l'ouvre : réinstalle-le, ou mets-le à jour"
+    } else if has("os error 193") {
+        "Il est en 32 bits : il faut sa version 64 bits"
+    } else if has("os error 126") || has("os error 127") {
+        "Il manque un composant dont il a besoin : réinstalle-le"
+    } else if has("GetPluginFactory") {
+        "Ce n'est pas un plugin VST3"
+    } else if has("aucun binaire") {
+        "Pas de version pour cet ordinateur dans ce fichier"
+    } else if has("LoadLibrary") || has("dlopen") || has("ModuleEntry") || has("fabrique") || has("chargement de") {
+        "Il ne s'ouvre pas : réinstalle-le, ou mets-le à jour"
+    } else if let Some(s) = why.strip_prefix("délai dépassé (") {
+        return format!("Il n'a pas répondu en {} : il attend peut-être sa licence. Ouvre-le une fois dans un autre logiciel, puis TOUT RÉANALYSER", s.trim_end_matches(')'));
+    } else {
+        why
+    };
+    t.to_string()
+}
+
 /// Dossiers VST3 standards du système, plus ceux ajoutés par l'utilisateur.
 pub fn search_paths(extra: &[PathBuf]) -> Vec<PathBuf> {
     let mut v = Vec::new();
@@ -516,5 +539,26 @@ mod tests {
         assert_eq!(c[0].cid, "0123456789ABCDEF0123456789ABCDEF");
         assert_eq!(c[0].sub_categories, "Fx|Dynamics");
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+}
+
+#[cfg(test)]
+mod raisons {
+    use super::plain_reason;
+
+    #[test]
+    fn an_ignored_file_says_why_in_plain_words() {
+        for (technique, simple) in [
+            ("le plugin a planté pendant l'analyse (code Some(81945))", "Il plante dès qu'on l'ouvre : réinstalle-le, ou mets-le à jour"),
+            ("chargement de C:\\x.vst3: LoadLibraryExW failed: %1 n'est pas une application Win32 valide. (os error 193)", "Il est en 32 bits : il faut sa version 64 bits"),
+            ("chargement de C:\\x.vst3: LoadLibraryExW failed: Le module spécifié est introuvable. (os error 126)", "Il manque un composant dont il a besoin : réinstalle-le"),
+            ("chargement de C:\\x.vst3: LoadLibraryExW failed", "Il ne s'ouvre pas : réinstalle-le, ou mets-le à jour"),
+            ("aucun binaire compatible dans C:\\x.vst3", "Pas de version pour cet ordinateur dans ce fichier"),
+            ("chargement de x: GetPluginFactory introuvable : ce n'est pas un plugin VST3", "Ce n'est pas un plugin VST3"),
+            ("délai dépassé (20 s)", "Il n'a pas répondu en 20 s : il attend peut-être sa licence. Ouvre-le une fois dans un autre logiciel, puis TOUT RÉANALYSER"),
+        ] {
+            assert_eq!(plain_reason(technique), simple, "{technique}");
+        }
+        assert_eq!(plain_reason("aucun effet audio"), "aucun effet audio", "le reste est déjà lisible");
     }
 }

@@ -190,6 +190,9 @@ pub struct RackConfig {
     /// Niveau envoyé vers chaque sortie (dB), quand il n'est pas à 0 dB.
     #[serde(default)]
     pub out_levels: Vec<(OutPair, f32)>,
+    /// Niveau des sorties débranchées depuis l'ouverture : rebranchée, une sortie le retrouve.
+    #[serde(skip)]
+    pub past_levels: Vec<(OutPair, f32)>,
 }
 
 fn twelve() -> usize {
@@ -198,6 +201,9 @@ fn twelve() -> usize {
 
 /// Entrée d'un rack qui n'en a pas : il ne reçoit aucun son (racks vides de base).
 pub const NO_INPUT: usize = usize::MAX;
+
+/// Tailles de texte proposées dans Réglages.
+pub const TEXT_SIZES: [f32; 3] = [1.0, 1.15, 1.3];
 
 /// Raccourcis du nombre de racks proposés dans Réglages (« − » et « + » donnent tous les autres).
 pub const RACK_CHOICES: [usize; 6] = [2, 4, 8, 16, 24, 32];
@@ -234,6 +240,29 @@ impl RackConfig {
             units: 12,
             invert: false,
             out_levels: Vec::new(),
+            past_levels: Vec::new(),
+        }
+    }
+
+    /// Le rack sans ses plugins : ce que les pages affichent, sans copier leurs réglages à chaque image.
+    pub fn face(&self) -> RackConfig {
+        RackConfig {
+            id: self.id,
+            name: self.name.clone(),
+            color: self.color,
+            in_l: self.in_l,
+            in_r: self.in_r,
+            outs: self.outs.clone(),
+            in_gain_db: self.in_gain_db,
+            out_gain_db: self.out_gain_db,
+            on: self.on,
+            mute: self.mute,
+            solo: self.solo,
+            slots: Vec::new(),
+            units: self.units,
+            invert: self.invert,
+            out_levels: self.out_levels.clone(),
+            past_levels: self.past_levels.clone(),
         }
     }
 
@@ -243,13 +272,21 @@ impl RackConfig {
     }
 
     /// Change les sorties du rack. Une sortie qui passe de stéréo à mono (ou l'inverse) garde le
-    /// niveau envoyé : pas de saut de volume.
+    /// niveau envoyé ; une sortie débranchée puis rebranchée le retrouve : pas de saut de volume.
     pub fn set_outs(&mut self, outs: Vec<OutPair>) {
         let carried: Vec<(OutPair, f32)> = outs
             .iter()
             .filter(|o| !self.outs.contains(o))
-            .filter_map(|o| self.outs.iter().filter(|x| x.overlaps(o)).map(|x| self.out_db(x)).reduce(f32::min).map(|db| (*o, db)))
+            .filter_map(|o| {
+                let near = self.outs.iter().filter(|x| x.overlaps(o)).map(|x| self.out_db(x)).reduce(f32::min);
+                near.or_else(|| self.past_levels.iter().find(|(p, _)| p == o).map(|(_, d)| *d)).map(|db| (*o, db))
+            })
             .collect();
+        for o in self.outs.iter().filter(|o| !outs.contains(o)) {
+            let db = self.out_db(o);
+            self.past_levels.retain(|(p, _)| p != o);
+            self.past_levels.push((*o, db));
+        }
         self.outs = outs;
         for (o, db) in carried {
             self.set_out_db(o, db);
@@ -313,6 +350,9 @@ pub struct Session {
     /// Volume et coupure de chaque sortie réglée (les autres sont à 0 dB).
     #[serde(default)]
     pub outputs: Vec<OutputLevel>,
+    /// Taille du texte : 100, 115 ou 130 % (rang dans `TEXT_SIZES`).
+    #[serde(default)]
+    pub text_size: usize,
     /// Haut de la Console.
     #[serde(default)]
     pub console_top: ConsoleTop,
@@ -399,6 +439,7 @@ impl Default for Session {
             midi_bindings: Vec::new(),
             master_db: 0.0,
             outputs: Vec::new(),
+            text_size: 0,
             console_top: ConsoleTop::Etat,
             console_show: show_all(),
             rack_show: show_all(),
@@ -645,6 +686,19 @@ mod tests {
         assert_eq!((r.out_db(&m5), r.out_db(&p12), r.out_levels.len()), (-10.0, -3.0, 2));
         r.set_outs(vec![p12]);
         assert_eq!(r.out_levels, vec![(p12, -3.0)]);
+    }
+
+    #[test]
+    fn the_face_of_a_rack_is_everything_but_its_plugins() {
+        use super::*;
+        let e: ClassEntry = ClassEntry { path: "gain.vst3".into(), cid: "1".into(), name: "Gain".into(), vendor: String::new(), category: String::new(), sub_categories: String::new(), version: String::new() };
+        let mut r = RackConfig::new(7, "Voix".into(), 3, (2, 3), vec![OutPair { l: 0, r: 1 }]);
+        r.set_out_db(OutPair { l: 0, r: 1 }, -6.0);
+        (r.in_gain_db, r.out_gain_db, r.on, r.mute, r.solo, r.units, r.invert) = (1.5, -2.5, false, true, true, 24, true);
+        r.slots.push(SlotConfig { uid: 1, entry: e, bypass: true, comp: "x".repeat(1000), ctrl: String::new(), mix: 0.5 });
+        let mut all = r.clone();
+        all.slots.clear();
+        assert_eq!(serde_json::to_string(&r.face()).unwrap(), serde_json::to_string(&all).unwrap());
     }
 
     #[test]

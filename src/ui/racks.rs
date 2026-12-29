@@ -1,9 +1,9 @@
 //! Plusieurs racks : outils communs (durées, couleurs, canaux) et menu d'un rack.
 
 
-use eframe::egui::{self, vec2, Color32, FontId, Frame, Margin, RichText, Sense, Stroke};
+use eframe::egui::{self, vec2, Rect, Color32, FontId, Frame, Margin, RichText, Sense, Stroke};
 
-use super::{Action, App};
+use super::{Action, App, View};
 use crate::control::Target;
 use crate::rack::{pair_label, Place, RACK_COLORS};
 use crate::ui::theme::*;
@@ -18,7 +18,7 @@ pub(super) fn ms(samples: u32, sr: f32) -> String {
 /// Raccourcit un texte pour qu'il tienne dans `max_w`.
 pub(super) fn fit(p: &egui::Painter, text: &str, font: &FontId, max_w: f32) -> String {
     let mut shown = text.to_string();
-    while shown.chars().count() > 1 && p.layout_no_wrap(shown.clone(), font.clone(), INK).size().x > max_w {
+    while shown.chars().count() > 1 && p.layout_no_wrap(shown.clone(), font.clone(), TEXT).size().x > max_w {
         if shown.ends_with('…') {
             shown.pop();
         }
@@ -63,19 +63,26 @@ impl App {
     // -----------------------------------------------------------------------
     /// Menu d'un rack (clic droit sur son onglet ou sa carte).
     pub(super) fn rack_menu(&mut self, ui: &mut egui::Ui, k: usize, actions: &mut Vec<Action>) {
-        let cfg = self.rack.session.racks[k].clone();
+        let cfg = self.rack.session.racks[k].face();
         let n = self.rack.chains.len();
         let id = self.rack.chains[k].id;
         if ui.button("Renommer").clicked() {
-            // Le nom se tape dans l'en-tête de la page Rack.
+            // Le nom se tape sur place : au pied de sa tranche, ou dans l'en-tête de la page Rack.
             self.renaming_rack = Some((k, cfg.name.clone()));
-            actions.push(Action::SelectRack(k));
+            if self.view == View::Overview {
+                self.rack.set_current(k);
+            } else {
+                actions.push(Action::SelectRack(k));
+            }
             ui.close();
         }
         ui.menu_button("Couleur", |ui| {
             for c in 0..RACK_COLORS {
-                let label = RichText::new(format!("■  {}", RACK_COLOR_NAMES[c])).color(rack_color(c));
-                if ui.selectable_label(cfg.color == c, label).clicked() {
+                // La place de la pastille, dessinée ensuite.
+                let resp = ui.selectable_label(cfg.color == c, format!("        {}", RACK_COLOR_NAMES[c]));
+                let dot = Rect::from_center_size(resp.rect.left_center() + vec2(20.0, 0.0), vec2(14.0, 14.0));
+                ui.painter().rect_filled(dot, 3.0, rack_color(c));
+                if resp.clicked() {
                     self.rack.set_rack_color(k, c);
                     ui.close();
                 }
@@ -94,7 +101,7 @@ impl App {
             actions.push(Action::Learn(Target::RackOn(id)));
             ui.close();
         }
-        if ui.button("Apprendre une commande MIDI : couper").clicked() {
+        if ui.button("Apprendre une commande MIDI : muet").clicked() {
             actions.push(Action::Learn(Target::RackMute(id)));
             ui.close();
         }
@@ -112,7 +119,7 @@ impl App {
             ui.close();
         }
         ui.separator();
-        if ui.add_enabled(n > 1, egui::Button::new(RichText::new("Retirer le rack").color(LED_RED))).clicked() {
+        if ui.add_enabled(n > 1, egui::Button::new(RichText::new("Retirer le rack…").color(super::scenes::REMOVE_INK))).clicked() {
             self.confirm_remove_rack = Some(k);
             ui.close();
         }
@@ -126,15 +133,41 @@ impl App {
         }
         let name = self.rack.session.racks[k].name.clone();
         let n = self.rack.chains[k].places().len();
-        let texte = match n {
-            0 => "Le rack est vide : rien d'autre ne change.".to_string(),
-            1 => "Son plugin part avec lui : ses réglages seront perdus.".to_string(),
-            _ => format!("Ses {n} plugins partent avec lui : leurs réglages seront perdus."),
-        };
+        let texte = leaves_with(n, self.rack.midi_of_rack(k));
         match ua_confirm(ctx, "rack", &format!("Retirer « {name} » ?"), &texte, "RETIRER LE RACK") {
             Some(true) => actions.push(Action::RemoveRack(k)),
             Some(false) => self.confirm_remove_rack = None,
             None => {}
+        }
+    }
+
+    /// Le signal de test remplace les entrées de tous les racks : pendant que l'audio tourne, on demande.
+    pub(super) fn confirm_test_tone(&mut self, ctx: &egui::Context) {
+        if !self.confirm_tone {
+            return;
+        }
+        let ask = Ask { titre: "Lancer le signal de test ?", texte: "Un son continu à 440 Hz remplace les entrées, dans tous les racks à la fois. Tout le monde l'entendra.", oui: "LANCER LE TEST", lit: ua::AMBER };
+        if let Some(yes) = ua_confirm_with(ctx, "tone", &ask) {
+            self.confirm_tone = false;
+            if yes {
+                self.rack.engine.controls.test_tone.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Arrêter l'audio fait taire tout ce qui passe par Rack Live : on demande.
+    pub(super) fn confirm_audio_stop(&mut self, ctx: &egui::Context) {
+        // Arrêté tout seul entre-temps : plus rien à demander.
+        self.confirm_stop &= self.rack.engine.is_running();
+        if !self.confirm_stop {
+            return;
+        }
+        let ask = Ask { titre: "Arrêter l'audio ?", texte: "Plus rien ne sortira de Rack Live, et l'audio ne redémarrera pas tout seul, même au prochain lancement.", oui: "ARRÊTER L'AUDIO", lit: ua::RED };
+        if let Some(yes) = ua_confirm_with(ctx, "stop", &ask) {
+            self.confirm_stop = false;
+            if yes {
+                self.stop_audio();
+            }
         }
     }
 
@@ -151,11 +184,11 @@ impl App {
         };
         let ch = &self.rack.chains[k];
         let (name, texte, action) = match place {
-            Place::Plugin(i) => (ch.plugins[i].entry.name.clone(), "Ses réglages seront perdus.", Action::Remove(k, i)),
-            Place::Missing(j) => (ch.missing(j).entry.name.clone(), "Sa place et ses réglages, gardés jusqu'ici, seront perdus.", Action::RemoveMissing(k, uid)),
+            Place::Plugin(i) => (ch.plugins[i].entry.name.clone(), format!("Il ne traitera plus le son. {}+Z le remet, réglages compris.", super::CTRL), Action::Remove(k, i)),
+            Place::Missing(j) => (ch.missing(j).entry.name.clone(), format!("Sa place et ses réglages ne seront plus gardés. {}+Z les remet.", super::CTRL), Action::RemoveMissing(k, uid)),
         };
         let rack = self.rack.session.racks[k].name.clone();
-        match ua_confirm(ctx, "plugin", &format!("Retirer {name} de « {rack} » ?"), texte, "RETIRER") {
+        match ua_confirm(ctx, "plugin", &format!("Retirer {name} de « {rack} » ?"), &texte, "RETIRER LE PLUGIN") {
             Some(true) => {
                 actions.push(action);
                 if self.unit_sel == Some(uid) {
@@ -168,6 +201,39 @@ impl App {
     }
 }
 
+/// Ce qui part avec un rack : ses plugins, ses commandes MIDI.
+fn leaves_with(plugins: usize, midi: usize) -> String {
+    let some = |n: usize, one: &str, many: &str| match n {
+        0 => None,
+        1 => Some(one.to_string()),
+        _ => Some(format!("ses {n} {many}")),
+    };
+    let what: Vec<String> = [some(plugins, "son plugin", "plugins"), some(midi, "sa commande MIDI", "commandes MIDI")].into_iter().flatten().collect();
+    if what.is_empty() {
+        return "Le rack est vide : rien d'autre ne change.".into();
+    }
+    let t = what.join(" et ");
+    let mut c = t.chars();
+    let t: String = c.next().into_iter().flat_map(char::to_uppercase).chain(c).collect();
+    let many = what.len() > 1 || plugins + midi > 1;
+    format!("{t} {} avec lui. {}+Z remet tout, réglages compris.", if many { "partent" } else { "part" }, super::CTRL)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::leaves_with;
+
+    #[test]
+    fn removing_a_rack_says_what_leaves_with_it() {
+        assert_eq!(leaves_with(0, 0), "Le rack est vide : rien d'autre ne change.");
+        assert!(leaves_with(1, 0).starts_with("Son plugin part avec lui."));
+        assert!(leaves_with(5, 0).starts_with("Ses 5 plugins partent avec lui."));
+        assert!(leaves_with(5, 2).starts_with("Ses 5 plugins et ses 2 commandes MIDI partent avec lui."));
+        assert!(leaves_with(0, 1).starts_with("Sa commande MIDI part avec lui."));
+        assert!(leaves_with(1, 1).starts_with("Son plugin et sa commande MIDI partent avec lui."));
+    }
+}
+
 /// Une question avant un geste sans retour : titre, phrase, et le bouton qui le fait.
 pub(super) struct Ask<'a> {
     pub(super) titre: &'a str,
@@ -177,46 +243,43 @@ pub(super) struct Ask<'a> {
     pub(super) lit: Color32,
 }
 
-/// Tailles de la fenêtre : largeur, titre, phrase, boutons (hauteur, largeur, texte), et leur encre allumée.
-struct AskLook {
-    w: f32,
-    title: f32,
-    text: f32,
-    button: egui::Vec2,
-    label: f32,
-    ink: Color32,
-}
-
-/// Confirmation de la page Scènes.
-pub(super) fn ua_confirm_with(ctx: &egui::Context, id: &str, ask: &Ask) -> Option<bool> {
-    confirm_window(ctx, id, ask, &AskLook { w: 512.0, title: 22.0, text: 17.0, button: vec2(150.0, 38.0), label: 14.0, ink: ua::INK })
-}
-
 /// Confirmation avant de retirer un rack ou un plugin : bouton rouge.
 fn ua_confirm(ctx: &egui::Context, id: &str, titre: &str, texte: &str, oui: &str) -> Option<bool> {
-    confirm_window(ctx, id, &Ask { titre, texte, oui, lit: ua::RED }, &AskLook { w: 440.0, title: 20.0, text: 14.0, button: vec2(130.0, 34.0), label: 12.0, ink: Color32::WHITE })
+    ua_confirm_with(ctx, id, &Ask { titre, texte, oui, lit: ua::RED })
 }
 
 /// Fenêtre de confirmation façon console : titre, phrase, le bouton du geste et Annuler.
 /// `Some(true)` : confirmé ; `Some(false)` : annulé (Annuler, Échap ou clic à côté) ; `None` : encore ouverte.
-fn confirm_window(ctx: &egui::Context, id: &str, ask: &Ask, z: &AskLook) -> Option<bool> {
-    let cadre = Frame::NONE.fill(ua::hex(0x232528)).stroke(Stroke::new(1.0, ua::hex(0x3A3D42))).corner_radius(8).inner_margin(Margin::same(22));
+pub(super) fn ua_confirm_with(ctx: &egui::Context, id: &str, ask: &Ask) -> Option<bool> {
+    let button = vec2(150.0, 38.0);
+    let cadre = Frame::NONE.fill(ua::TILE).stroke(Stroke::new(1.0, ua::EDGE)).corner_radius(8).inner_margin(Margin::same(22));
     let mut res = None;
     let rep = egui::Modal::new(egui::Id::unique(("ua_confirm", id))).frame(cadre).show(ctx, |ui| {
-        ui.set_width(z.w);
+        ui.set_width(512.0);
         ui.spacing_mut().item_spacing.y = 8.0;
-        ui.label(RichText::new(ask.titre).font(FontId::new(z.title, strong())).color(ua::INK_D));
-        ui.label(RichText::new(ask.texte).font(regular(z.text)).color(ua::hex(0xC9CBCF)));
+        ui.label(RichText::new(ask.titre).font(FontId::new(22.0, strong())).color(ua::INK_D));
+        ui.label(RichText::new(ask.texte).font(regular(17.0)).color(ua::PALE));
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            let w = ui.painter().layout_no_wrap(ask.oui.to_string(), ua::caps(z.label), Color32::WHITE).size().x + 44.0;
-            let (a, _) = ui.allocate_exact_size(vec2(w.max(z.button.x), z.button.y), Sense::hover());
-            if ua::button(ui, a, egui::Id::unique(("ua_confirm_oui", id)), Label::Text(ask.oui), Some(ask.lit), z.ink, true, z.label).clicked() {
+            let w = ui.painter().layout_no_wrap(ask.oui.to_string(), ua::caps(14.0), Color32::WHITE).size().x + 44.0;
+            let (a, _) = ui.allocate_exact_size(vec2(w.max(button.x), button.y), Sense::hover());
+            let yes = ua::button(ui, a, egui::Id::unique(("ua_confirm_oui", id)), Label::Text(ask.oui), Some(ask.lit), ua::INK, true, 14.0);
+            if yes.clicked() {
                 res = Some(true);
             }
-            let (b, _) = ui.allocate_exact_size(z.button, Sense::hover());
-            if ua::button(ui, b, egui::Id::unique(("ua_confirm_non", id)), Label::Text("ANNULER"), None, LIT_INK, true, z.label).clicked() {
+            let (b, _) = ui.allocate_exact_size(button, Sense::hover());
+            let no = ua::button(ui, b, egui::Id::unique(("ua_confirm_non", id)), Label::Text("ANNULER"), None, LIT_INK, true, 14.0);
+            if no.clicked() {
                 res = Some(false);
+            }
+            // Au clavier : on arrive sur ANNULER, Tab passe à l'autre, Entrée ou Espace choisit.
+            if !yes.has_focus() && !no.has_focus() {
+                no.request_focus();
+            }
+            for b in [&yes, &no] {
+                if b.has_focus() {
+                    crate::ui::widgets::focus_ring(b);
+                }
             }
         });
     });

@@ -1,82 +1,13 @@
-//! Éléments communs aux pages : ligne de messages, bannière de
-//! diagnostic de l'entrée et balistique des vu-mètres.
-
-use std::time::Duration;
-
-use eframe::egui::{self, vec2, FontId, Frame, Margin, RichText, Sense, Stroke};
+//! Balistique des vu-mètres, commune à toutes les pages.
 
 use super::App;
 use crate::engine;
-use crate::ui::theme::*;
-use crate::ui::widgets::{self, MeterState};
+use crate::ui::widgets::MeterState;
 
 impl App {
     // -----------------------------------------------------------------------
     // Ligne de messages
     // -----------------------------------------------------------------------
-    pub(super) fn status_bar(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::bottom("status")
-            .exact_size(24.0)
-            .frame(Frame::NONE.fill(CHASSIS_DEEP).inner_margin(Margin::symmetric(14, 0)))
-            .show_separator_line(false)
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    // Au survol : ce que fait l'élément. Sinon : le dernier message.
-                    if let Some(h) = &self.hint {
-                        ui.label(RichText::new(h).size(13.0).color(ACCENT_INK));
-                        return;
-                    }
-                    let (txt, fresh) = match self.rack.log.last() {
-                        Some((t, m)) => (m.clone(), t.elapsed() < Duration::from_secs(8)),
-                        None => ("Prêt".into(), false),
-                    };
-                    ui.label(RichText::new(txt).size(13.0).color(if fresh { INK } else { INK_FAINT }));
-                });
-            });
-    }
-
-    pub(super) fn diag_banner(&mut self, ui: &mut egui::Ui) {
-        if let Some(problem) = self.diag.problem(&self.rack) {
-            Frame::NONE
-                .fill(LED_AMBER.gamma_multiply(0.10))
-                .stroke(Stroke::new(1.0, LED_AMBER.gamma_multiply(0.7)))
-                .corner_radius(4.0)
-                .inner_margin(Margin::symmetric(10, 6))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    let two_rows = ui.available_width() < 520.0;
-                    if two_rows {
-                        ui.horizontal(|ui| {
-                            let (lr, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                            widgets::led(ui.painter(), lr.center(), 4.0, LED_AMBER, true);
-                            ui.label(RichText::new(problem.title()).font(FontId::new(15.0, strong())).color(INK));
-                        });
-                    }
-                    ui.horizontal(|ui| {
-                        if !two_rows {
-                            let (lr, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                            widgets::led(ui.painter(), lr.center(), 4.0, LED_AMBER, true);
-                            ui.label(RichText::new(problem.title()).font(FontId::new(15.0, strong())).color(INK));
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if widgets::hw_button(ui, "Réglages audio", None).clicked() {
-                                self.draft = self.rack.session.audio.clone();
-                                self.show_settings = true;
-                            }
-                            let label = if self.banner_details { "Masquer" } else { "Pourquoi ?" };
-                            if widgets::hw_button(ui, label, None).clicked() {
-                                self.banner_details = !self.banner_details;
-                            }
-                        });
-                    });
-                    if self.banner_details {
-                        ui.label(RichText::new(problem.message(&self.rack)).color(INK_DIM));
-                    }
-                });
-            ui.add_space(10.0);
-        }
-    }
-
     /// Met à jour la balistique des quatre vu-mètres principaux.
     pub(super) fn feed_meters(&mut self) {
         let m = &self.rack.engine.meters;
@@ -112,5 +43,3 @@ impl App {
     }
 }
 
-#[allow(dead_code)]
-fn _assert_meter_state(_: &MeterState) {}

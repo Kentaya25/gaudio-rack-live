@@ -10,17 +10,17 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Frame, Margin, Pai
 use super::baie::{dark_button, dashed, regular};
 use super::console::{Menu, LIT, NAV_W};
 use super::racks::{fit, ua_confirm_with, Ask};
-use super::regie::short_trigger;
 use super::stage::{self, heading, Card, DisplayLook, GoLook, DIM, GREEN_INK};
-use super::ua::{self, caps, hex, Label};
+use super::ua::{self, caps, Label};
 use super::{assign, Action, App};
-use crate::control::{self, Target, Trigger};
+use crate::rack::Words;
+use crate::control::{self, Target};
 use crate::session::Scope;
 use crate::ui::theme::{rack_color, strong};
 use crate::ui::widgets::{self, Hint};
 
 /// Texte rouge lisible sur le sombre.
-pub(super) const REMOVE_INK: Color32 = hex(0xFFA9A3);
+pub(super) const REMOVE_INK: Color32 = ua::REMOVE_INK;
 /// Bouton à trois points d'une scène.
 const DOTS: f32 = 28.0;
 
@@ -36,7 +36,7 @@ impl Change {
     pub(super) fn look(self) -> (&'static str, Color32) {
         match self {
             Change::Settings => ("RÉGLAGES", GREEN_INK),
-            Change::Bypass => ("BYPASS", hex(0xD5D7DA)),
+            Change::Bypass => ("BYPASS", ua::PALE_HI),
             Change::On => ("ALLUMÉ", GREEN_INK),
         }
     }
@@ -129,6 +129,8 @@ struct Cue<'a> {
     note: &'a str,
     midi: Option<String>,
     when: When,
+    /// En cours, mais les racks ont bougé depuis.
+    moved: bool,
     small: bool,
 }
 
@@ -145,9 +147,9 @@ impl Cue<'_> {
     fn draw(&self, p: &Painter, r: Rect, veil: Color32, named: bool) {
         let (fill, edge, ink, num, sub_ink) = match self.when {
             When::Current => (ua::YELLOW, ua::YELLOW, ua::INK, ua::INK, ua::INK),
-            When::Next => (hex(0x1C2B21), ua::GREEN, LIT, GREEN_INK, GREEN_INK),
-            When::Past => (hex(0x1F2124), hex(0x2E3034), ua::SOFT, ua::SOFT, ua::SOFT),
-            When::Later => (hex(0x232528), hex(0x34373B), LIT, DIM, DIM),
+            When::Next => (ua::GREEN_BG, ua::GREEN, LIT, GREEN_INK, GREEN_INK),
+            When::Past => (ua::INK_S, ua::RULE, ua::SOFT, ua::SOFT, ua::SOFT),
+            When::Later => (ua::TILE, ua::KEY, LIT, DIM, DIM),
         };
         p.rect_filled(r, 6.0, fill);
         p.rect_filled(r, 6.0, veil);
@@ -159,7 +161,7 @@ impl Cue<'_> {
         let x = self.text_x(r);
         let w = self.dots(r).left() - if small { 6.0 } else { 10.0 } - x;
         let (sub, sf) = match self.when {
-            When::Current => ("En cours", caps(14.0)),
+            When::Current => (if self.moved { "En cours · modifiée" } else { "En cours" }, caps(14.0)),
             When::Next => ("Suivante", caps(14.0)),
             _ => (self.note, regular(14.0)),
         };
@@ -194,7 +196,7 @@ impl Cue<'_> {
                 p.rect_stroke(tr, 3.0, Stroke::new(1.5, ua::INK), StrokeKind::Inside);
                 ua::INK
             } else {
-                p.rect_filled(tr, 3.0, hex(0x0B0C0D));
+                p.rect_filled(tr, 3.0, ua::WELL_BG);
                 ua::AMBER
             };
             p.text(tr.center(), Align2::CENTER_CENTER, t, tf, ink);
@@ -208,25 +210,16 @@ impl Cue<'_> {
         } else if hot {
             p.rect_filled(r, 4.0, if self.when == When::Current { Color32::from_black_alpha(40) } else { Color32::from_white_alpha(38) });
         }
-        let ink = if open || self.when == When::Current { ua::INK } else { hex(0xD5D7DA) };
+        let ink = if open || self.when == When::Current { ua::INK } else { ua::PALE_HI };
         for dx in [-5.5, 0.0, 5.5] {
             p.circle_filled(r.center() + vec2(dx, 0.0), 1.9, ink);
         }
     }
 }
 
-/// Une commande en étiquette : « CC30 · C1 », « N36 · C10 », « TOUCHE G ».
-pub(super) fn midi_tag(t: Trigger) -> String {
-    let t = match t {
-        Trigger::Key(_) => short_trigger(t),
-        _ => short_trigger(t).replace(' ', " · "),
-    };
-    t.to_uppercase()
-}
-
 fn menu_frame() -> Frame {
     let shadow = egui::epaint::Shadow { offset: [0, 10], blur: 28, spread: 0, color: Color32::from_black_alpha(170) };
-    Frame::NONE.fill(hex(0x26282B)).stroke(Stroke::new(1.0, hex(0x4A4D52))).corner_radius(6).inner_margin(Margin::same(6)).shadow(shadow)
+    Frame::NONE.fill(ua::RAISED).stroke(Stroke::new(1.0, ua::INK_S2)).corner_radius(6).inner_margin(Margin::same(6)).shadow(shadow)
 }
 
 /// Une ligne du menu d'une scène.
@@ -235,7 +228,7 @@ fn menu_item(ui: &mut egui::Ui, text: &str, on: bool, ink: Color32) -> bool {
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, text));
     let p = ui.painter();
     if on && (resp.hovered() || resp.has_focus()) {
-        p.rect_filled(r, 4.0, hex(0x44484E));
+        p.rect_filled(r, 4.0, ua::EDGE_LOW);
     }
     p.text(pos2(r.left() + 14.0, r.center().y), Align2::LEFT_CENTER, text, regular(16.0), if on { ink } else { ua::SEC_FADE });
     let hit = on && resp.clicked();
@@ -247,7 +240,7 @@ fn menu_item(ui: &mut egui::Ui, text: &str, on: bool, ink: Color32) -> bool {
 
 fn menu_line(ui: &mut egui::Ui) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 13.0), Sense::hover());
-    ui.painter().line_segment([pos2(r.left() + 8.0, r.center().y), pos2(r.right() - 8.0, r.center().y)], Stroke::new(1.0, hex(0x44484E)));
+    ui.painter().line_segment([pos2(r.left() + 8.0, r.center().y), pos2(r.right() - 8.0, r.center().y)], Stroke::new(1.0, ua::EDGE_LOW));
 }
 
 impl App {
@@ -271,6 +264,24 @@ impl App {
         if z.right > 0.0 {
             self.sc_right(ui, right, &z, actions);
         }
+    }
+
+    /// Annuler a pu remettre, retirer ou déplacer une scène : ce qui en désignait une par son rang se
+    /// referme, et « depuis 02:14 » continue.
+    pub(crate) fn scenes_put_back(&mut self) {
+        let now = self.rack.current_scene();
+        for s in [&mut self.stage_seen, &mut self.cues_seen, &mut self.show_seen] {
+            *s = s.map(|_| now);
+        }
+        self.scene_since = self.scene_since.map(|(_, t0)| (now, t0));
+        self.close_scene_editor();
+        self.renaming = None;
+        self.confirm_scene_delete = None;
+        self.confirm_scene_update = None;
+        if matches!(self.learning, Some(Target::Scene(_))) {
+            self.learning = None;
+        }
+        self.midi_draft = None;
     }
 
     /// Une scène a changé de place, ou elle est partie : ce qui la montrait du doigt la suit.
@@ -301,7 +312,7 @@ impl App {
     // -----------------------------------------------------------------------
     fn sc_left(&mut self, ui: &mut egui::Ui, r: Rect, z: &Fit, actions: &mut Vec<Action>) {
         let p = ui.painter().clone();
-        p.rect_filled(r, 0.0, hex(0x1B1D1F));
+        p.rect_filled(r, 0.0, ua::DARK);
         p.line_segment([r.right_top(), r.right_bottom()], Stroke::new(1.0, Color32::BLACK));
         let inner = r.shrink(z.or(12.0, 10.0));
         let gap = z.or(8.0, 6.0);
@@ -320,7 +331,7 @@ impl App {
         let list = Rect::from_min_max(pos2(inner.left(), head.bottom() + gap), pos2(inner.right(), cap_r.top() - gap - 4.0));
         if n == 0 {
             let er = Rect::from_min_size(list.min, vec2(list.width(), z.or(96.0, 72.0)));
-            dashed(&p, er, hex(0x6B6E73));
+            dashed(&p, er, ua::EDGE_SILVER);
             p.text(er.center(), Align2::CENTER_CENTER, "Aucune scène", regular(16.0), DIM);
             return;
         }
@@ -376,7 +387,7 @@ impl App {
         self.cues_seen = Some(active);
         if scrolls {
             let track = Rect::from_min_max(pos2(list.right() - 6.0, list.top()), list.max);
-            p.rect_filled(track, 3.0, hex(0x0E0F10));
+            p.rect_filled(track, 3.0, ua::BAR_BG);
             ua::scroll_mark(&p, track, out.state.clamped_offset().y, list.height(), content);
         }
         let Some(d) = drag.filter(|d| d.from < n) else { return };
@@ -403,8 +414,8 @@ impl App {
             When::Later
         };
         let note = s.note.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
-        let midi = control::trigger_of(&self.rack.session.midi_bindings, Target::Scene(at)).map(midi_tag);
-        Cue { at, name: &s.name, note, midi, when, small }
+        let midi = control::trigger_of(&self.rack.session.midi_bindings, Target::Scene(at)).map(|t| t.tag());
+        Cue { at, name: &s.name, note, midi, when, moved: when == When::Current && self.scene_moved.0, small }
     }
 
     /// La scène tenue par la souris.
@@ -424,7 +435,7 @@ impl App {
     fn sc_cue(&mut self, ui: &mut egui::Ui, i: usize, r: Rect, small: bool, held: bool, actions: &mut Vec<Action>) {
         let resp = ui.interact(r, egui::Id::unique(("sc_cue", i)), Sense::click_and_drag());
         if held {
-            dashed(ui.painter(), r, hex(0x6B6E73));
+            dashed(ui.painter(), r, ua::EDGE_SILVER);
             return;
         }
         let naming = matches!(&self.renaming, Some((k, _)) if *k == i);
@@ -447,7 +458,10 @@ impl App {
         if self.editing_scene == Some(i) {
             p.rect_stroke(r.expand(2.0), 8.0, Stroke::new(2.0, Color32::WHITE), StrokeKind::Outside);
         }
-        let mut hint = format!("Scène {} « {} » · clic : la rappeler · glisser : la déplacer · clic droit ou ··· : renommer, modifier, MIDI", i + 1, c.name);
+        let recall = if self.editing_scene.is_some() {
+            if self.editing_scene == Some(i) { "celle que tu modifies" } else { "clic : modifier celle-ci (GO et RAPPELER la jouent)" }
+        } else if c.moved { "tes racks ont changé depuis · clic : la rappeler telle qu'enregistrée" } else { "clic : la rappeler" };
+        let mut hint = format!("Scène {} « {} » · {recall} · glisser : la déplacer · clic droit ou ··· : renommer, modifier, MIDI", i + 1, c.name);
         if let Some(t) = &c.midi {
             hint += &format!(" · {t}");
         }
@@ -464,7 +478,8 @@ impl App {
             let grab = ui.input(|x| x.pointer.press_origin()).map_or(vec2(20.0, r.height() / 2.0), |o| o - r.min);
             resp.dnd_set_drag_payload(SceneDrag { from: i, grab });
         } else if resp.clicked() {
-            actions.push(Action::SnapRecall(i));
+            // Pendant « Modifier la scène », rien ne doit s'entendre par surprise.
+            actions.push(if self.editing_scene.is_some() { Action::EditScene(i) } else { Action::SnapRecall(i) });
         }
         egui::Popup::menu(&dots).frame(menu_frame()).width(350.0).show(|ui| self.sc_menu(ui, i, actions));
         egui::Popup::context_menu(&resp).frame(menu_frame()).width(350.0).show(|ui| self.sc_menu(ui, i, actions));
@@ -474,7 +489,7 @@ impl App {
     fn sc_rename(&mut self, ui: &mut egui::Ui, i: usize, r: Rect, small: bool) {
         let Some((_, text)) = &mut self.renaming else { return };
         let p = ui.painter().clone();
-        p.rect_filled(r, 3.0, hex(0x0B0C0D));
+        p.rect_filled(r, 3.0, ua::WELL_BG);
         let te = super::modifier::text_field(ui, r.shrink2(vec2(8.0, 0.0)), egui::Id::unique(("sc_rename", i)), text, caps(if small { 16.0 } else { 20.0 }), LIT, "");
         p.rect_stroke(r, 3.0, Stroke::new(2.0, LIT), StrokeKind::Inside);
         let (enter, escape) = ui.input(|x| (x.key_pressed(egui::Key::Enter), x.key_pressed(egui::Key::Escape)));
@@ -484,8 +499,7 @@ impl App {
             let t = text.trim().to_string();
             self.renaming = None;
             if !t.is_empty() {
-                self.rack.session.snapshots[i].name = t;
-                self.rack.mark_dirty();
+                self.rack.write(Words::Scene(i), &t);
             }
         } else if !te.has_focus() {
             te.request_focus();
@@ -496,7 +510,7 @@ impl App {
     fn sc_menu(&mut self, ui: &mut egui::Ui, i: usize, actions: &mut Vec<Action>) {
         ui.spacing_mut().item_spacing.y = 0.0;
         let n = self.rack.session.snapshots.len();
-        let ink = hex(0xF1F2F3);
+        let ink = ua::TITLE;
         if menu_item(ui, "Rappeler", true, ink) {
             actions.push(Action::SnapRecall(i));
         }
@@ -533,7 +547,7 @@ impl App {
                 self.confirm_scene_update = None;
                 return;
             };
-            let ask = Ask { titre: &format!("Remplacer la scène {} « {name} » ?", i + 1), texte: "Ses réglages enregistrés seront perdus. Son nom, son pense-bête et ce qu'elle modifie restent.", oui: "REMPLACER", lit: LIT };
+            let ask = Ask { titre: &format!("Remplacer la scène {} « {name} » ?", i + 1), texte: &format!("Elle prend les réglages actuels de tes racks. Son nom, son pense-bête et ce qu'elle modifie restent. {}+Z la remet comme avant.", super::CTRL), oui: "REMPLACER", lit: LIT };
             match ua_confirm_with(ctx, "scene_update", &ask) {
                 Some(true) => {
                     actions.push(Action::SnapUpdate(i));
@@ -547,7 +561,7 @@ impl App {
                 self.confirm_scene_delete = None;
                 return;
             };
-            let ask = Ask { titre: &format!("Supprimer la scène {} « {name} » ?", i + 1), texte: "Ses réglages enregistrés seront perdus ; les racks ne changent pas.", oui: "SUPPRIMER", lit: ua::RED };
+            let ask = Ask { titre: &format!("Supprimer la scène {} « {name} » ?", i + 1), texte: &format!("Elle quitte le conducteur ; tes racks ne changent pas. {}+Z la remet.", super::CTRL), oui: "SUPPRIMER", lit: ua::RED };
             match ua_confirm_with(ctx, "scene", &ask) {
                 Some(true) => {
                     actions.push(Action::SnapDelete(i));
@@ -623,7 +637,7 @@ impl App {
         let x = w.left() + z.or(60.0, 32.0);
         let room = w.right() - 24.0 - x;
         let s = z.or(56.0, 42.0);
-        let title = stage::grand(&p, "Capture ta première scène", room, &[s, s * 0.86, s * 0.72], &[], caps, hex(0xFFF6C2));
+        let title = stage::grand(&p, "Capture ta première scène", room, &[s, s * 0.86, s * 0.72], &[], caps, ua::YELLOW_PALE);
         let (line, lh) = (z.or(24.0, 18.0), z.or(34.0, 26.0));
         let lines = ["Règle tes racks comme tu les veux au début, puis capture.", "La scène retient les réglages et le bypass de tous les plugins."];
         let size = [line, line * 0.88, line * 0.76].into_iter().find(|s| lines.iter().all(|t| p.layout_no_wrap(t.to_string(), regular(*s), LIT).size().x <= room)).unwrap_or(13.0);
@@ -633,7 +647,7 @@ impl App {
         stage::put(&p, x - 2.0, y + th / 2.0, title);
         y += th + g1;
         for t in lines {
-            p.text(pos2(x, y + lh / 2.0), Align2::LEFT_CENTER, t, regular(size), hex(0xE3E5E8));
+            p.text(pos2(x, y + lh / 2.0), Align2::LEFT_CENTER, t, regular(size), ua::INK_D);
             y += lh;
         }
         let br = Rect::from_min_size(pos2(x, y + g2), vec2(z.or(360.0, 280.0).min(room), bh));
@@ -685,8 +699,15 @@ impl App {
         let b = Rect::from_min_max(pos2(a.right() + pad, row.top()), row.max);
         let none = "Aucune scène en cours : rappelle-en une, ou passe par le bouton ··· d'une scène";
         let edit = dark_button(ui, a, egui::Id::unique("sc_edit"), "MODIFIER LA SCÈNE", active.is_some(), f).hint(if active.is_some() { "Nom, pense-bête, commande MIDI, et ce que la scène change rack par rack" } else { none });
-        let update = dark_button(ui, b, egui::Id::unique("sc_update"), "REMPLACER PAR LES RÉGLAGES ACTUELS", active.is_some(), f)
-            .hint(if active.is_some() { "Enregistre les réglages de maintenant dans la scène en cours (une confirmation est demandée)" } else { none });
+        // Allumé quand il y a quelque chose à enregistrer.
+        let moved = active.is_some() && self.scene_moved.0;
+        let update = if moved {
+            ua::button(ui, b, egui::Id::unique("sc_update"), Label::Text("REMPLACER PAR LES RÉGLAGES ACTUELS…"), Some(LIT), ua::INK, true, f)
+        } else {
+            dark_button(ui, b, egui::Id::unique("sc_update"), "REMPLACER PAR LES RÉGLAGES ACTUELS…", active.is_some(), f)
+        };
+        let update = update
+            .hint(if moved { "Tes racks ne sont plus comme dans la scène : clique pour enregistrer les réglages de maintenant (une confirmation est demandée)" } else if active.is_some() { "Enregistre les réglages de maintenant dans la scène en cours (une confirmation est demandée)" } else { none });
         if let Some(k) = active {
             if edit.clicked() {
                 actions.push(Action::EditScene(k));
@@ -731,7 +752,7 @@ impl App {
         (out, safe)
     }
 
-    /// « Au GO, ça change » : les plugins un par un, sur deux colonnes.
+    /// « Au GO, ça change » : les plugins un par un, sur deux colonnes, dans le même ordre que dans Jouer.
     fn sc_changes(&mut self, ui: &mut egui::Ui, r: Rect, z: &Fit) {
         let p = ui.painter().clone();
         ua::dark_panel(&p, r);
@@ -748,9 +769,9 @@ impl App {
         let mut foot_y = top + z.rows as f32 * (rh + gy) + 10.0;
         let cw = ((w - gx) / 2.0).floor();
         for (j, l) in lines.iter().take(z.rows * 2).enumerate() {
-            let c = Rect::from_min_size(pos2(x + (j / z.rows) as f32 * (cw + gx), top + (j % z.rows) as f32 * (rh + gy)), vec2(cw, rh));
+            let c = Rect::from_min_size(pos2(x + (j % 2) as f32 * (cw + gx), top + (j / 2) as f32 * (rh + gy)), vec2(cw, rh));
             let cy = c.center().y;
-            p.rect_filled(c, 4.0, hex(0x232528));
+            p.rect_filled(c, 4.0, ua::TILE);
             p.rect_filled(Rect::from_min_size(pos2(c.left() + z.or(10.0, 8.0), cy - (rh - 16.0) / 2.0), vec2(7.0, rh - 16.0)), 2.0, l.color);
             let (word, ink) = l.change.look();
             let word = p.text(pos2(c.right() - z.or(12.0, 9.0), cy), Align2::RIGHT_CENTER, word, caps(foot_f), ink);
@@ -759,7 +780,7 @@ impl App {
             let col = z.or(126.0, 100.0).min((word.left() - x) * 0.56);
             let size = z.or(17.0, 15.0);
             p.text(pos2(x, cy), Align2::LEFT_CENTER, fit(&p, &l.rack, &caps(size), col - 8.0), caps(size), LIT);
-            p.text(pos2(x + col, cy), Align2::LEFT_CENTER, fit(&p, &l.plugin, &regular(size), word.left() - 10.0 - x - col), regular(size), hex(0xD5D7DA));
+            p.text(pos2(x + col, cy), Align2::LEFT_CENTER, fit(&p, &l.plugin, &regular(size), word.left() - 10.0 - x - col), regular(size), ua::PALE_HI);
         }
         if lines.is_empty() {
             let t = if next.is_some() { "Aucun plugin ne change." } else { "Plus rien : c'est la dernière scène." };
@@ -768,7 +789,22 @@ impl App {
         }
         let hidden = lines.len().saturating_sub(z.rows * 2);
         if hidden > 0 {
-            p.text(pos2(x, foot_y), Align2::LEFT_CENTER, format!("et {hidden} autre{}…", if hidden > 1 { "s" } else { "" }), regular(foot_f), DIM);
+            let t = p.text(pos2(x, foot_y), Align2::LEFT_CENTER, format!("et {hidden} autre{}…", if hidden > 1 { "s" } else { "" }), regular(foot_f), ua::INK_D);
+            p.line_segment([t.left_bottom(), t.right_bottom()], Stroke::new(1.0, DIM));
+            let resp = ui.interact(t.expand2(vec2(8.0, 6.0)), egui::Id::unique("sc_more"), Sense::click()).hint("Clic : tout ce que GO va changer");
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Tout ce que GO va changer"));
+            egui::Popup::menu(&resp).show(|ui| {
+                egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                    for l in lines.iter() {
+                        let (word, ink) = l.change.look();
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(&l.rack).font(FontId::new(15.0, strong())).color(LIT));
+                            ui.label(egui::RichText::new(&l.plugin).font(regular(15.0)).color(ua::PALE_HI));
+                            ui.label(egui::RichText::new(word).font(caps(13.0)).color(ink));
+                        });
+                    }
+                });
+            });
         } else if !safe.is_empty() {
             let end = if safe.len() > 1 { "sont protégés : aucune scène n'y touche." } else { "est protégé : aucune scène n'y touche." };
             let ew = p.layout_no_wrap(end.to_string(), regular(foot_f), DIM).size().x;
@@ -848,12 +884,5 @@ mod tests {
         let z = Fit::of(1280.0, 650.0, 720.0, [true, true]);
         assert_eq!((z.left, z.right, z.now, z.changes, z.go), (240.0, 240.0, 260.0, 164.0, 190.0), "la planche du portable");
         assert_eq!(Fit::of(1600.0, 870.0, 1000.0, [true, true]).small, Fit::of(1600.0, 930.0, 1000.0, [true, true]).small, "une panne ne change pas la taille des textes");
-    }
-
-    #[test]
-    fn midi_tags_stay_short() {
-        assert_eq!(midi_tag(Trigger::Cc { ch: 0, cc: 30 }), "CC30 · C1");
-        assert_eq!(midi_tag(Trigger::Note { ch: 9, note: 36 }), "N36 · C10");
-        assert_eq!(midi_tag(Trigger::Key('G')), "TOUCHE G");
     }
 }

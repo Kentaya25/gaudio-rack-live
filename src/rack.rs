@@ -18,6 +18,9 @@ use std::sync::atomic::Ordering;
 use vst3::Steinberg::Vst::RestartFlags_;
 
 mod projets;
+mod retour;
+pub use retour::{Gain, Switch, Words};
+use retour::{Before, Step};
 
 /// Nombre de couleurs de rack (palette dans `ui::theme`).
 pub const RACK_COLORS: usize = 8;
@@ -37,6 +40,12 @@ pub struct Chain {
     pub delays: [u32; MAX_OUTS],
     /// Retards déjà transmis au moteur (`None` : à envoyer).
     sent: Option<[u32; MAX_OUTS]>,
+}
+
+/// Un plugin tel qu'il s'enregistre, avec ses réglages du moment.
+fn slot_of(p: &PluginInstance) -> SlotConfig {
+    let (c, s) = p.get_states();
+    SlotConfig { uid: p.uid, entry: p.entry.clone(), bypass: p.flags.bypass.load(Ordering::Relaxed), comp: b64(&c), ctrl: b64(&s), mix: p.mix() }
 }
 
 impl Chain {
@@ -68,6 +77,8 @@ pub struct Rack {
     pub chains: Vec<Chain>,
     pub session: Session,
     pub log: Vec<(Instant, String)>,
+    /// Dernier geste qui a échoué, tant qu'il est à l'écran.
+    pub failure: Option<Failure>,
     /// Événements datés (heure, message), aussi écrits dans journal.txt.
     pub journal: std::collections::VecDeque<(String, String)>,
     /// Coupures audio déjà notées dans le journal.
@@ -100,6 +111,8 @@ pub struct Rack {
     pub projet: projets::EtatProjet,
     /// Un autre projet a été ouvert depuis le lancement.
     projet_change: bool,
+    /// Gestes à annuler et à rétablir (voir `rack/retour.rs`).
+    retour: retour::Retour,
 }
 
 /// Un Micro Windows installé et son lien avec le moteur.
@@ -122,12 +135,53 @@ pub fn db_to_gain(db: f32) -> f32 {
     }
 }
 
+/// « 1 rack vide ajouté », « 3 racks vides ajoutés ».
+fn compte(n: usize, un: &str, des: &str) -> String {
+    format!("{n} {}", if n > 1 { des } else { un })
+}
+
+/// La même phrase, au milieu d'une autre.
+fn minuscule(t: &str) -> String {
+    let mut c = t.chars();
+    c.next().map_or(String::new(), |f| f.to_lowercase().chain(c).collect())
+}
+
+/// Cette commande vise-t-elle ce rack, ou un de ses plugins ?
+fn of_rack(t: Target, id: u64, uids: &[u64]) -> bool {
+    match t {
+        Target::Bypass(u) => uids.contains(&u),
+        Target::RackOn(r) | Target::RackMute(r) | Target::RackSolo(r) => r == id,
+        _ => false,
+    }
+}
+
 fn plural(n: usize) -> &'static str {
     if n > 1 {
         "s"
     } else {
         ""
     }
+}
+
+/// Un échec, montré jusqu'à ce qu'on le ferme ou qu'il soit réglé.
+pub struct Failure {
+    pub text: String,
+    pub cure: Option<Cure>,
+    /// Un avertissement : rien n'a échoué, mais c'est à régler avant de jouer.
+    pub soft: bool,
+    /// Autres échecs arrivés avant, à lire dans le journal.
+    pub more: usize,
+}
+
+/// Où se règle un échec.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Cure {
+    Audio,
+    Midi,
+    Outputs,
+    Projects,
+    /// Rien à régler d'un clic : le journal dit tout.
+    Journal,
 }
 
 /// Faut-il recharger l'état d'un plugin pour qu'il corresponde à la scène ?
@@ -204,6 +258,15 @@ impl Chain {
         &self.missing[j].1
     }
 
+    /// Toute la chaîne telle qu'elle s'enregistre, réglages compris.
+    fn slots(&self) -> Vec<SlotConfig> {
+        let mut v: Vec<SlotConfig> = self.plugins.iter().map(slot_of).collect();
+        for (at, m) in &self.missing {
+            v.insert((*at).min(v.len()), m.clone());
+        }
+        v
+    }
+
     /// Son fichier est sur cet ordinateur, mais Rack Live ne l'a pas chargé cette fois.
     pub fn is_aside(&self, uid: u64) -> bool {
         self.aside.contains(&uid)
@@ -230,6 +293,7 @@ impl Rack {
             chains: Vec::new(),
             session,
             log: Vec::new(),
+            failure: None,
             journal: Default::default(),
             cuts_logged: 0,
             last_cuts_note: Instant::now(),
@@ -249,6 +313,7 @@ impl Rack {
             strips: Vec::new(),
             projet: Default::default(),
             projet_change: false,
+            retour: Default::default(),
         };
         r.preparer();
         r.relire_micros();
@@ -282,6 +347,42 @@ impl Rack {
             self.journal.pop_front();
         }
         self.status(m);
+    }
+
+    /// Un geste a échoué : dit en rouge en bas de l'écran, jusqu'à ce qu'on l'ait lu.
+    pub fn fail(&mut self, msg: impl Into<String>) {
+        self.failed(None, msg.into(), false);
+    }
+
+    /// Un échec qui se règle dans une page : son bouton y mène.
+    pub fn fail_at(&mut self, cure: Cure, msg: impl Into<String>) {
+        self.failed(Some(cure), msg.into(), false);
+    }
+
+    /// Rien n'a échoué, mais c'est à régler avant de jouer (une pédale que personne n'écoute).
+    pub fn warn_at(&mut self, cure: Cure, msg: impl Into<String>) {
+        self.failed(Some(cure), msg.into(), true);
+    }
+
+    fn failed(&mut self, cure: Option<Cure>, text: String, soft: bool) {
+        self.info(text.clone());
+        self.failure = Some(match self.failure.take() {
+            // Le même : rien de neuf à compter.
+            Some(f) if f.text == text => f,
+            // Le même avertissement, mis à jour.
+            Some(f) if soft && f.soft && f.cure == cure => Failure { text, ..f },
+            // Un avertissement ne prend pas la place d'un vrai échec.
+            Some(f) if soft && !f.soft => Failure { more: f.more + 1, ..f },
+            Some(f) => Failure { text, cure, soft, more: f.more + 1 },
+            None => Failure { text, cure, soft, more: 0 },
+        });
+    }
+
+    /// Ce qui n'allait pas est réglé : l'échec n'a plus rien à dire.
+    pub fn cured(&mut self, cure: Cure) {
+        if self.failure.as_ref().is_some_and(|f| f.cure == Some(cure)) {
+            self.failure = None;
+        }
     }
 
     /// Message passager (progression) : affiché, mais pas noté dans le journal.
@@ -388,7 +489,7 @@ impl Rack {
     }
 
     /// Garde un plugin dans la session, à sa place, sans le charger.
-    fn set_aside(&mut self, k: usize, sc: SlotConfig) {
+    pub fn set_aside(&mut self, k: usize, sc: SlotConfig) {
         let ch = &mut self.chains[k];
         if sc.entry.path.exists() {
             ch.aside.push(sc.uid);
@@ -425,7 +526,7 @@ impl Rack {
                     self.set_aside(k, sc);
                 }
                 Some((k, Some(Err(e)))) => {
-                    self.info(format!("{} introuvable ({e:#}) : gardé dans la session", sc.entry.name));
+                    self.info(format!("{} ne s'ouvre pas : {}. Sa place et ses réglages sont gardés", sc.entry.name, minuscule(&crate::vst::scan::plain_reason(&format!("{e:#}")))));
                     self.set_aside(k, sc);
                 }
             }
@@ -453,31 +554,22 @@ impl Rack {
         self.dirty = true;
     }
 
+    /// Ctrl+S : enregistre tout de suite, et le dit.
+    pub fn save_now(&mut self) {
+        self.save();
+        if !self.dirty && !self.is_restoring() {
+            self.info(format!("« {} » enregistré", self.nom_projet()));
+        }
+    }
+
     pub fn save(&mut self) {
         if self.is_restoring() {
             // Session pas encore entièrement rechargée : on n'écrase rien.
             return;
         }
-        for (k, ch) in self.chains.iter().enumerate() {
-            self.session.racks[k].slots = ch
-                .plugins
-                .iter()
-                .map(|p| {
-                    let (c, s) = p.get_states();
-                    SlotConfig {
-                        uid: p.uid,
-                        entry: p.entry.clone(),
-                        bypass: p.flags.bypass.load(Ordering::Relaxed),
-                        comp: b64(&c),
-                        ctrl: b64(&s),
-                        mix: p.mix(),
-                    }
-                })
-                .collect();
-            for (at, m) in &ch.missing {
-                let slots = &mut self.session.racks[k].slots;
-                slots.insert((*at).min(slots.len()), m.clone());
-            }
+        for (k, ch) in self.chains.iter_mut().enumerate() {
+            self.session.racks[k].slots = ch.slots();
+            ch.plugins.iter_mut().for_each(|p| p.moved = false);
         }
         self.session.slots.clear();
         self.etablir_projet();
@@ -485,7 +577,7 @@ impl Rack {
         let failed = session::write_json(&session::session_path(), &self.session).err();
         self.dirty = failed.is_some();
         match (failed, self.save_failed) {
-            (Some(e), false) => self.info(format!("Échec de la sauvegarde : {e:#}. Rack Live réessaie")),
+            (Some(e), false) => self.fail(format!("Échec de la sauvegarde : {e:#}. Rack Live réessaie")),
             (None, true) => self.info("Sauvegarde rétablie"),
             _ => {}
         }
@@ -554,7 +646,7 @@ impl Rack {
             dsps.push(RackDsp::new(ch.id, ch.controls.clone(), route, slots, neg.max_block));
         }
         for e in errors {
-            self.info(format!("Plugin non activé — {e}"));
+            self.fail(format!("Plugin non activé : {e}"));
         }
         let desc = format!(
             "Audio démarré : {} vers {} · {} Hz · tampon {}",
@@ -726,6 +818,13 @@ impl Rack {
         self.start_audio()
     }
 
+    /// Combien de commandes MIDI visent ce rack ou ses plugins : elles partent avec lui.
+    pub fn midi_of_rack(&self, k: usize) -> usize {
+        let (Some(ch), Some(cfg)) = (self.chains.get(k), self.session.racks.get(k)) else { return 0 };
+        let uids: Vec<u64> = ch.places().iter().map(|p| ch.uid_at(*p)).collect();
+        self.session.midi_bindings.iter().filter(|b| of_rack(b.target, cfg.id, &uids)).count()
+    }
+
     fn send_order(&mut self, k: usize) {
         let ch = &self.chains[k];
         let mut arr = [0u64; MAX_CHAIN];
@@ -812,6 +911,8 @@ impl Rack {
         let outs = self.session.racks.get(self.cur()).map(|r| r.outs.clone()).unwrap_or_else(|| vec![OutPair { l: 0, r: 1 }]);
         if let Some(k) = (0..self.chains.len()).find(|k| self.is_empty_rack(*k)) {
             self.session.current_rack = k;
+            let step = self.route_step(k);
+            self.remember("Rack ajouté", step);
             self.set_rack_route(k, (free, free), outs);
             return Ok(k);
         }
@@ -825,7 +926,9 @@ impl Rack {
         }
         let color = self.chains.len() % RACK_COLORS;
         let cfg = RackConfig::new(id, format!("Rack {n}"), color, (free, free), outs);
-        Ok(self.insert_rack(cfg, Vec::new()))
+        let k = self.insert_rack(cfg, Vec::new());
+        self.remember("Rack ajouté", Step::RemoveRack(id));
+        Ok(k)
     }
 
     /// Range un rack (avec ses plugins déjà chargés) en fin de liste et le branche dans le moteur.
@@ -845,6 +948,8 @@ impl Rack {
         let n = n.clamp(1, MAX_RACKS);
         self.session.base_racks = n;
         let cur = self.chains[self.cur()].id;
+        let before = self.chains.len();
+        self.quiet_steps(true);
         let mut added = 0;
         while self.chains.len() < n {
             let cfg = self.session.empty_rack();
@@ -862,12 +967,16 @@ impl Rack {
         // Le rack choisi le reste ; s'il était vide et retiré, le dernier de la liste.
         self.session.current_rack = self.rack_index(cur).unwrap_or(self.chains.len() - 1);
         let total = self.chains.len();
+        self.quiet_steps(false);
+        if total != before {
+            self.remember("Nombre de racks", Step::Racks(before));
+        }
         if added > 0 {
-            self.info(format!("{added} rack(s) vide(s) ajouté(s) : {total} racks"));
+            self.info(format!("{} : {total} racks", compte(added, "rack vide ajouté", "racks vides ajoutés")));
         } else if removed > 0 && total > n {
-            self.info(format!("{removed} rack(s) vide(s) retiré(s) : {total} racks gardés, ils servent"));
+            self.info(format!("{} : {total} racks gardés, ils servent", compte(removed, "rack vide retiré", "racks vides retirés")));
         } else if removed > 0 {
-            self.info(format!("{removed} rack(s) vide(s) retiré(s) : {total} racks"));
+            self.info(format!("{} : {total} rack{}", compte(removed, "rack vide retiré", "racks vides retirés"), if total > 1 { "s" } else { "" }));
         } else if total > n {
             self.info(format!("{total} racks gardés : ils servent (un plugin ou une entrée)"));
         }
@@ -885,7 +994,7 @@ impl Rack {
             for p in plugins.iter_mut() {
                 match p.activate(n.sample_rate as f64, n.max_block) {
                     Ok(s) => slots.push(Box::new(s)),
-                    Err(e) => self.info(format!("Plugin non activé — {} : {e:#}", p.entry.name)),
+                    Err(e) => self.fail(format!("{} ne démarre pas : {e:#}", p.entry.name)),
                 }
             }
             let dsp = RackDsp::new(ch.id, ch.controls.clone(), self.route_of(k), slots, n.max_block);
@@ -949,7 +1058,7 @@ impl Rack {
                     inst.set_mix(mix);
                     plugins.push(inst);
                 }
-                Err(e) => self.info(format!("{} non copié : {e:#}", entry.name)),
+                Err(e) => self.fail(format!("{} non dupliqué : {e:#}", entry.name)),
             }
         }
         // Les introuvables suivent, à leur place, sous un nouvel identifiant.
@@ -966,6 +1075,8 @@ impl Rack {
         self.chains[c].missing = missing;
         self.chains[c].aside = aside;
         self.show_new_rack(c);
+        let (id, label) = (self.chains[c].id, format!("Rack « {} » dupliqué", self.session.racks[k].name));
+        self.remember(label, Step::RemoveRack(id));
         Ok(c)
     }
 
@@ -978,6 +1089,14 @@ impl Rack {
             return Err(anyhow!("rack inconnu"));
         }
         let id = self.chains[k].id;
+        let step = {
+            let ch = &self.chains[k];
+            let mut cfg = Box::new(self.session.racks[k].clone());
+            cfg.slots = ch.slots();
+            let uids: Vec<u64> = cfg.slots.iter().map(|s| s.uid).collect();
+            let left = ch.missing.iter().map(|(_, m)| m.uid).collect();
+            Step::PutRack { at: k, cfg, left, base: self.session.base_racks, kept: self.kept_of(&uids, Some(id)) }
+        };
         for p in self.chains[k].plugins.iter_mut() {
             p.editor = None;
         }
@@ -1009,11 +1128,7 @@ impl Rack {
         }
         drop(ch);
         self.session.recall_safe.retain(|u| !uids.contains(u));
-        self.session.midi_bindings.retain(|b| match b.target {
-            Target::Bypass(u) => !uids.contains(&u),
-            Target::RackOn(r) | Target::RackMute(r) | Target::RackSolo(r) => r != id,
-            _ => true,
-        });
+        self.session.midi_bindings.retain(|b| !of_rack(b.target, id, &uids));
         if self.session.current_rack >= k && self.session.current_rack > 0 {
             self.session.current_rack -= 1;
         }
@@ -1021,6 +1136,8 @@ impl Rack {
         self.session.base_racks = self.session.base_racks.min(self.chains.len());
         self.update_alignment();
         self.info(format!("{} retiré", cfg.name));
+        self.remember(format!("Rack « {} » retiré", cfg.name), step);
+        self.say_undo();
         self.mark_dirty();
         self.save();
         Ok(())
@@ -1035,23 +1152,17 @@ impl Rack {
         let c = self.chains.remove(from);
         self.chains.insert(to, c);
         let r = self.session.racks.remove(from);
+        let (rack, label) = (r.id, format!("Rack « {} » déplacé", r.name));
         self.session.racks.insert(to, r);
+        self.remember(label, Step::MoveRack { rack, to: from });
         self.session.current_rack = self.rack_index(cur_id).unwrap_or(0);
         self.mark_dirty();
     }
 
     pub fn rename_rack(&mut self, k: usize, name: &str) {
         let t = name.trim();
-        if let (false, Some(r)) = (t.is_empty(), self.session.racks.get_mut(k)) {
-            r.name = t.to_string();
-            self.mark_dirty();
-        }
-    }
-
-    pub fn set_rack_color(&mut self, k: usize, color: usize) {
-        if let Some(r) = self.session.racks.get_mut(k) {
-            r.color = color % RACK_COLORS;
-            self.mark_dirty();
+        if let (false, Some(r)) = (t.is_empty(), self.session.racks.get(k)) {
+            self.write(Words::Rack(r.id), t);
         }
     }
 
@@ -1096,7 +1207,7 @@ impl Rack {
     fn restart_for_channels(&mut self) {
         self.info("Nouveaux canaux de la carte : redémarrage de l'audio");
         if let Err(e) = self.start_audio() {
-            self.info(format!("Démarrage audio impossible : {e:#}"));
+            self.fail_at(Cure::Audio, format!("Démarrage audio impossible : {}", crate::engine::plain(&e)));
             self.schedule_restart();
         }
     }
@@ -1213,6 +1324,10 @@ impl Rack {
     }
 
     pub fn set_align(&mut self, on: bool) {
+        if self.session.align_outputs == on {
+            return;
+        }
+        self.remember("Alignement des sorties", retour::Step::Align(!on));
         self.session.align_outputs = on;
         self.update_alignment();
         self.mark_dirty();
@@ -1236,7 +1351,17 @@ impl Rack {
             return Err(anyhow!("chaîne pleine ({MAX_CHAIN} plugins)"));
         }
         let uid = self.next_uid();
-        let mut inst = PluginInstance::load(entry, uid)?;
+        let inst = PluginInstance::load(entry, uid)?;
+        self.insert_plugin(k, inst, at)?;
+        self.info(format!("Ajouté : {}", entry.name));
+        let rack = self.chains[k].id;
+        self.remember(format!("{} ajouté", entry.name), Step::RemovePlugin { rack, uid });
+        self.save();
+        Ok(uid)
+    }
+
+    /// Range un plugin chargé à cette place de la chaîne affichée, et le branche dans le moteur.
+    fn insert_plugin(&mut self, k: usize, mut inst: PluginInstance, at: usize) -> Result<()> {
         if let Some(n) = self.engine.running.clone() {
             let slot = inst.activate(n.sample_rate as f64, n.max_block)?;
             let id = self.chains[k].id;
@@ -1246,7 +1371,6 @@ impl Rack {
                 return Err(anyhow!("le moteur audio est saturé, réessaie"));
             }
         }
-        self.info(format!("Ajouté : {}", entry.name));
         let ch = &mut self.chains[k];
         let mut order = ch.places();
         ch.plugins.push(inst);
@@ -1255,14 +1379,20 @@ impl Rack {
         self.send_order(k);
         self.update_alignment();
         self.mark_dirty();
-        self.save();
-        Ok(uid)
+        Ok(())
     }
 
     pub fn remove_plugin(&mut self, k: usize, i: usize) {
         if k >= self.chains.len() || i >= self.chains[k].plugins.len() {
             return;
         }
+        let step = {
+            let ch = &self.chains[k];
+            let at = ch.places().iter().position(|p| *p == Place::Plugin(i)).unwrap_or(usize::MAX);
+            let slot = Box::new(slot_of(&ch.plugins[i]));
+            let kept = self.kept_of(&[slot.uid], None);
+            Step::PutPlugin { rack: ch.id, at, slot, aside: false, kept }
+        };
         let ch = &mut self.chains[k];
         // En dernier, puis retiré : les introuvables gardent leur rang parmi ceux qui restent.
         let mut order = ch.places();
@@ -1283,21 +1413,28 @@ impl Rack {
         self.forget_plugin(uid);
         self.update_alignment();
         self.info(format!("Retiré : {name}"));
+        self.remember(format!("{name} retiré"), step);
+        self.say_undo();
         self.mark_dirty();
         self.save();
     }
 
     /// Retire un plugin introuvable : sa place et ses réglages ne sont plus gardés.
     pub fn remove_missing(&mut self, k: usize, uid: u64) {
+        let kept = self.kept_of(&[uid], None);
         let Some(ch) = self.chains.get_mut(k) else { return };
         let Some(j) = ch.missing.iter().position(|(_, m)| m.uid == uid) else { return };
         let mut order = ch.places();
+        let at = order.iter().position(|p| *p == Place::Missing(j)).unwrap_or(usize::MAX);
+        let rack = ch.id;
         order.retain(|p| *p != Place::Missing(j));
         order.push(Place::Missing(j));
         ch.reorder(&order);
         let Some((_, m)) = ch.missing.pop() else { return };
         self.forget_plugin(uid);
         self.info(format!("Retiré : {}", m.entry.name));
+        self.remember(format!("{} retiré", m.entry.name), Step::PutPlugin { rack, at, slot: Box::new(m), aside: true, kept });
+        self.say_undo();
         self.mark_dirty();
         self.save();
     }
@@ -1306,16 +1443,6 @@ impl Rack {
     fn forget_plugin(&mut self, uid: u64) {
         self.session.recall_safe.retain(|u| *u != uid);
         self.session.midi_bindings.retain(|b| b.target != Target::Bypass(uid));
-    }
-
-    /// Déplace un plugin chargé à la place d'un autre (rangs parmi les plugins chargés).
-    pub fn move_plugin(&mut self, k: usize, from: usize, to: usize) {
-        let Some(ch) = self.chains.get(k) else { return };
-        if from >= ch.plugins.len() || to >= ch.plugins.len() || from == to {
-            return;
-        }
-        let Some(at) = ch.places().iter().position(|p| *p == Place::Plugin(to)) else { return };
-        self.move_to(k, ch.plugins[from].uid, at);
     }
 
     /// Déplace un plugin, chargé ou introuvable, à la place `to` de la chaîne affichée.
@@ -1329,6 +1456,9 @@ impl Rack {
         let p = order.remove(from);
         order.insert(to, p);
         ch.reorder(&order);
+        let rack = ch.id;
+        let name = ch.plugins.iter().find(|p| p.uid == uid).map(|p| p.entry.name.clone()).or_else(|| ch.missing.iter().find(|(_, m)| m.uid == uid).map(|(_, m)| m.entry.name.clone()));
+        self.remember(format!("{} déplacé", name.unwrap_or_default()), Step::MovePlugin { rack, uid, to: from });
         self.send_order(k);
         self.mark_dirty();
     }
@@ -1384,7 +1514,7 @@ impl Rack {
             Ok(ed) => p.editor = Some(ed),
             Err(e) => {
                 let n = p.entry.name.clone();
-                self.info(format!("Interface de {n} : {e:#}"));
+                self.fail(format!("L'interface de {n} ne s'ouvre pas ({e:#})"));
             }
         }
     }
@@ -1412,7 +1542,9 @@ impl Rack {
 
     fn capture_one(p: &PluginInstance, scope: Scope) -> SnapEntry {
         let (c, k) = p.get_states();
-        SnapEntry { uid: p.uid, bypass: p.flags.bypass.load(Ordering::Relaxed), comp: b64(&c), ctrl: b64(&k), scope, mix: p.mix() }
+        let (comp, ctrl) = (b64(&c), b64(&k));
+        *p.from_scene.lock() = Some((comp.clone(), ctrl.clone()));
+        SnapEntry { uid: p.uid, bypass: p.flags.bypass.load(Ordering::Relaxed), comp, ctrl, scope, mix: p.mix() }
     }
 
     fn capture(&self) -> Vec<SnapEntry> {
@@ -1422,6 +1554,8 @@ impl Rack {
     pub fn snapshot_new(&mut self) {
         let n = self.session.snapshots.len() + 1;
         let entries = self.capture();
+        let step = Step::RemoveScene { at: n - 1, active: self.session.active_snapshot, resume: self.session.resume_snapshot };
+        self.remember(format!("Scène {n} capturée"), step);
         self.session.snapshots.push(Snapshot { name: format!("Scène {n}"), entries, note: String::new() });
         self.set_current_scene(self.session.snapshots.len() - 1);
         self.info(format!("Scène {n} capturée"));
@@ -1437,10 +1571,13 @@ impl Rack {
                     e.scope = old.scope;
                 }
             }
-            s.entries = entries;
+            let old = std::mem::replace(&mut s.entries, entries);
             let name = s.name.clone();
+            let step = Step::SceneContent { at: idx, entries: old, active: self.session.active_snapshot, resume: self.session.resume_snapshot };
             self.set_current_scene(idx);
             self.info(format!("Scène « {name} » remplacée par les réglages actuels"));
+            self.remember(format!("Scène « {name} » remplacée"), step);
+            self.say_undo();
             self.save();
         }
     }
@@ -1472,13 +1609,35 @@ impl Rack {
         }
     }
 
-    /// La scène changera-t-elle les réglages de ce plugin, vu la scène en cours ?
+    /// La scène en cours ne correspond plus à ce qu'on entend : un plugin qu'elle règle a bougé depuis.
+    pub fn scene_modified(&self) -> bool {
+        let Some(a) = self.current_scene() else { return false };
+        self.session.snapshots[a].entries.iter().any(|e| {
+            let Some((k, i)) = self.locate(e.uid) else { return false };
+            if e.scope == Scope::Ignore || self.session.recall_safe.contains(&e.uid) {
+                return false;
+            }
+            self.chains[k].plugins[i].flags.bypass.load(Ordering::Relaxed) != e.bypass || (e.scope == Scope::Full && self.changes_settings(e))
+        })
+    }
+
+    /// La scène changera-t-elle les réglages de ce plugin, vu ce qu'on entend maintenant ?
     pub fn changes_settings(&self, e: &SnapEntry) -> bool {
-        let s = &self.session;
-        // Sans scène en cours : les réglages de la dernière sauvegarde, faite toute seule après chaque geste.
-        let scene = self.current_scene().and_then(|a| s.snapshots[a].entries.iter().find(|x| x.uid == e.uid)).map(|x| (&x.comp, &x.ctrl));
-        let now = scene.or_else(|| s.racks.iter().flat_map(|r| &r.slots).find(|x| x.uid == e.uid).map(|x| (&x.comp, &x.ctrl)));
-        now.is_some_and(|(c, k)| *c != e.comp || *k != e.ctrl)
+        let Some((k, i)) = self.locate(e.uid) else { return false };
+        let p = &self.chains[k].plugins[i];
+        if (p.mix() - e.mix).abs() > 0.004 {
+            return true;
+        }
+        let differs = |c: &str, s: &str| (!e.comp.is_empty() && c != e.comp) || (!e.ctrl.is_empty() && s != e.ctrl);
+        if let Some((c, s)) = &*p.from_scene.lock() {
+            return differs(c, s);
+        }
+        // Un bouton vient de tourner, pas encore sauvegardé : ça a bougé, sans relire le plugin.
+        if p.moved {
+            return true;
+        }
+        // Sinon, les réglages de la dernière sauvegarde, faite toute seule après chaque geste.
+        self.session.racks.iter().flat_map(|r| &r.slots).find(|x| x.uid == e.uid).is_some_and(|x| differs(&x.comp, &x.ctrl))
     }
 
     /// Retire une scène. Si c'est celle en cours, GO reprend à celle qui la suivait. Sa commande MIDI
@@ -1487,7 +1646,11 @@ impl Rack {
         if idx >= self.session.snapshots.len() {
             return;
         }
-        self.session.snapshots.remove(idx);
+        let was = self.session.active_snapshot;
+        let midi = self.session.midi_bindings.iter().copied().filter(|b| b.target == Target::Scene(idx)).collect();
+        let scene = Box::new(self.session.snapshots.remove(idx));
+        self.remember(format!("Scène « {} » supprimée", scene.name), Step::PutScene { at: idx, scene, was, midi });
+        self.say_undo();
         let after = |k: usize| if k > idx { k - 1 } else { k };
         if self.session.active_snapshot == Some(idx) {
             self.session.active_snapshot = None;
@@ -1512,6 +1675,7 @@ impl Rack {
             return;
         }
         let s = self.session.snapshots.remove(from);
+        self.remember(format!("Scène « {} » déplacée", s.name), Step::MoveScene(to, from));
         self.session.snapshots.insert(to, s);
         self.session.active_snapshot = self.session.active_snapshot.map(|k| control::moved(k, from, to));
         // GO reprend entre deux scènes : celle qui passe devant ou derrière décale cette place.
@@ -1535,6 +1699,8 @@ impl Rack {
         let Some(snap) = self.session.snapshots.get(idx).cloned() else { return };
         let t0 = Instant::now();
         let (mut reloaded, mut protected) = (0usize, 0usize);
+        // Ce qui va être remplacé : Annuler le rend, même jamais enregistré dans une scène.
+        let mut before = Vec::new();
         for e in &snap.entries {
             if e.scope == Scope::Ignore {
                 continue;
@@ -1544,16 +1710,27 @@ impl Rack {
                 protected += 1;
                 continue;
             }
+            let p = &self.chains[k].plugins[i];
+            let mut was = Before { uid: e.uid, bypass: p.flags.bypass.load(Ordering::Relaxed), mix: p.mix(), states: None };
             if e.scope == Scope::Full {
                 let (c, s) = (unb64(&e.comp), unb64(&e.ctrl));
                 let (cur_c, cur_s) = self.chains[k].plugins[i].get_states();
                 if needs_reload(&c, &s, &cur_c, &cur_s) {
                     self.with_suspended(k, i, |p| p.set_states(&c, &s));
+                    was.states = Some((cur_c, cur_s));
                     reloaded += 1;
                 }
                 self.chains[k].plugins[i].set_mix(e.mix);
+                *self.chains[k].plugins[i].from_scene.lock() = Some((e.comp.clone(), e.ctrl.clone()));
             }
             self.chains[k].plugins[i].flags.bypass.store(e.bypass, Ordering::Relaxed);
+            if was.states.is_some() || was.bypass != e.bypass || (e.scope == Scope::Full && was.mix != e.mix) {
+                before.push(was);
+            }
+        }
+        let (active, resume) = (self.session.active_snapshot, self.session.resume_snapshot);
+        if !before.is_empty() || active != Some(idx) {
+            self.remember(format!("Scène « {} » rappelée", snap.name), Step::Recall { plugins: before, active, resume });
         }
         self.set_current_scene(idx);
         self.update_alignment();
@@ -1588,22 +1765,67 @@ impl Rack {
     /// Change ce qu'une scène modifie sur un plugin. Un plugin absent de la scène
     /// y entre avec ses réglages actuels.
     pub fn snapshot_set_scope(&mut self, idx: usize, uid: u64, scope: Scope) {
-        let Some(entry) = self.plugin(uid).map(|p| Self::capture_one(p, scope)) else { return };
-        let Some(s) = self.session.snapshots.get_mut(idx) else { return };
-        match s.entries.iter_mut().find(|e| e.uid == uid) {
-            Some(e) => e.scope = scope,
-            None if scope != Scope::Ignore => s.entries.push(entry),
-            None => {}
-        }
-        self.mark_dirty();
+        self.change_scopes(&self.scope_label(idx), &[(idx, uid, Some(scope))], &[]);
     }
 
     /// Même choix pour tous les plugins d'un rack, sauf ceux qui sont protégés.
     pub fn snapshot_set_rack_scope(&mut self, idx: usize, rack: u64, scope: Scope) {
         let Some(k) = self.rack_index(rack) else { return };
-        let uids: Vec<u64> = self.chains[k].plugins.iter().map(|p| p.uid).filter(|u| !self.is_recall_safe(*u)).collect();
-        for uid in uids {
-            self.snapshot_set_scope(idx, uid, scope);
+        let all: Vec<_> = self.chains[k].plugins.iter().map(|p| p.uid).filter(|u| !self.is_recall_safe(*u)).map(|u| (idx, u, Some(scope))).collect();
+        self.change_scopes(&self.scope_label(idx), &all, &[]);
+    }
+
+    /// Même choix pour ce plugin dans toutes les scènes ; il n'est plus protégé.
+    pub fn snapshot_set_scope_all(&mut self, uid: u64, scope: Scope) {
+        let Some(name) = self.plugin(uid).map(|p| p.entry.name.clone()) else { return };
+        let of = |s: &Snapshot| s.entries.iter().find(|e| e.uid == uid).map(|e| e.scope);
+        let first = self.session.snapshots.first().and_then(of);
+        let varied = self.session.snapshots.iter().any(|s| of(s) != first);
+        let all: Vec<_> = (0..self.session.snapshots.len()).map(|s| (s, uid, Some(scope))).collect();
+        self.change_scopes(&format!("{name} : même choix dans toutes les scènes"), &all, &[(uid, false)]);
+        if varied {
+            self.say_undo();
+        }
+    }
+
+    fn scope_label(&self, idx: usize) -> String {
+        format!("Ce que la scène « {} » modifie", self.session.snapshots.get(idx).map_or("", |s| &s.name))
+    }
+
+    /// Change des choix de scènes et des protections, en un seul geste.
+    fn change_scopes(&mut self, label: &str, scopes: &[(usize, u64, Option<Scope>)], safe: &[(u64, bool)]) {
+        let (mut old, mut was) = (Vec::new(), Vec::new());
+        for &(idx, uid, scope) in scopes {
+            let Some(at) = self.session.snapshots.get(idx).map(|s| s.entries.iter().position(|e| e.uid == uid)) else { continue };
+            let now = at.map(|i| self.session.snapshots[idx].entries[i].scope);
+            if now == scope || (now.is_none() && scope == Some(Scope::Ignore)) {
+                continue;
+            }
+            // Une scène capturée avant l'arrivée du plugin : il y entre avec ses réglages de maintenant.
+            let fresh = if now.is_none() { self.plugin(uid).zip(scope).map(|(p, s)| Self::capture_one(p, s)) } else { None };
+            let entries = &mut self.session.snapshots[idx].entries;
+            match (at, scope) {
+                (Some(i), Some(s)) => entries[i].scope = s,
+                (Some(i), None) => {
+                    entries.remove(i);
+                }
+                (None, _) => entries.extend(fresh),
+            }
+            old.push((idx, uid, now));
+        }
+        for &(uid, on) in safe {
+            let now = self.is_recall_safe(uid);
+            if now != on {
+                self.session.recall_safe.retain(|u| *u != uid);
+                if on {
+                    self.session.recall_safe.push(uid);
+                }
+                was.push((uid, now));
+            }
+        }
+        if !old.is_empty() || !was.is_empty() {
+            self.remember(label, Step::Scopes(old, was));
+            self.mark_dirty();
         }
     }
 
@@ -1613,14 +1835,10 @@ impl Rack {
 
     /// Protège un plugin : plus aucune scène ne le modifie (limiteur de sortie…).
     pub fn set_recall_safe(&mut self, uid: u64, safe: bool) {
-        self.session.recall_safe.retain(|u| *u != uid);
-        if safe {
-            self.session.recall_safe.push(uid);
-        }
-        if let Some(name) = self.plugin(uid).map(|p| p.entry.name.clone()) {
-            self.info(if safe { format!("{name} protégé : les scènes ne le modifient plus") } else { format!("{name} n'est plus protégé") });
-        }
-        self.mark_dirty();
+        let Some(name) = self.plugin(uid).map(|p| p.entry.name.clone()) else { return };
+        let msg = if safe { format!("{name} protégé : les scènes ne le modifient plus") } else { format!("{name} n'est plus protégé") };
+        self.change_scopes(&msg, &[], &[(uid, safe)]);
+        self.info(msg);
     }
 
     pub fn toggle_mute(&mut self) {
@@ -1711,6 +1929,8 @@ impl Rack {
                 if p.new_edits() {
                     self.dirty = true;
                     self.last_edit = Instant::now();
+                    p.moved = true;
+                    *p.from_scene.lock() = None;
                 }
                 let flags = p.poll();
                 if flags & (RestartFlags_::kLatencyChanged as i32) != 0 {
@@ -1745,10 +1965,10 @@ impl Rack {
         // Seules les vraies pannes arrivent ici (les micro-coupures sont juste comptées).
         let mut err = self.engine.error.lock().take();
         if self.engine.meters.broken.load(Ordering::Acquire) {
-            err = Some("erreur interne, notée dans le journal".into());
+            err = Some("une erreur de Rack Live, notée dans le journal".into());
         }
         if let Some(e) = err {
-            self.info(format!("Flux audio interrompu ({e}) : redémarrage"));
+            self.info(format!("Le son s'est coupé : {e}. Rack Live le relance"));
             self.stop_audio();
             // Le son tournait : il doit revenir, même si le démarrage automatique est décoché.
             self.last_restart_try = Some(Instant::now());
@@ -1765,7 +1985,7 @@ impl Rack {
                 Ok(()) => self.last_restart_try = None,
                 Err(e) => {
                     // Périphérique absent : on réessaie plus calmement. Noté une seule fois.
-                    let msg = format!("Redémarrage audio impossible pour l'instant : {e:#}");
+                    let msg = format!("Le son ne revient pas encore : {}", crate::engine::plain(&e));
                     if self.retry_delay < Duration::from_secs(3) {
                         self.info(msg);
                     } else {
@@ -1837,7 +2057,7 @@ impl Rack {
                 self.update_alignment();
                 self.info(format!("{} rechargé avec ses réglages", entry.name));
             }
-            Err(e) => self.info(format!("{} ne se recharge pas ({e:#})", entry.name)),
+            Err(e) => self.fail(format!("{} ne se recharge pas ({e:#}) : ses réglages sont gardés", entry.name)),
         }
     }
 
@@ -1857,7 +2077,7 @@ impl Rack {
             }
             Err(e) => {
                 let name = p.entry.name.clone();
-                self.info(format!("Réactivation de {name} impossible : {e:#}"));
+                self.fail(format!("Réactivation de {name} impossible : {e:#}"));
             }
         }
     }
@@ -2028,7 +2248,8 @@ mod tests {
         assert!(rack.chains[0].plugins[1].flags.bypass.load(Ordering::Relaxed));
 
         // Réordonnancement puis rappel : les snapshots suivent les plugins, pas les positions.
-        rack.move_plugin(0, 0, 1);
+        let first = rack.chains[0].plugins[0].uid;
+        rack.move_to(0, first, 1);
         rack.snapshot_recall(0);
         assert_eq!(gain(&rack, 1), 1.0);
 
@@ -2174,6 +2395,36 @@ mod conducteur {
         assert!(!changes(&rack, 1), "déjà à 1.0");
     }
 
+    /// « Au GO, ça change » et « Modifiée » partent de ce qu'on entend, pas de la scène enregistrée.
+    #[test]
+    fn what_go_changes_follows_the_knob_that_was_turned() {
+        use vst3::Steinberg::Vst::IComponentHandlerTrait;
+        let mut rack = rack_abcd(0); // A, B, C, D : les mêmes réglages
+        let changes = |rack: &Rack, idx: usize| rack.changes_settings(&rack.session.snapshots[idx].entries[0]);
+        assert!(!changes(&rack, 1) && !rack.scene_modified());
+        // Un bouton tourné dans la fenêtre du plugin.
+        let shared = rack.chains[0].plugins[0].shared.clone();
+        unsafe { crate::vst::host_objects::ComponentHandler { shared }.performEdit(0, 0.25) };
+        rack.chains[0].plugins[0].set_states(&0.25f64.to_le_bytes(), &[]);
+        rack.tick();
+        assert!(changes(&rack, 1) && rack.scene_modified(), "tout de suite, sans attendre la sauvegarde");
+        rack.save();
+        assert!(changes(&rack, 1) && rack.scene_modified());
+        // Rappelée : comme enregistrée. Le mélange et le bypass comptent aussi.
+        rack.snapshot_recall(0);
+        assert!(!changes(&rack, 1) && !rack.scene_modified());
+        let uid = rack.chains[0].plugins[0].uid;
+        rack.set_gain(Gain::Mix(uid), 0.5);
+        assert!(changes(&rack, 1) && rack.scene_modified());
+        rack.snapshot_update(0);
+        assert!(changes(&rack, 1) && !rack.scene_modified(), "remplacée");
+        rack.chains[0].plugins[0].flags.bypass.store(true, Ordering::Relaxed);
+        assert!(rack.scene_modified());
+        // Un plugin protégé, ou que la scène ignore, ne la modifie pas.
+        rack.session.recall_safe.push(uid);
+        assert!(!rack.scene_modified());
+    }
+
     #[test]
     fn a_learnt_command_follows_its_scene() {
         let cc = |cc: u8, target: Target| Binding { trigger: Trigger::Cc { ch: 0, cc }, target, dev: ANY_DEVICE };
@@ -2259,7 +2510,10 @@ mod stress {
                     rack.add_plugin_at(&entry, rng.next(n + 1)).unwrap();
                 }
                 1 if n > 0 => rack.remove_plugin(k, rng.next(n)),
-                2 if n > 1 => rack.move_plugin(k, rng.next(n), rng.next(n)),
+                2 if n > 1 => {
+                    let uid = rack.chains[k].plugins[rng.next(n)].uid;
+                    rack.move_to(k, uid, rng.next(n));
+                }
                 3 if n > 0 => {
                     let i = rng.next(n);
                     let b = rack.chains[k].plugins[i].flags.bypass.load(Ordering::Relaxed);
@@ -2361,6 +2615,22 @@ mod stress {
         assert_eq!(rack.session.racks[0].slots.len(), 2);
     }
 
+    /// RÉESSAYER : le plugin mis de côté reprend sa place et ses réglages ; s'il échoue encore, il y reste.
+    #[test]
+    fn a_plugin_set_aside_can_be_tried_again() {
+        let (mut rack, ids) = with_a_missing_one();
+        rack.chains[0].aside.push(ids[1]);
+        rack.reload_aside(ids[1]);
+        assert!(rack.chains[0].is_aside(ids[1]) && rack.failure.is_some(), "il plante encore : gardé de côté, et on le dit");
+        rack.chains[0].missing[0].1.entry = essai::gain();
+        rack.chains[0].missing[0].1.mix = 0.4;
+        rack.reload_aside(ids[1]);
+        assert!(rack.chains[0].missing.is_empty() && !rack.chains[0].is_aside(ids[1]));
+        assert_eq!(shown(&rack), ids, "à sa place");
+        assert!((rack.chains[0].plugins[1].mix() - 0.4).abs() < 1e-4, "avec ses réglages");
+        assert_eq!(kept(&mut rack), ids);
+    }
+
     /// Un rack « a, b, c » où b est introuvable, et l'identifiant de chacun.
     fn with_a_missing_one() -> (Rack, [u64; 3]) {
         let mut rack = Rack::new(Session::default());
@@ -2416,8 +2686,7 @@ mod stress {
         assert_eq!(shown(&rack), [c, d, e, b]);
         rack.move_to(0, b, 0);
         assert_eq!(shown(&rack), [b, c, d, e]);
-        // Menus de la Console : positions des plugins chargés seulement.
-        rack.move_plugin(0, 2, 0);
+        rack.move_to(0, e, 1);
         assert_eq!(shown(&rack), [b, e, c, d]);
         assert_eq!(kept(&mut rack), [b, e, c, d]);
     }
@@ -2525,7 +2794,7 @@ mod stress {
             }
             rack.tick();
             assert!(!rack.engine.is_running());
-            assert!(rack.journal.iter().any(|(_, m)| m.starts_with("Flux audio interrompu")));
+            assert!(rack.journal.iter().any(|(_, m)| m.starts_with("Le son s'est coupé")));
             for _ in 0..3 {
                 assert!(rack.last_restart_try.is_some(), "un nouvel essai est prévu");
                 rack.last_restart_try = Some(Instant::now() - Duration::from_secs(10));

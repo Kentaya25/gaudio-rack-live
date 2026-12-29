@@ -28,7 +28,7 @@ const FORMAT: u32 = 1;
 /// Au-delà, ce n'est pas un projet : on ne le charge pas en mémoire.
 const TROP_GROS: u64 = 512 << 20;
 /// Ce qui reste à l'ordinateur (et les champs d'avant la 0.7, vides aujourd'hui).
-const DE_L_ORDINATEUR: [&str; 14] = [
+const DE_L_ORDINATEUR: [&str; 15] = [
     "audio",
     "extra_vst3_paths",
     "console_top",
@@ -36,6 +36,7 @@ const DE_L_ORDINATEUR: [&str; 14] = [
     "rack_show",
     "scenes_show",
     "routing_cables",
+    "text_size",
     "midi_input",
     "midi_program_change",
     "slots",
@@ -344,6 +345,7 @@ pub fn sur_cet_ordinateur(p: Session, ici: &Session) -> Session {
         rack_show: ici.rack_show,
         scenes_show: ici.scenes_show,
         routing_cables: ici.routing_cables,
+        text_size: ici.text_size,
         poste: ici.poste,
         // Réglages d'avant la 0.9, repris une fois pour toutes dans les appareils du projet.
         midi_input: None,

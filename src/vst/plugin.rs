@@ -106,6 +106,11 @@ pub struct PluginInstance {
     active: bool,
     /// Derniers réglages connus : ceux qu'on garde si le plugin plante.
     last_states: Mutex<(Vec<u8>, Vec<u8>)>,
+    /// Réglages (encodés) de la dernière scène rappelée ou capturée, tant que rien n'a bougé depuis.
+    /// Certains plugins ne rendent pas les octets qu'on leur donne : on compare à ce qui a été demandé.
+    pub from_scene: Mutex<Option<(String, String)>>,
+    /// Un bouton a tourné depuis la dernière sauvegarde.
+    pub moved: bool,
     /// Plantage déjà signalé à l'utilisateur.
     pub crash_told: bool,
     /// Modifications faites dans sa fenêtre, déjà vues (voir `new_edits`).
@@ -121,7 +126,7 @@ impl PluginInstance {
     /// Instancie et initialise le plugin. Thread interface uniquement.
     pub fn load(entry: &ClassEntry, uid: u64) -> Result<PluginInstance> {
         let module = module::load(&entry.path)?;
-        let cid = hex_to_tuid(&entry.cid).ok_or_else(|| anyhow!("identifiant de classe invalide"))?;
+        let cid = hex_to_tuid(&entry.cid).ok_or_else(|| anyhow!("le fichier du plugin est abîmé"))?;
         let flags = Arc::new(SlotFlags::default());
         let crashed = |f: &SlotFlags| anyhow!("le plugin plante au chargement : {}", f.crash_reason());
         let component: Option<ComPtr<IComponent>> =
@@ -133,7 +138,7 @@ impl PluginInstance {
                 std::mem::forget(module);
                 return Err(crashed(&flags));
             }
-            None => bail!("le plugin refuse de s'instancier"),
+            None => bail!("le plugin refuse de s'ouvrir"),
         };
 
         let host = ComWrapper::new(HostApp);
@@ -145,7 +150,7 @@ impl PluginInstance {
                 return Err(crashed(&flags));
             }
             drop(ManuallyDrop::into_inner(component));
-            bail!("échec de l'initialisation du plugin");
+            bail!("le plugin ne démarre pas");
         }
 
         let (dummy_tx, _) = rtrb::RingBuffer::new(1);
@@ -233,6 +238,8 @@ impl PluginInstance {
             active: false,
             last_states: Default::default(),
             crash_told: false,
+            from_scene: Mutex::new(None),
+            moved: false,
             edits_seen: 0,
             editor: None,
         };
@@ -395,6 +402,7 @@ impl PluginInstance {
     /// Plugin planté : ils attendent son rechargement.
     pub fn set_states(&self, comp: &[u8], ctrl: &[u8]) {
         let f = &*self.flags;
+        *self.from_scene.lock() = None;
         let keep = || {
             let mut last = self.last_states.lock();
             if !comp.is_empty() {

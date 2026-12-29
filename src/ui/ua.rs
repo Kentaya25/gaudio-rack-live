@@ -30,6 +30,87 @@ pub const INK: Color32 = hex(0x101113);
 pub const RED_SOFT: Color32 = hex(0xFF8A82);
 /// « En marche », mais sans courant : l'audio est arrêté.
 pub const GREEN_DIM: Color32 = hex(0x3F7A55);
+// Surfaces, bords et textes : une teinte, un nom, un rôle.
+/// Bord d'un panneau, d'une case.
+pub const EDGE: Color32 = hex(0x3A3D42);
+/// Filet entre deux lignes, et fond d'une pastille éteinte.
+pub const RULE: Color32 = hex(0x2E3034);
+/// Fond d'une touche, d'une ligne survolée.
+pub const RAISED: Color32 = hex(0x26282B);
+/// Fond d'une tuile, d'une fenêtre de question.
+pub const TILE: Color32 = hex(0x232528);
+/// Titres et noms sur fond sombre.
+pub const TITLE: Color32 = hex(0xF1F2F3);
+/// Blanc allumé : le choix en cours, l'action principale.
+pub const LIT: Color32 = hex(0xF4F5F6);
+/// Texte courant sur fond sombre.
+pub const PALE: Color32 = hex(0xC9CBCF);
+/// Bord d'une touche sur l'argent.
+pub const EDGE_SILVER: Color32 = hex(0x6B6E73);
+/// Texte courant, un peu plus clair.
+pub const PALE_HI: Color32 = hex(0xD5D7DA);
+/// Filet et fond de ligne, plus clair.
+pub const RULE_HI: Color32 = hex(0x2B2D31);
+/// Bord sous la souris.
+pub const EDGE_HOT: Color32 = hex(0x5A5D62);
+/// Creux et bords très sombres.
+pub const DEEP: Color32 = hex(0x17181A);
+/// Le fond derrière les panneaux.
+pub const DEEPER: Color32 = hex(0x141517);
+/// Touche sombre au repos.
+pub const KEY: Color32 = hex(0x34373B);
+/// Bas des plaques d'argent.
+pub const SILVER_LOW: Color32 = hex(0xA9ACB1);
+/// Argent des plaques.
+pub const SILVER: Color32 = hex(0xC3C5C9);
+/// Bas du dégradé vert.
+pub const GREEN_LOW: Color32 = hex(0x1FB84E);
+/// Texte de ce qui retire, sur fond sombre.
+pub const REMOVE_INK: Color32 = hex(0xFFA9A3);
+/// Panneau sombre.
+pub const DARK: Color32 = hex(0x1B1D1F);
+/// GO enfoncé (haut, bas) et survolé (bas).
+pub const GO_DOWN: Color32 = hex(0x159A3F);
+pub const GO_DOWN_LOW: Color32 = hex(0x1BAB49);
+pub const GO_HOT_LOW: Color32 = hex(0x27CC5A);
+/// COUPER TOUT enfoncé.
+pub const RED_DOWN: Color32 = hex(0xC92A21);
+/// Alerte ambre : enfoncée, survolée, et le bas du bandeau MIDI.
+pub const AMBER_DOWN: Color32 = hex(0xD98F0C);
+pub const AMBER_HOT: Color32 = hex(0xFFC55A);
+pub const AMBER_LOW: Color32 = hex(0xE59A10);
+/// Bouton sombre du bandeau ambre, survolé.
+pub const AMBER_INK_HOT: Color32 = hex(0x2E2000);
+/// « M » et « MUET » sur le sombre.
+pub const MUTE_INK: Color32 = hex(0xFF9A93);
+/// Fond d'un repère jaune.
+pub const YELLOW_WELL: Color32 = hex(0x3A3410);
+/// Bord ou encre en retrait.
+pub const EDGE_DIM: Color32 = hex(0x6C7076);
+/// Encre sur le vert de GO.
+pub const GO_INK: Color32 = hex(0x04140A);
+/// Encre sur l'ambre.
+pub const AMBER_INK: Color32 = hex(0x1B1200);
+/// Texte de ce qui retire, sur l'argent.
+pub const REMOVE_SILVER: Color32 = hex(0xA30F07);
+/// Haut du dégradé vert.
+pub const GREEN_HOT: Color32 = hex(0x3BE771);
+/// Vert très sombre.
+pub const GREEN_DEEP: Color32 = hex(0x0B4A1E);
+/// Jaune très pâle.
+pub const YELLOW_PALE: Color32 = hex(0xFFF6C2);
+/// Texte vert sur fond sombre.
+pub const GREEN_INK: Color32 = hex(0x5CF08C);
+/// Haut des plaques d'argent.
+pub const PALE_TOP: Color32 = hex(0xD9DADD);
+/// Fond d'une pastille « fait ».
+pub const GREEN_BG: Color32 = hex(0x1C2B21);
+/// Argent, plus clair.
+pub const SILVER_HI: Color32 = hex(0xCDD0D4);
+/// Bord discret.
+pub const EDGE_LOW: Color32 = hex(0x44484E);
+/// Bord d'une touche sombre.
+pub const EDGE_MID: Color32 = hex(0x5E6166);
 // Couleurs qui ont un sens
 pub const GREEN: Color32 = hex(0x27D85E);
 pub const RED: Color32 = hex(0xFF3B30);
@@ -89,26 +170,26 @@ pub fn hgrad(p: &Painter, r: Rect, stops: &[(f32, Color32)]) {
 
 /// Argent brossé (tranches des racks).
 pub fn silver(p: &Painter, r: Rect) {
-    hgrad(p, r, &[(0.0, hex(0xA9ACB1)), (0.05, hex(0xCDD0D4)), (0.5, hex(0xC2C5C9)), (0.95, hex(0xCBCED2)), (1.0, hex(0xA2A5AA))]);
+    hgrad(p, r, &[(0.0, SILVER_LOW), (0.05, SILVER_HI), (0.5, SILVER), (0.95, SILVER_HI), (1.0, hex(0xA2A5AA))]);
     let mut y = r.top() + 1.0;
     while y < r.bottom() {
         p.line_segment([pos2(r.left(), y), pos2(r.right(), y)], Stroke::new(1.0, Color32::from_white_alpha(9)));
         y += 3.0;
     }
     p.line_segment([r.left_top(), r.left_bottom()], Stroke::new(1.0, Color32::from_white_alpha(140)));
-    p.line_segment([r.right_top(), r.right_bottom()], Stroke::new(1.0, hex(0x6C6F74)));
+    p.line_segment([r.right_top(), r.right_bottom()], Stroke::new(1.0, EDGE_SILVER));
 }
 
 /// Anthracite (tranches de sortie).
 pub fn anthracite(p: &Painter, r: Rect) {
-    hgrad(p, r, &[(0.0, hex(0x24262A)), (0.05, hex(0x34373B)), (0.5, hex(0x2E3034)), (0.95, hex(0x33363A)), (1.0, hex(0x222428))]);
+    hgrad(p, r, &[(0.0, RAISED), (0.05, KEY), (0.5, RULE), (0.95, KEY), (1.0, TILE)]);
     p.line_segment([r.left_top(), r.left_bottom()], Stroke::new(1.0, Color32::from_white_alpha(20)));
-    p.line_segment([r.right_top(), r.right_bottom()], Stroke::new(1.0, hex(0x111111)));
+    p.line_segment([r.right_top(), r.right_bottom()], Stroke::new(1.0, INK));
 }
 
 /// Noir du maître.
 pub fn master_bg(p: &Painter, r: Rect) {
-    hgrad(p, r, &[(0.0, hex(0x1C1D20)), (0.06, hex(0x27292C)), (0.94, hex(0x232528)), (1.0, hex(0x1A1B1E))]);
+    hgrad(p, r, &[(0.0, DARK), (0.06, RAISED), (0.94, TILE), (1.0, DARK)]);
     p.line_segment([r.left_top(), r.left_bottom()], Stroke::new(1.0, Color32::BLACK));
 }
 
@@ -122,14 +203,14 @@ pub fn well(p: &Painter, r: Rect, on_silver: bool) {
 
 /// Bandeau de section (« SORTIE », « MAÎTRE ») : gris foncé, texte en capitales.
 pub fn band(p: &Painter, r: Rect, text: &str) {
-    vgrad(p, r, &[(0.0, hex(0x3A3D41)), (1.0, hex(0x2D2F33))]);
+    vgrad(p, r, &[(0.0, EDGE), (1.0, RULE)]);
     band_edges(p, r);
-    p.text(r.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, text, caps(13.0), hex(0xF4F5F6));
+    p.text(r.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, text, caps(13.0), LIT);
 }
 
 fn band_edges(p: &Painter, r: Rect) {
-    p.line_segment([r.left_top(), r.right_top()], Stroke::new(1.0, hex(0x2A2C2F)));
-    p.line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(1.0, hex(0x1B1C1E)));
+    p.line_segment([r.left_top(), r.right_top()], Stroke::new(1.0, RULE_HI));
+    p.line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(1.0, DARK));
 }
 
 /// Bandeau d'une partie qui s'ouvre et se referme (« CHAÎNE », « DÉPARTS ») : chevron, titre, nombre.
@@ -138,19 +219,19 @@ pub fn band_fold(ui: &mut egui::Ui, r: Rect, id: egui::Id, text: &str, right: &s
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), open, text));
     let p = ui.painter();
     let (a, b) = if resp.is_pointer_button_down_on() {
-        (hex(0x36393D), hex(0x45484D))
+        (KEY, EDGE_LOW)
     } else if resp.hovered() {
-        (hex(0x5E6167), hex(0x4B4E53))
+        (EDGE_MID, INK_S2)
     } else {
-        (hex(0x505358), hex(0x3E4145))
+        (hex(0x505358), hex(0x3F4247))
     };
     vgrad(p, r, &[(0.0, a), (1.0, b)]);
     band_edges(p, r);
     let c = pos2(r.left() + 13.0, r.center().y);
     let pts = if open { vec![c + vec2(-4.0, -2.0), c + vec2(0.0, 2.0), c + vec2(4.0, -2.0)] } else { vec![c + vec2(-2.0, -4.0), c + vec2(2.0, 0.0), c + vec2(-2.0, 4.0)] };
     p.add(egui::Shape::line(pts, Stroke::new(1.8, INK_D)));
-    p.text(pos2(r.left() + 24.0, r.center().y), Align2::LEFT_CENTER, text, caps(13.0), hex(0xF4F5F6));
-    p.text(r.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, right, caps(13.0), hex(0xD5D7DA));
+    p.text(pos2(r.left() + 24.0, r.center().y), Align2::LEFT_CENTER, text, caps(13.0), LIT);
+    p.text(r.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, right, caps(13.0), PALE_HI);
     resp
 }
 
@@ -189,7 +270,7 @@ pub fn button(ui: &mut egui::Ui, r: Rect, id: egui::Id, label: Label, lit: Optio
             ink_lit
         }
         None if down => {
-            let (a, b, edge, ink) = if dark { (hex(0x26282B), hex(0x34373B), hex(0x17181A), hex(0xECEDEF)) } else { (hex(0xA9ACB1), hex(0xC2C5C9), hex(0x6B6E73), hex(0x1C1D1F)) };
+            let (a, b, edge, ink) = if dark { (RAISED, KEY, DEEP, LCD) } else { (SILVER_LOW, SILVER, EDGE_SILVER, DARK) };
             vgrad_rounded(p, r, a, b);
             p.rect_stroke(r, 4.0, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
             sunk(p, r);
@@ -205,18 +286,18 @@ pub fn button(ui: &mut egui::Ui, r: Rect, id: egui::Id, label: Label, lit: Optio
             ink_lit
         }
         None if dark => {
-            let (a, b) = if hov { (hex(0x6A6D72), hex(0x4A4D52)) } else { (hex(0x5A5D62), hex(0x3D4044)) };
+            let (a, b) = if hov { (EDGE_SILVER, INK_S2) } else { (EDGE_HOT, hex(0x3D4044)) };
             vgrad_rounded(p, r, a, b);
-            p.rect_stroke(r, 4.0, Stroke::new(1.0, hex(0x17181A)), egui::StrokeKind::Inside);
+            p.rect_stroke(r, 4.0, Stroke::new(1.0, DEEP), egui::StrokeKind::Inside);
             p.line_segment([r.left_top() + vec2(3.0, 1.0), r.right_top() + vec2(-3.0, 1.0)], Stroke::new(1.0, Color32::from_white_alpha(45)));
-            hex(0xECEDEF)
+            LCD
         }
         None => {
-            let (a, b) = if hov { (hex(0xFFFFFF), hex(0xD6D8DB)) } else { (hex(0xF4F5F6), hex(0xC8CACD)) };
+            let (a, b) = if hov { (hex(0xFFFFFF), PALE_HI) } else { (LIT, PALE) };
             vgrad_rounded(p, r, a, b);
-            p.rect_stroke(r, 4.0, Stroke::new(1.0, hex(0x6B6E73)), egui::StrokeKind::Inside);
+            p.rect_stroke(r, 4.0, Stroke::new(1.0, EDGE_SILVER), egui::StrokeKind::Inside);
             p.line_segment([r.left_top() + vec2(3.0, 1.0), r.right_top() + vec2(-3.0, 1.0)], Stroke::new(1.0, Color32::WHITE));
-            hex(0x1C1D1F)
+            DARK
         }
     };
     match label {
@@ -237,7 +318,7 @@ fn sunk(p: &Painter, r: Rect) {
 pub fn active_bar(p: &Painter, r: Rect) {
     let b = Rect::from_min_max(pos2(r.left() + 8.0, r.bottom() - 6.0), pos2(r.right() - 8.0, r.bottom() - 3.0));
     p.rect_filled(b.expand(1.5), 3.0, Color32::from_white_alpha(36));
-    p.rect_filled(b, 1.5, hex(0xF4F5F6));
+    p.rect_filled(b, 1.5, LIT);
 }
 
 /// Bouton sombre dont le texte a sa propre couleur (retirer : rouge).
@@ -340,6 +421,20 @@ pub fn caret(p: &Painter, c: Pos2, color: Color32) {
     p.add(egui::Shape::convex_polygon(vec![c + vec2(-4.5, -2.5), c + vec2(4.5, -2.5), c + vec2(0.0, 3.0)], color, Stroke::NONE));
 }
 
+/// Flèche qui revient (annuler), ou la même dans l'autre sens (rétablir) : la police n'a pas le glyphe.
+pub fn turn_arrow(p: &Painter, c: Pos2, back: bool, color: Color32) {
+    let s = if back { 1.0 } else { -1.0 };
+    let at = |x: f32, y: f32| c + vec2(x * s, y);
+    let mut pts = vec![at(-6.0, -3.5), at(2.0, -3.5)];
+    pts.extend((1..=10).map(|i| {
+        let a = (-90.0 + 18.0 * i as f32).to_radians();
+        at(2.0 + a.cos() * 4.5, 1.0 + a.sin() * 4.5)
+    }));
+    pts.push(at(-3.0, 5.5));
+    p.add(egui::Shape::line(pts, Stroke::new(1.8, color)));
+    p.add(egui::Shape::line(vec![at(-2.8, -7.0), at(-6.4, -3.5), at(-2.8, 0.0)], Stroke::new(1.8, color)));
+}
+
 /// LED ronde.
 pub fn led(p: &Painter, c: Pos2, r: f32, color: Color32, on: bool) {
     if on {
@@ -349,13 +444,49 @@ pub fn led(p: &Painter, c: Pos2, r: f32, color: Color32, on: bool) {
         }
         p.circle_filled(c, r, color);
     } else {
-        p.circle_filled(c, r, hex(0x3A3D41));
+        p.circle_filled(c, r, EDGE);
+    }
+}
+
+/// Bouton éteint : assombri, et annoncé éteint aux lecteurs d'écran.
+pub fn dim(ui: &egui::Ui, r: Rect, resp: &Response, name: &str) {
+    ui.painter().rect_filled(r, 4.0, Color32::from_black_alpha(130));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, false, name));
+}
+
+/// Nom entier d'un bouton d'une lettre, pour qui l'écoute au lieu de le voir : « Solo · Voix lead ».
+pub fn tell(ui: &egui::Ui, resp: &Response, on: bool, name: String) {
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, &name));
+}
+
+/// « ··· » : le menu d'un objet, à portée de clic. `ink` : sur le fond de l'objet.
+pub fn dots(ui: &mut egui::Ui, r: Rect, id: egui::Id, name: &str, ink: Color32) -> Response {
+    let resp = ui.interact(r, id, Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
+    let p = ui.painter();
+    if open {
+        p.rect_filled(r, 4.0, LIT);
+    } else if resp.hovered() {
+        p.rect_filled(r, 4.0, ink.gamma_multiply(0.18));
+    }
+    let k = (r.width() / 24.0).min(1.3);
+    for dx in [-5.5, 0.0, 5.5] {
+        p.circle_filled(r.center() + vec2(dx * k, 0.0), 1.9 * k, if open { INK } else { ink });
+    }
+    resp
+}
+
+/// Croix de fermeture. `d` : la moitié de sa largeur.
+pub fn cross(p: &Painter, c: Pos2, d: f32, ink: Color32) {
+    for v in [vec2(d, d), vec2(d, -d)] {
+        p.line_segment([c - v, c + v], Stroke::new(2.0, ink));
     }
 }
 
 /// LED éteinte : un anneau creux (contourné, caché).
 pub fn led_off(p: &Painter, c: Pos2, r: f32) {
-    p.circle_stroke(c, r - 0.5, Stroke::new(1.4, hex(0x7C8086)));
+    p.circle_stroke(c, r - 0.5, Stroke::new(1.4, SEC_FADE));
 }
 
 // ---------------------------------------------------------------------------
@@ -363,8 +494,8 @@ pub fn led_off(p: &Painter, c: Pos2, r: f32) {
 // ---------------------------------------------------------------------------
 
 /// Bouton rotatif noir à pointeur blanc. `t` = position de 0 à 1, l'anneau part de `t0`.
-/// Glisser vers le haut ou le bas, molette (un cran = `step`). Le double-clic est laissé à l'appelant.
-pub fn knob(ui: &mut egui::Ui, r: Rect, id: egui::Id, t: &mut f32, t0: f32, ring: Color32, dark_bg: bool, step: f32) -> (bool, Response) {
+/// Glisser vers le haut ou le bas, molette ou flèches (un cran = `step`) ; double-clic ou Origine : `rest`.
+pub fn knob(ui: &mut egui::Ui, r: Rect, id: egui::Id, t: &mut f32, t0: f32, ring: Color32, dark_bg: bool, (step, rest): (f32, f32)) -> (bool, Response) {
     let resp = ui.interact(r, id, Sense::click_and_drag());
     let mut nt = *t;
     // Position exacte gardée pendant le glissé : l'appelant arrondit la valeur sans bloquer les petits gestes.
@@ -377,11 +508,10 @@ pub fn knob(ui: &mut egui::Ui, r: Rect, id: egui::Id, t: &mut f32, t0: f32, ring
         ui.data_mut(|d| d.insert_temp(acc_id, acc));
         nt = acc;
     }
-    if resp.hovered() {
-        let scroll = wheel(ui);
-        if scroll != 0.0 {
-            nt += scroll.signum() * step;
-        }
+    let (turns, home) = turned(ui, &resp);
+    nt += turns * step;
+    if home || resp.double_clicked() {
+        nt = rest;
     }
     nt = nt.clamp(0.0, 1.0);
     let changed = nt != *t;
@@ -391,6 +521,84 @@ pub fn knob(ui: &mut egui::Ui, r: Rect, id: egui::Id, t: &mut f32, t0: f32, ring
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
     }
     (changed, resp)
+}
+
+/// Course d'un bouton rotatif réglé en dB.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Course {
+    /// Trim : ±24 dB.
+    Trim,
+    /// Départ : la loi du fader.
+    Fader,
+}
+
+/// Bouton rotatif en dB, au demi-dB : glisser, molette, flèches du clavier ; double-clic ou Origine : 0 dB.
+pub fn db_knob(ui: &mut egui::Ui, r: Rect, id: egui::Id, db: &mut f32, course: Course, ring: Color32, dark_bg: bool) -> (bool, Response) {
+    let (at, from, t0): (fn(f32) -> f32, fn(f32) -> f32, f32) = match course {
+        Course::Trim => (|v| (v + 24.0) / 48.0, |t| t * 48.0 - 24.0, 0.5),
+        Course::Fader => (|v| 1.0 - fader_pos(v), |t| fader_db(1.0 - t), 0.0),
+    };
+    let mut t = at(*db);
+    // Pas nul : les crans se comptent en dB, plus bas.
+    let (changed, resp) = knob(ui, r, id, &mut t, t0, ring, dark_bg, (0.0, at(0.0)));
+    let mut v = if changed { (from(t) * 2.0).round() / 2.0 } else { *db };
+    let (turns, home) = ui.data_mut(|d| d.remove_temp::<(f32, bool)>(turns_id(id))).unwrap_or_default();
+    if turns != 0.0 {
+        v = nudge(*db, turns);
+    }
+    if home || resp.double_clicked() {
+        v = 0.0;
+    }
+    v = v.clamp(from(0.0), from(1.0));
+    say_value(ui, id, db_text(v));
+    let changed = v != *db;
+    *db = v;
+    (changed, resp)
+}
+
+/// Un cran = 0,5 dB, posé sur la grille ; cran fin (Maj) = 0,1 dB.
+fn nudge(db: f32, turns: f32) -> f32 {
+    let v = db + turns * 0.5;
+    let grid = if turns.fract() == 0.0 { 2.0 } else { 10.0 };
+    (v * grid).round() / grid
+}
+
+fn turns_id(id: egui::Id) -> egui::Id {
+    id.with("crans")
+}
+
+/// Valeur en toutes lettres, lue par un lecteur d'écran (reprise par `Hint::hint`).
+pub fn say_value(ui: &egui::Ui, id: egui::Id, text: String) {
+    ui.data_mut(|d| d.insert_temp(id.with(widgets::VALUE), text));
+}
+
+/// Crans demandés à la molette (souris dessus) ou aux flèches (réglage choisi avec Tab), et la touche Origine.
+fn turned(ui: &egui::Ui, resp: &Response) -> (f32, bool) {
+    let mut turns = 0.0;
+    let mut home = false;
+    if resp.hovered() {
+        let scroll = wheel(ui, resp.id);
+        if scroll != 0.0 {
+            turns += scroll.signum();
+        }
+    }
+    if resp.has_focus() {
+        let mine = egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() };
+        ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, mine));
+        ui.input_mut(|i| {
+            use egui::{Key, Modifiers};
+            for (m, by) in [(Modifiers::SHIFT, 0.2), (Modifiers::NONE, 1.0)] {
+                for (k, dir) in [(Key::ArrowUp, 1.0), (Key::ArrowRight, 1.0), (Key::ArrowDown, -1.0), (Key::ArrowLeft, -1.0)] {
+                    turns += by * dir * i.count_and_consume_key(m, k) as f32;
+                }
+            }
+            home = i.consume_key(Modifiers::NONE, Key::Home);
+        });
+    }
+    if turns != 0.0 || home {
+        ui.data_mut(|d| d.insert_temp(turns_id(resp.id), (turns, home)));
+    }
+    (turns, home)
 }
 
 /// Dessin d'un bouton rotatif : `t` = position (0 à 1), `t0` = départ de l'anneau.
@@ -416,13 +624,13 @@ pub fn draw_knob(p: &Painter, r: Rect, t: f32, t0: f32, ring: Color32, dark_bg: 
     // Corps : ombre, puis disques de plus en plus clairs vers le reflet en haut à gauche.
     p.circle_filled(c + vec2(0.0, 2.0), rad + 0.5, Color32::from_black_alpha(110));
     p.circle_filled(c, rad, hex(0x050506));
-    p.circle_filled(c, rad - 1.0, hex(0x111213));
-    p.circle_filled(c - vec2(rad * 0.10, rad * 0.14), rad * 0.78, hex(0x1C1D1F));
-    p.circle_filled(c - vec2(rad * 0.20, rad * 0.30), rad * 0.45, if hot { hex(0x3A3C40) } else { hex(0x2B2C2F) });
+    p.circle_filled(c, rad - 1.0, INK);
+    p.circle_filled(c - vec2(rad * 0.10, rad * 0.14), rad * 0.78, DARK);
+    p.circle_filled(c - vec2(rad * 0.20, rad * 0.30), rad * 0.45, if hot { EDGE } else { RULE_HI });
     p.circle_stroke(c, rad - 0.5, Stroke::new(1.0, Color32::from_white_alpha(28)));
     let a = ang(t);
     let dir = vec2(a.cos(), a.sin());
-    p.line_segment([c + dir * rad * 0.18, c + dir * rad * 0.80], Stroke::new(2.4, hex(0xF4F4F4)));
+    p.line_segment([c + dir * rad * 0.18, c + dir * rad * 0.80], Stroke::new(2.4, LIT));
 }
 
 // ---------------------------------------------------------------------------
@@ -458,9 +666,26 @@ pub fn fader_db(pos: f32) -> f32 {
 pub fn db_text(db: f32) -> String {
     if db <= -59.95 {
         "−∞ dB".into()
+    } else if db.abs() < 0.05 {
+        "0,0 dB".into()
     } else {
         format!("{} dB", format!("{:+.1}", db).replace('.', ",").replace('-', "−"))
     }
+}
+
+/// Niveau écrit à la main : « −6 », « +3,5 dB », « −∞ ».
+fn parse_db(t: &str) -> Option<f32> {
+    let t = t.trim().to_lowercase().replace('−', "-").replace(',', ".");
+    let t = t.strip_suffix("db").unwrap_or(&t).trim();
+    if matches!(t, "-∞" | "-inf") {
+        return Some(-60.0);
+    }
+    t.parse().ok().filter(|v: &f32| v.is_finite())
+}
+
+/// Clic dans la fente : le capuchon y va, mais un clic raté ne fait jamais dépasser 0 dB d'un coup.
+fn slot_click(now: f32, clicked: f32) -> f32 {
+    clicked.min(now.max(0.0))
 }
 
 pub const FADER_W: f32 = 68.0;
@@ -479,20 +704,19 @@ pub fn fader(ui: &mut egui::Ui, r: Rect, id: egui::Id, v: &mut f32, dark: bool) 
         if let Some(pp) = resp.interact_pointer_pos() {
             let cap_y = usable.top() + fader_pos(nv) * usable.height();
             if (pp.y - cap_y).abs() > CAP_H / 2.0 {
-                nv = fader_db((pp.y - usable.top()) / usable.height());
+                nv = slot_click(nv, fader_db((pp.y - usable.top()) / usable.height()));
             }
         }
     }
-    if resp.hovered() {
-        let scroll = wheel(ui);
-        if scroll != 0.0 {
-            nv += scroll.signum() * 0.5;
-        }
+    let (turns, home) = turned(ui, &resp);
+    if turns != 0.0 {
+        nv = nudge(nv, turns);
     }
-    if resp.double_clicked() {
+    if home || resp.double_clicked() {
         nv = 0.0;
     }
     nv = (nv.clamp(-60.0, 12.0) * 10.0).round() / 10.0;
+    say_value(ui, id, db_text(nv));
     let changed = nv != *v;
     *v = nv;
     let p = ui.painter();
@@ -539,20 +763,19 @@ pub fn hfader(ui: &mut egui::Ui, r: Rect, id: egui::Id, v: &mut f32) -> (bool, R
     } else if resp.clicked() {
         if let Some(pp) = resp.interact_pointer_pos() {
             if (pp.x - at(nv)).abs() > HCAP_W / 2.0 {
-                nv = fader_db(1.0 - (pp.x - x0) / usable);
+                nv = slot_click(nv, fader_db(1.0 - (pp.x - x0) / usable));
             }
         }
     }
-    if resp.hovered() {
-        let scroll = wheel(ui);
-        if scroll != 0.0 {
-            nv += scroll.signum() * 0.5;
-        }
+    let (turns, home) = turned(ui, &resp);
+    if turns != 0.0 {
+        nv = nudge(nv, turns);
     }
-    if resp.double_clicked() {
+    if home || resp.double_clicked() {
         nv = 0.0;
     }
     nv = (nv.clamp(-60.0, 12.0) * 10.0).round() / 10.0;
+    say_value(ui, id, db_text(nv));
     let changed = nv != *v;
     *v = nv;
     let p = ui.painter();
@@ -751,22 +974,77 @@ pub fn scroll_mark(p: &Painter, track: Rect, off: f32, view_h: f32, content_h: f
     }
     let hh = (track.height() * view_h / content_h).clamp(24.0_f32.min(track.height()), track.height());
     let y = track.top() + (track.height() - hh) * (off / (content_h - view_h).max(1.0)).clamp(0.0, 1.0);
-    p.rect_filled(Rect::from_min_size(pos2(track.left(), y), vec2(track.width(), hh)), 2.0, hex(0x8C9096));
+    p.rect_filled(Rect::from_min_size(pos2(track.left(), y), vec2(track.width(), hh)), 2.0, INK_D3);
 }
 
-/// Afficheur réglable (volume en dB) : glisser vers le haut ou le bas, ou molette (0,5 dB par cran).
-/// Le double-clic est laissé à l'appelant.
-pub fn drag_lcd(ui: &mut egui::Ui, r: Rect, id: egui::Id, v: &mut f32, min: f32, max: f32, color: Color32, size: f32) -> (bool, Response) {
+/// Afficheur en dB : glisser vers le haut ou le bas, molette, flèches ; clic (ou Entrée) : écrire la valeur.
+pub fn db_lcd(ui: &mut egui::Ui, r: Rect, id: egui::Id, v: &mut f32, course: Course, look: (Color32, f32, bool)) -> (bool, Response) {
+    let (color, size, on_silver) = look;
+    let (min, max) = if course == Course::Trim { (-24.0, 24.0) } else { (-60.0, 12.0) };
+    let key = id.with("ecrit");
+    if let Some(mut t) = ui.data(|d| d.get_temp::<String>(key)) {
+        let p = ui.painter().clone();
+        well(&p, r, on_silver);
+        let te = id.with("champ");
+        let resp = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(r.shrink2(vec2(3.0, 1.0))), |ui| {
+                ui.visuals_mut().selection.bg_fill = hex(0x2F6BFF);
+                ui.visuals_mut().selection.stroke.color = Color32::WHITE;
+                ui.add(
+                    egui::TextEdit::singleline(&mut t)
+                        .id(te)
+                        .frame(egui::Frame::NONE)
+                        .margin(egui::Margin::ZERO)
+                        .font(caps(size))
+                        .text_color(LCD)
+                        .desired_width(f32::INFINITY)
+                        .min_size(r.size() - vec2(6.0, 2.0))
+                        .char_limit(9)
+                        .align(Align2::CENTER_CENTER),
+                )
+            })
+            .inner;
+        p.rect_stroke(r, 3.0, Stroke::new(2.0, hex(0x7FA4FF)), egui::StrokeKind::Inside);
+        let first = ui.data_mut(|d| d.remove_temp::<bool>(te)).is_some();
+        if first {
+            resp.request_focus();
+            let mut s = egui::TextEdit::load_state(ui.ctx(), te).unwrap_or_default();
+            s.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(t.chars().count()))));
+            s.store(ui.ctx(), te);
+        }
+        let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        if !first && (resp.lost_focus() || esc) {
+            ui.data_mut(|d| d.remove_temp::<String>(key));
+            // Échap laisse la valeur comme elle était ; Entrée ou un clic ailleurs la prend.
+            if let Some(x) = parse_db(&t).filter(|_| !esc) {
+                let x = (x.clamp(min, max) * 10.0).round() / 10.0;
+                let changed = x != *v;
+                *v = x;
+                return (changed, resp);
+            }
+        } else {
+            ui.data_mut(|d| d.insert_temp(key, t));
+        }
+        return (false, resp);
+    }
     let (changed, resp) = drag_db(ui, r, id, v, min, max);
     let p = ui.painter();
-    lcd(p, r, &db_text(*v), color, size, false);
+    lcd(p, r, &db_text(*v), color, size, on_silver);
     if resp.hovered() || resp.dragged() {
         p.rect_stroke(r, 3.0, Stroke::new(1.0, Color32::from_white_alpha(60)), egui::StrokeKind::Inside);
+    }
+    if resp.clicked() {
+        let t = if *v <= -59.95 { "−∞".to_string() } else { db_text(*v).trim_end_matches(" dB").to_string() };
+        ui.data_mut(|d| {
+            d.insert_temp(key, t);
+            d.insert_temp(id.with("champ"), true);
+        });
+        ui.ctx().request_repaint();
     }
     (changed, resp)
 }
 
-/// Réglage d'une valeur en dB sans dessin : glisser vers le haut ou le bas, ou molette (0,5 dB par cran).
+/// Réglage d'une valeur en dB sans dessin : glisser vers le haut ou le bas, molette, flèches (0,5 dB par cran).
 pub fn drag_db(ui: &mut egui::Ui, r: Rect, id: egui::Id, v: &mut f32, min: f32, max: f32) -> (bool, Response) {
     let resp = ui.interact(r, id, Sense::click_and_drag());
     let acc_id = id.with("acc");
@@ -780,14 +1058,18 @@ pub fn drag_db(ui: &mut egui::Ui, r: Rect, id: egui::Id, v: &mut f32, min: f32, 
         ui.data_mut(|d| d.insert_temp(acc_id, acc));
         nv = (acc * 2.0).round() / 2.0;
     }
+    let (turns, home) = turned(ui, &resp);
+    if turns != 0.0 {
+        nv = nudge(nv, turns);
+    }
+    if home {
+        nv = 0.0;
+    }
     if resp.hovered() {
-        let scroll = wheel(ui);
-        if scroll != 0.0 {
-            nv = ((nv + scroll.signum() * 0.5) * 2.0).round() / 2.0;
-        }
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
     }
     nv = nv.clamp(min, max);
+    say_value(ui, id, db_text(nv));
     let changed = nv != *v;
     *v = nv;
     (changed, resp)
@@ -796,8 +1078,8 @@ pub fn drag_db(ui: &mut egui::Ui, r: Rect, id: egui::Id, v: &mut f32, min: f32, 
 /// Panneau anthracite à coins ronds, posé avec une ombre (afficheurs, cartes du routing).
 pub fn dark_panel(p: &Painter, r: Rect) {
     p.rect_filled(r.translate(vec2(0.0, 2.0)), 6.0, Color32::from_black_alpha(110));
-    p.rect_filled(r, 6.0, hex(0x26282C));
-    hgrad(p, r.shrink2(vec2(5.0, 0.0)), &[(0.0, hex(0x2E3034)), (0.08, hex(0x33363A)), (0.5, hex(0x2E3034)), (0.92, hex(0x323539)), (1.0, hex(0x2C2E32))]);
+    p.rect_filled(r, 6.0, RAISED);
+    hgrad(p, r.shrink2(vec2(5.0, 0.0)), &[(0.0, RULE), (0.08, KEY), (0.5, RULE), (0.92, KEY), (1.0, RULE)]);
     p.rect_stroke(r, 6.0, Stroke::new(1.0, Color32::from_black_alpha(150)), egui::StrokeKind::Inside);
 }
 
@@ -808,10 +1090,10 @@ pub fn jack(p: &Painter, c: Pos2, ring: Option<Color32>) {
         p.circle_filled(c, 15.0, col.gamma_multiply(0.2));
         p.circle_filled(c, 12.0, col);
     }
-    p.circle_filled(c, 10.0, hex(0x5A5D62));
-    p.circle_filled(c, 8.6, hex(0x9A9DA2));
+    p.circle_filled(c, 10.0, EDGE_HOT);
+    p.circle_filled(c, 8.6, INK_D2);
     p.circle_filled(c, 6.6, hex(0xE9EAEB));
-    p.circle_filled(c, 4.4, hex(0x8E9196));
+    p.circle_filled(c, 4.4, INK_D3);
     p.circle_filled(c, 3.6, hex(0x050506));
 }
 
@@ -821,7 +1103,7 @@ pub fn switch(ui: &mut egui::Ui, r: Rect, id: egui::Id, on: bool) -> Response {
     let p = ui.painter();
     let rad = r.height() / 2.0;
     if on {
-        p.rect_filled(r, rad, hex(0x1FB84E));
+        p.rect_filled(r, rad, GREEN_LOW);
         p.rect_filled(Rect::from_min_max(r.min + vec2(rad * 0.6, 2.0), pos2(r.right() - rad * 0.6, r.center().y)), rad * 0.5, Color32::from_white_alpha(28));
     } else {
         p.rect_filled(r, rad, WELL_BG);
@@ -829,7 +1111,7 @@ pub fn switch(ui: &mut egui::Ui, r: Rect, id: egui::Id, on: bool) -> Response {
     p.rect_stroke(r, rad, Stroke::new(1.0, Color32::from_black_alpha(140)), egui::StrokeKind::Inside);
     let c = pos2(if on { r.right() - rad } else { r.left() + rad }, r.center().y);
     p.circle_filled(c + vec2(0.0, 1.5), rad - 3.0, Color32::from_black_alpha(120));
-    p.circle_filled(c, rad - 3.0, if on { hex(0xE4E5E7) } else { hex(0x8C9096) });
+    p.circle_filled(c, rad - 3.0, if on { INK_D } else { INK_D3 });
     p.circle_filled(c - vec2(0.0, (rad - 3.0) * 0.35), (rad - 3.0) * 0.55, if on { hex(0xFBFBFB) } else { hex(0x9EA2A8) });
     if resp.hovered() {
         p.rect_stroke(r.expand(1.0), rad + 1.0, Stroke::new(1.0, Color32::from_white_alpha(50)), egui::StrokeKind::Outside);
@@ -923,7 +1205,7 @@ pub fn meter(p: &Painter, r: Rect, states: &[&MeterState], z: MeterSize, on_silv
 
 #[cfg(test)]
 mod tests {
-    use super::{db_text, fader_db, fader_pos, meter_t, peak_text, zone, RED, RED_DB, ZG, ZY};
+    use super::{db_text, fader_db, fader_pos, meter_t, parse_db, peak_text, slot_click, zone, RED, RED_DB, ZG, ZY};
 
     #[test]
     fn red_starts_at_minus_three_on_every_meter() {
@@ -931,6 +1213,29 @@ mod tests {
         assert!((meter_t(RED_DB) - ZY).abs() < 1e-6 && (meter_t(-12.0) - ZG).abs() < 1e-6);
         assert_ne!(zone(meter_t(-3.1), true), RED);
         assert_eq!(zone(meter_t(-2.9), true), RED);
+    }
+
+    #[test]
+    fn a_typed_level_is_understood() {
+        for (t, v) in [("-6", -6.0), ("−6,5 dB", -6.5), ("+3", 3.0), ("0", 0.0), (" 2.25 db ", 2.25), ("−∞", -60.0), ("-inf", -60.0), ("90", 90.0)] {
+            assert_eq!(parse_db(t), Some(v), "{t}");
+        }
+        for t in ["", "-", "fort", "6-"] {
+            assert_eq!(parse_db(t), None, "{t}");
+        }
+    }
+
+    #[test]
+    fn a_click_in_the_slot_never_jumps_above_zero() {
+        assert_eq!(slot_click(-20.0, 9.0), 0.0);
+        assert_eq!(slot_click(-20.0, -6.0), -6.0);
+        assert_eq!(slot_click(5.0, 9.0), 5.0, "déjà plus haut : il ne monte pas plus");
+        assert_eq!(slot_click(5.0, -3.0), -3.0);
+    }
+
+    #[test]
+    fn a_zero_level_has_no_sign() {
+        assert_eq!([db_text(0.0), db_text(-0.04), db_text(0.5)], ["0,0 dB", "0,0 dB", "+0,5 dB"]);
     }
 
     #[test]
@@ -955,8 +1260,49 @@ mod tests {
     }
 }
 
+/// À qui va le geste de molette en cours : un défilement commencé sur une liste ne règle pas
+/// le fader qui passe dessous.
+#[derive(Clone, Copy, Default)]
+struct Wheel {
+    owner: Option<egui::Id>,
+    last: f64,
+    fresh: bool,
+}
+
+fn wheel_id() -> egui::Id {
+    egui::Id::NULL.with("gaudio_wheel")
+}
+
+/// À appeler au début de chaque image.
+pub fn wheel_frame(ctx: &egui::Context) {
+    let (now, moved) = ctx.input(|i| (i.time, i.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { .. }))));
+    ctx.data_mut(|d| {
+        let w: &mut Wheel = d.get_temp_mut_or_default(wheel_id());
+        // Un geste ne se prend que sur un cran : passer la souris au-dessus d'un réglage ne suffit pas.
+        w.fresh = false;
+        if moved {
+            // Nouveau geste après un temps d'arrêt, ou parti d'un réglage : le suivant peut le prendre.
+            w.fresh = now - w.last > 0.3 || w.owner.is_some();
+            if w.fresh {
+                w.owner = None;
+            }
+            w.last = now;
+        }
+    });
+}
+
 /// Molette sur un réglage : un cran à la fois, et la page ne défile pas en même temps.
-fn wheel(ui: &egui::Ui) -> f32 {
+fn wheel(ui: &egui::Ui, id: egui::Id) -> f32 {
+    let mine = ui.data_mut(|d| {
+        let w: &mut Wheel = d.get_temp_mut_or_default(wheel_id());
+        if w.fresh {
+            w.owner = Some(id);
+        }
+        w.owner == Some(id)
+    });
+    if !mine {
+        return 0.0;
+    }
     ui.input_mut(|i| {
         let notch: f32 = i.events.iter().map(|e| if let egui::Event::MouseWheel { delta, .. } = e { delta.y } else { 0.0 }).sum();
         i.smooth_scroll_delta = egui::Vec2::ZERO;

@@ -1,6 +1,7 @@
 //! Projets : le nom dans la barre du haut et son panneau (A), la page PROJETS (B), et leurs fenêtres
 //! (planches validées le 22/12). La vie du projet ouvert est dans `rack/projets.rs`.
 
+use crate::rack::Cure;
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -28,11 +29,6 @@ use crate::ui::widgets::Hint;
 use crate::vst::module::ClassEntry;
 
 const GAP: f32 = 12.0;
-const SOFT: Color32 = hex(0xC9CBCF);
-const SUB: Color32 = hex(0xA9ACB1);
-const GREY: Color32 = hex(0x9A9DA3);
-const EDGE: Color32 = hex(0x3A3D42);
-const LINE: Color32 = hex(0x2E3034);
 /// Le projet ouvert, dans les deux listes.
 const OPEN: Look = ("OUVERT", LIT, None, LIT_INK);
 /// Largeur utile du panneau (620 points avec ses bords).
@@ -57,6 +53,8 @@ enum Choix {
     Ouvrir,
     EnregistrerSous,
     Exporter,
+    /// Un dossier de plugins (page Réglages).
+    Plugins,
 }
 
 type Dialogue = Pin<Box<dyn Future<Output = Option<PathBuf>>>>;
@@ -266,8 +264,8 @@ fn bilan(f: &Fiche, s: &Session, ici: &Ici) -> Vec<Point> {
 // ---------------------------------------------------------------------------
 
 fn cap(p: &Painter, r: Rect, gauche: &str, droite: &str) {
-    p.text(r.left_center(), Align2::LEFT_CENTER, gauche, caps(13.0), GREY);
-    p.text(r.right_center(), Align2::RIGHT_CENTER, droite, FontId::new(13.0, strong()), GREY);
+    p.text(r.left_center(), Align2::LEFT_CENTER, gauche, caps(13.0), ua::INK_D2);
+    p.text(r.right_center(), Align2::RIGHT_CENTER, droite, FontId::new(13.0, strong()), ua::INK_D2);
 }
 
 /// « OUVERT », contre le bord droit.
@@ -329,7 +327,7 @@ fn lien(ui: &mut egui::Ui, ancre: Align2, at: egui::Pos2, id: &str, texte: &str,
     let r = ancre.anchor_size(at, vec2(largeur(ui.painter(), texte, &f), 20.0));
     let resp = ui.interact(r.expand2(vec2(6.0, 3.0)), egui::Id::unique(("projet_lien", id)), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, texte));
-    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, texte, f, if resp.hovered() { LIT } else { hex(0xD9DADD) });
+    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, texte, f, if resp.hovered() { LIT } else { ua::PALE_TOP });
     resp.hint(aide).clicked()
 }
 
@@ -341,7 +339,7 @@ const ROUGE: (Color32, Color32) = (ua::RED, ua::INK);
 /// Fenêtre des projets. `contenu` rend vrai pour valider au clavier. `Some(true)` : oui ;
 /// `Some(false)` : annulé (Annuler, Échap ou clic à côté) ; `None` : encore ouverte.
 fn fenetre(ctx: &egui::Context, id: &str, titre: &str, oui: Oui, permis: bool, contenu: impl FnOnce(&mut egui::Ui) -> bool) -> Option<bool> {
-    let cadre = Frame::NONE.fill(hex(0x232528)).stroke(Stroke::new(1.0, EDGE)).corner_radius(8).inner_margin(Margin::same(22));
+    let cadre = Frame::NONE.fill(ua::TILE).stroke(Stroke::new(1.0, ua::EDGE)).corner_radius(8).inner_margin(Margin::same(22));
     let mut res = None;
     let rep = egui::Modal::new(egui::Id::unique(("projet_fenetre", id))).frame(cadre).show(ctx, |ui| {
         ui.set_width(480.0);
@@ -357,14 +355,20 @@ fn fenetre(ctx: &egui::Context, id: &str, titre: &str, oui: Oui, permis: bool, c
             let Oui(texte, couleur, encre, l) = oui;
             let l = l.max(largeur(ui.painter(), texte, &caps(14.0)) + 36.0);
             let (a, _) = ui.allocate_exact_size(vec2(l, 38.0), Sense::hover());
-            if ua::button(ui, a, egui::Id::unique(("projet_oui", id)), Label::Text(texte), Some(couleur), encre, true, 14.0).clicked() && permis {
+            let go = ua::button(ui, a, egui::Id::unique(("projet_oui", id)), Label::Text(texte), Some(couleur), encre, true, 14.0);
+            if !permis {
+                ua::dim(ui, a.expand(3.0), &go, texte);
+            }
+            if go.clicked() && permis {
                 res = Some(true);
             }
-            if !permis {
-                ui.painter().rect_filled(a.expand(3.0), 6.0, Color32::from_black_alpha(150));
-            }
             let (b, _) = ui.allocate_exact_size(vec2(130.0, 38.0), Sense::hover());
-            if ua::button(ui, b, egui::Id::unique(("projet_non", id)), Label::Text("ANNULER"), None, LIT_INK, true, 14.0).clicked() {
+            let non = ua::button(ui, b, egui::Id::unique(("projet_non", id)), Label::Text("ANNULER"), None, LIT_INK, true, 14.0);
+            // Au clavier, une question arrive sur ANNULER ; un nom à taper garde la main.
+            if ui.memory(|m| m.focused()).is_none() {
+                non.request_focus();
+            }
+            if non.clicked() {
                 res = Some(false);
             }
         });
@@ -385,16 +389,16 @@ fn point(ui: &mut egui::Ui, pt: &Point) {
     let w = ui.available_width();
     let p = ui.painter().clone();
     let t = p.layout(pt.titre.clone(), FontId::new(15.0, strong()), LIT, w - 45.0);
-    let d = (!pt.detail.is_empty()).then(|| para(&p, &pt.detail, 13.0, SUB, w - 45.0));
+    let d = (!pt.detail.is_empty()).then(|| para(&p, &pt.detail, 13.0, ua::SILVER_LOW, w - 45.0));
     let h = 20.0 + t.size().y + d.as_ref().map_or(0.0, |d| d.size().y + 3.0);
     let (r, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
-    p.rect_filled(r, 5.0, hex(0x1B1C1F));
+    p.rect_filled(r, 5.0, ua::DARK);
     ua::led(&p, pos2(r.left() + 16.5, r.top() + 10.0 + t.size().y.min(20.0) / 2.0), 4.5, if pt.bon { ua::GREEN } else { ua::AMBER }, true);
     let y = r.top() + 10.0;
     let bas = y + t.size().y + 3.0;
     p.galley(pos2(r.left() + 33.0, y), t, LIT);
     if let Some(d) = d {
-        p.galley(pos2(r.left() + 33.0, bas), d, SUB);
+        p.galley(pos2(r.left() + 33.0, bas), d, ua::SILVER_LOW);
     }
 }
 
@@ -404,8 +408,8 @@ fn depart(ui: &mut egui::Ui, id: &str, on: bool, titre: &str, detail: &str) -> b
     let resp = ui.interact(r, egui::Id::unique(("projet_depart", id)), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, titre));
     let p = ui.painter();
-    p.rect_filled(r, 5.0, hex(0x1B1C1F));
-    let (e, c) = if on { (2.0, LIT) } else { (1.0, if resp.hovered() { hex(0x6C7076) } else { EDGE }) };
+    p.rect_filled(r, 5.0, ua::DARK);
+    let (e, c) = if on { (2.0, LIT) } else { (1.0, if resp.hovered() { ua::EDGE_DIM } else { ua::EDGE }) };
     p.rect_stroke(r, 5.0, Stroke::new(e, c), StrokeKind::Inside);
     let b = pos2(r.left() + 21.0, r.center().y);
     if on {
@@ -418,7 +422,7 @@ fn depart(ui: &mut egui::Ui, id: &str, on: bool, titre: &str, detail: &str) -> b
     let x = r.left() + 42.0;
     p.text(pos2(x, r.top() + 20.0), Align2::LEFT_CENTER, titre, FontId::new(15.0, strong()), LIT);
     let f = regular(13.0);
-    p.text(pos2(x, r.top() + 39.0), Align2::LEFT_CENTER, fit(p, detail, &f, r.right() - 12.0 - x), f, SUB);
+    p.text(pos2(x, r.top() + 39.0), Align2::LEFT_CENTER, fit(p, detail, &f, r.right() - 12.0 - x), f, ua::SILVER_LOW);
     resp.clicked()
 }
 
@@ -488,6 +492,7 @@ impl App {
                     (Choix::Ouvrir, Some(f)) => self.lire_projet(f),
                     (Choix::EnregistrerSous, Some(f)) => actions.push(Action::Projet(Geste::EnregistrerSous(f))),
                     (Choix::Exporter, Some(f)) => actions.push(Action::Projet(Geste::Exporter(f))),
+                    (Choix::Plugins, Some(f)) => self.add_folder(f, actions),
                     (_, None) => {}
                 }
             }
@@ -501,7 +506,7 @@ impl App {
                         self.projets.ouvre = None;
                         match lu {
                             Ok(lu) => self.proposer(lu, actions),
-                            Err(e) => self.rack.info(format!("Impossible d'ouvrir « {nom} » : {e:#}")),
+                            Err(e) => self.rack.fail(format!("Impossible d'ouvrir « {nom} » : {e:#}")),
                         }
                     }
                     Err(TryRecvError::Disconnected) => self.projets.ouvre = None,
@@ -509,6 +514,11 @@ impl App {
                 }
             }
         }
+    }
+
+    /// PARCOURIR… de la page Réglages : la fenêtre de dossiers du système.
+    pub(super) fn choisir_dossier(&mut self) {
+        self.projets.choix = Some(Choix::Plugins);
     }
 
     /// Fenêtre de fichiers du système. Elle vit à part : pendant ce temps les pédales jouent toujours.
@@ -520,11 +530,15 @@ impl App {
         if let Some(r) = essai {
             return Box::pin(std::future::ready(r));
         }
-        let d = rfd::AsyncFileDialog::new().set_parent(frame).add_filter("Projet Rack Live", &[projet::EXTENSION]);
+        let d = rfd::AsyncFileDialog::new().set_parent(frame);
+        if c == Choix::Plugins {
+            return Box::pin(async move { d.set_title("Dossier de plugins VST3").pick_folder().await.map(|h| h.path().to_path_buf()) });
+        }
+        let d = d.add_filter("Projet Rack Live", &[projet::EXTENSION]);
         let d = match c {
             Choix::Ouvrir => d.set_title("Ouvrir un projet"),
             Choix::EnregistrerSous => d.set_title("Enregistrer le projet sous"),
-            Choix::Exporter => d.set_title("Exporter une copie du projet"),
+            Choix::Exporter | Choix::Plugins => d.set_title("Exporter une copie du projet"),
         };
         let dossier = projet::dossier();
         // Tout premier lancement : le dossier n'existe pas encore, le système ouvrirait n'importe où.
@@ -592,7 +606,7 @@ impl App {
             }),
         };
         if let Err(e) = r {
-            self.rack.info(format!("Projet : {e:#}"));
+            self.rack.fail_at(Cure::Projects, format!("Projet : {e:#}"));
         }
         if change {
             self.projet_change();
@@ -617,11 +631,13 @@ impl App {
         self.renaming = None;
         self.renaming_rack = None;
         self.route_drag = None;
+        self.route_hold = None;
+        self.confirm_tone = false;
+        self.confirm_stop = false;
         self.route_sel = None;
         self.route_extra_in.clear();
         self.route_extra_out.clear();
         self.route_all = false;
-        self.slot_click = None;
         self.show_start = None;
         self.show_seen = None;
         self.scene_since = None;
@@ -645,12 +661,13 @@ impl App {
             return (ua::AMBER, ua::AMBER, "Non enregistré".into());
         }
         let t = self.rack.projet.enregistre.filter(|_| heure).map_or("Enregistré".into(), |t| format!("Enregistré {}", a_quand(t)));
-        (GREY, GREY, t)
+        (ua::INK_D2, ua::INK_D2, t)
     }
 
     /// Dessine l'état à partir de `x`, centré en `cy` ; rend sa droite.
-    fn etat_dessine(&self, p: &Painter, x: f32, cy: f32, heure: bool) -> f32 {
+    fn etat_dessine(&self, p: &Painter, x: f32, cy: f32, heure: bool, alerte: Option<Color32>) -> f32 {
         let (led, encre, t) = self.etat_projet(heure);
+        let (led, encre) = (alerte.unwrap_or(led), alerte.unwrap_or(encre));
         if self.rack.projet_en_panne() {
             ua::led(p, pos2(x + 5.0, cy), 3.5, led, true);
         } else {
@@ -716,7 +733,8 @@ impl App {
     // -----------------------------------------------------------------------
     // A : le nom dans la barre du haut, et son panneau
     // -----------------------------------------------------------------------
-    pub(super) fn projet_barre(&mut self, ui: &mut egui::Ui, x: f32, actions: &mut Vec<Action>) {
+    /// `alerte` : l'encre à prendre quand la barre est rouge ou ambre. Renvoie le bord droit de l'état.
+    pub(super) fn projet_barre(&mut self, ui: &mut egui::Ui, x: f32, alerte: Option<Color32>, actions: &mut Vec<Action>) -> f32 {
         let cy = ui.max_rect().center().y;
         let p = ui.painter().clone();
         let f = FontId::new(14.0, strong());
@@ -724,19 +742,19 @@ impl App {
         let tw = largeur(&p, &nom, &f);
         let mut fin = x + tw;
         if self.view == View::Projects {
-            p.text(pos2(x, cy), Align2::LEFT_CENTER, &nom, f, LIT);
+            p.text(pos2(x, cy), Align2::LEFT_CENTER, &nom, f, alerte.unwrap_or(LIT));
         } else {
             let r = Rect::from_min_size(pos2(x, cy - 14.0), vec2(tw + 43.0, 28.0));
             fin = r.right();
             let resp = ui.interact(r, egui::Id::unique("projet_nom"), Sense::click());
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Projet {nom}")));
             let ouvert = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
-            p.rect_filled(r, 4.0, if ouvert || resp.hovered() { EDGE } else { hex(0x26282B) });
-            p.rect_stroke(r, 4.0, Stroke::new(1.0, EDGE), StrokeKind::Inside);
+            p.rect_filled(r, 4.0, if ouvert || resp.hovered() { ua::EDGE } else { ua::RAISED });
+            p.rect_stroke(r, 4.0, Stroke::new(1.0, ua::EDGE), StrokeKind::Inside);
             p.text(pos2(x + 12.0, cy), Align2::LEFT_CENTER, &nom, f, LIT);
-            ua::caret(&p, pos2(r.right() - 16.5, cy), SOFT);
+            ua::caret(&p, pos2(r.right() - 16.5, cy), ua::PALE);
             let resp = resp.hint("Le projet ouvert · clic : le renommer, en ouvrir un autre, l'exporter");
-            let cadre = Frame::NONE.fill(hex(0x17181A)).stroke(Stroke::new(1.0, EDGE)).corner_radius(8).inner_margin(Margin::same(15)).shadow(egui::Shadow {
+            let cadre = Frame::NONE.fill(ua::DEEP).stroke(Stroke::new(1.0, ua::EDGE)).corner_radius(8).inner_margin(Margin::same(15)).shadow(egui::Shadow {
                 offset: [0, 14],
                 blur: 40,
                 spread: 0,
@@ -753,8 +771,9 @@ impl App {
                     }
                 });
         }
-        let g = self.etat_dessine(&p, fin + 14.0, cy, false);
+        let g = self.etat_dessine(&p, fin + 14.0, cy, false, alerte);
         ui.interact(Rect::from_min_max(pos2(fin + 10.0, cy - 12.0), pos2(g + 4.0, cy + 12.0)), egui::Id::unique("projet_etat"), Sense::hover()).hint(self.etat_aide());
+        g
     }
 
     /// Contenu du panneau. Vrai : il se ferme.
@@ -776,7 +795,7 @@ impl App {
         let (_, _, etat) = self.etat_projet(true);
         let ew = largeur(&p, &etat, &FontId::new(13.0, strong())) + 18.0;
         self.champ_nom(ui, Rect::from_min_size(pos2(tout.left(), y), vec2(PANEL_W - ew - 14.0, 36.0)), actions);
-        self.etat_dessine(&p, tout.right() - ew, y + 18.0, true);
+        self.etat_dessine(&p, tout.right() - ew, y + 18.0, true, None);
         y += 36.0 + GAP;
         let l = (PANEL_W - 170.0 - 24.0) / 3.0;
         let mut x = tout.left();
@@ -796,22 +815,24 @@ impl App {
             x += w + 8.0;
         }
         y += 34.0 + GAP;
-        p.rect_filled(bande(y, 1.0), 0.0, LINE);
+        p.rect_filled(bande(y, 1.0), 0.0, ua::RULE);
         y += 1.0 + GAP;
         cap(&p, bande(y, 15.0), "MES PROJETS", &lignes.len().to_string());
         y += 15.0 + GAP;
         ui.scope_builder(UiBuilder::new().max_rect(bande(y, lh)), |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            egui::ScrollArea::vertical().id_salt("projet_liste_a").auto_shrink([false, false]).max_height(lh).show(ui, |ui| {
+            let vu = egui::ScrollArea::vertical().id_salt("projet_liste_a").auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).max_height(lh).show(ui, |ui| {
                 let (z, _) = ui.allocate_exact_size(vec2(ui.available_width(), voulu), Sense::hover());
                 for (i, (l, ouvert)) in lignes.iter().enumerate() {
                     let r = Rect::from_min_size(pos2(z.left(), z.top() + i as f32 * 42.0), vec2(z.width(), 40.0));
                     fermer |= self.ligne_a(ui, r, l, *ouvert);
                 }
             });
+            let piste = Rect::from_min_max(pos2(tout.right() + 4.0, vu.inner_rect.top()), pos2(tout.right() + 7.0, vu.inner_rect.bottom()));
+            ua::scroll_mark(&ui.painter().with_clip_rect(piste.expand(1.0)), piste, vu.state.clamped_offset().y, vu.inner_rect.height(), voulu);
         });
         y += lh + GAP;
-        p.rect_filled(bande(y, 1.0), 0.0, LINE);
+        p.rect_filled(bande(y, 1.0), 0.0, ua::RULE);
         y += 1.0 + GAP;
         if let Some(t) = &retour {
             if lien(ui, Align2::LEFT_CENTER, pos2(tout.left(), y + 10.0), "retour", t, "Le projet redevient comme quand tu l'as ouvert (une confirmation est demandée)") {
@@ -841,12 +862,17 @@ impl App {
         let resp = ui.interact(r, egui::Id::unique(("projet_ligne", &id)), Sense::click());
         let zone = Rect::from_min_max(pos2(r.right() - 84.0, r.top()), r.max);
         let rr = (!ouvert).then(|| ui.interact(zone, egui::Id::unique(("projet_oter", &id)), Sense::click()));
+        let dit = if ouvert { format!("{}, projet ouvert", l.nom) } else { format!("Ouvrir {}", l.nom) };
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !ouvert, &dit));
+        if let Some(rr) = &rr {
+            rr.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("RETIRER… {}", l.nom)));
+        }
         let p = ui.painter().clone();
         if ouvert {
-            p.rect_filled(r, 4.0, LINE);
-            p.rect_stroke(r, 4.0, Stroke::new(1.0, hex(0x4A4D52)), StrokeKind::Inside);
+            p.rect_filled(r, 4.0, ua::RULE);
+            p.rect_stroke(r, 4.0, Stroke::new(1.0, ua::INK_S2), StrokeKind::Inside);
         } else if resp.contains_pointer() {
-            p.rect_filled(r, 4.0, hex(0x26282B));
+            p.rect_filled(r, 4.0, ua::RAISED);
         }
         let cy = r.center().y;
         let droite = r.right() - 10.0;
@@ -854,8 +880,8 @@ impl App {
         let contenu = date - 14.0 - 150.0;
         let (f, g) = (FontId::new(15.0, strong()), regular(13.0));
         p.text(pos2(r.left() + 12.0, cy), Align2::LEFT_CENTER, fit(&p, &l.nom, &f, contenu - 14.0 - r.left() - 12.0), f, LIT);
-        p.text(pos2(contenu, cy), Align2::LEFT_CENTER, fit(&p, &resume(l.fiche.as_ref()), &g, 150.0), g.clone(), if l.fiche.is_some() { SUB } else { ua::AMBER });
-        p.text(pos2(date, cy), Align2::LEFT_CENTER, quand(l.date), g, SUB);
+        p.text(pos2(contenu, cy), Align2::LEFT_CENTER, fit(&p, &resume(l.fiche.as_ref()), &g, 150.0), g.clone(), if l.fiche.is_some() { ua::SILVER_LOW } else { ua::AMBER });
+        p.text(pos2(date, cy), Align2::LEFT_CENTER, quand(l.date), g, ua::SILVER_LOW);
         let mut fermer = false;
         match rr {
             None => {
@@ -903,7 +929,7 @@ impl App {
         let ew = largeur(&p, &self.etat_projet(true).2, &FontId::new(13.0, strong())) + 18.0;
         self.champ_nom(ui, Rect::from_min_size(pos2(x0, y), vec2(w - ew - 14.0, 40.0)), actions);
         let g = Rect::from_min_size(pos2(x1 - ew, y), vec2(ew, 40.0));
-        self.etat_dessine(&p, g.left(), g.center().y, true);
+        self.etat_dessine(&p, g.left(), g.center().y, true, None);
         ui.interact(g, egui::Id::unique("projet_etat_b"), Sense::hover()).hint(self.etat_aide());
         y += 40.0 + 12.0;
 
@@ -941,7 +967,7 @@ impl App {
                     m.insert(1, "…".into());
                 }
             }
-            p.text(pos2(x0, yf + 10.0), Align2::LEFT_CENTER, fit(&p, &m.join(" › "), &f, w), f, SOFT);
+            p.text(pos2(x0, yf + 10.0), Align2::LEFT_CENTER, fit(&p, &m.join(" › "), &f, w), f, ua::PALE);
             ui.interact(Rect::from_min_size(pos2(x0, yf), vec2(w, 20.0)), egui::Id::unique("projet_chemin"), Sense::hover()).hint(o.fichier.display().to_string());
         }
         self.carte_contenu(ui, Rect::from_min_max(pos2(x0, y), pos2(x1, yf - 10.0)));
@@ -987,7 +1013,7 @@ impl App {
         titre(y, "SCÈNES", ns, if c.midi > 0 { format!("MIDI : {}", assignations(c.midi)) } else { String::new() });
         let y = y + TITRE;
         if ns == 0 {
-            p.text(pos2(r.left(), y + 11.0), Align2::LEFT_CENTER, "Aucune scène dans ce projet", regular(14.0), SOFT);
+            p.text(pos2(r.left(), y + 11.0), Align2::LEFT_CENTER, "Aucune scène dans ce projet", regular(14.0), ua::PALE);
         }
         let vues = montrees(ns, z.scene.1);
         for (i, s) in self.rack.session.snapshots.iter().take(vues).enumerate() {
@@ -1038,14 +1064,14 @@ impl App {
         if seul {
             let c = pos2(zone.center().x, zone.top() + haut + (zone.height() - haut) * 0.45);
             p.text(c, Align2::CENTER_CENTER, "Un projet par concert, par groupe, par stream", FontId::new(18.0, strong()), ua::INK_D);
-            p.text(c + vec2(0.0, 26.0), Align2::CENTER_CENTER, "NOUVEAU… en crée un autre : il s'ajoute à cette liste.", regular(14.0), SOFT);
+            p.text(c + vec2(0.0, 26.0), Align2::CENTER_CENTER, "NOUVEAU… en crée un autre : il s'ajoute à cette liste.", regular(14.0), ua::PALE);
         }
     }
 
     fn ligne_b(&mut self, ui: &mut egui::Ui, r: Rect, l: &Ligne, ouvert: bool) {
         let p = ui.painter().clone();
-        p.rect_filled(r, 5.0, hex(0x1E2023));
-        p.rect_stroke(r, 5.0, if ouvert { Stroke::new(2.0, LIT) } else { Stroke::new(1.0, EDGE) }, StrokeKind::Inside);
+        p.rect_filled(r, 5.0, ua::INK_S);
+        p.rect_stroke(r, 5.0, if ouvert { Stroke::new(2.0, LIT) } else { Stroke::new(1.0, ua::EDGE) }, StrokeKind::Inside);
         let id = l.fichier.to_string_lossy().into_owned();
         let cy = r.center().y;
         // Fenêtre étroite : la date passe sous le nom.
@@ -1057,14 +1083,14 @@ impl App {
         let g = regular(13.0);
         if large {
             fin -= 130.0;
-            p.text(pos2(fin, cy), Align2::LEFT_CENTER, quand(l.date), g.clone(), SUB);
+            p.text(pos2(fin, cy), Align2::LEFT_CENTER, quand(l.date), g.clone(), ua::SILVER_LOW);
             fin -= 16.0;
         }
         let x = r.left() + 14.0;
         let f = FontId::new(17.0, strong());
         p.text(pos2(x, r.top() + 19.0), Align2::LEFT_CENTER, fit(&p, &l.nom, &f, fin - x), f, LIT);
         let sous = if large { resume(l.fiche.as_ref()) } else { format!("{} · {}", resume(l.fiche.as_ref()), quand(l.date)) };
-        p.text(pos2(x, r.bottom() - 17.0), Align2::LEFT_CENTER, fit(&p, &sous, &g, fin - x), g, if l.fiche.is_some() { SUB } else { ua::AMBER });
+        p.text(pos2(x, r.bottom() - 17.0), Align2::LEFT_CENTER, fit(&p, &sous, &g, fin - x), g, if l.fiche.is_some() { ua::SILVER_LOW } else { ua::AMBER });
         if ouvert {
             ouvert_tag(&p, droite, cy);
             return;
@@ -1093,7 +1119,7 @@ impl App {
         if let Some(mut n) = self.projets.nouveau.take() {
             let permis = !n.nom.trim().is_empty();
             let rep = fenetre(ctx, "nouveau", "Nouveau projet", Oui("CRÉER", LIT, LIT_INK, 130.0), permis, |ui| {
-                ui.label(RichText::new("NOM").font(caps(13.0)).color(GREY));
+                ui.label(RichText::new("NOM").font(caps(13.0)).color(ua::INK_D2));
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
                 let id = egui::Id::unique("projet_nouveau_nom");
                 let resp = champ(ui, r, &mut n.nom, id);
@@ -1104,7 +1130,7 @@ impl App {
                     s.store(ui.ctx(), id);
                 }
                 ui.add_space(4.0);
-                ui.label(RichText::new("DÉPART").font(caps(13.0)).color(GREY));
+                ui.label(RichText::new("DÉPART").font(caps(13.0)).color(ua::INK_D2));
                 if depart(ui, "vide", !n.copie, "Vide", "8 racks sans entrée, aucune scène") {
                     n.copie = false;
                 }
@@ -1131,17 +1157,17 @@ impl App {
             let oui = if sonne { Oui("COUPER ET OUVRIR", ROUGE.0, ROUGE.1, 190.0) } else { Oui("OUVRIR", LIT, LIT_INK, 130.0) };
             let rep = fenetre(ctx, "ouvrir", &titre, oui, true, |ui| {
                 if ailleurs {
-                    phrase(ui, "Ce projet vient d'un autre ordinateur.", SOFT);
+                    phrase(ui, "Ce projet vient d'un autre ordinateur.", ua::PALE);
                     points.iter().for_each(|pt| point(ui, pt));
-                    phrase(ui, "La carte son reste celle de cet ordinateur.", SOFT);
+                    phrase(ui, "La carte son reste celle de cet ordinateur.", ua::PALE);
                 }
                 if sonne {
-                    phrase(ui, COUPE, SOFT);
+                    phrase(ui, COUPE, ua::PALE);
                 }
                 if panne {
                     phrase(ui, &format!("« {ouvert} » ne s'enregistre pas dans son fichier : une copie sera gardée dans tes projets."), ua::AMBER);
                 } else if sonne {
-                    phrase(ui, &format!("« {ouvert} » est déjà enregistré."), SOFT);
+                    phrase(ui, &format!("« {ouvert} » est déjà enregistré."), ua::PALE);
                 }
                 false
             });
@@ -1154,7 +1180,7 @@ impl App {
 
         if let Some(l) = self.projets.retirer.take() {
             let rep = fenetre(ctx, "retirer", &format!("Retirer « {} » ?", l.nom), Oui("RETIRER LE PROJET", ROUGE.0, ROUGE.1, 190.0), true, |ui| {
-                phrase(ui, "Son fichier part à la corbeille : tu peux encore l'y reprendre.", SOFT);
+                phrase(ui, "Son fichier part à la corbeille : tu peux encore l'y reprendre.", ua::PALE);
                 false
             });
             match rep {
@@ -1172,9 +1198,9 @@ impl App {
             let q = a_quand(t);
             let oui = if q.starts_with('à') { format!("REVENIR {}", q.to_uppercase()) } else { "REVENIR À L'OUVERTURE".into() };
             let rep = fenetre(ctx, "revenir", "Revenir à l'ouverture ?", Oui(&oui, ROUGE.0, ROUGE.1, 190.0), true, |ui| {
-                phrase(ui, &format!("« {ouvert} » redevient comme {q}. Ce que tu as changé depuis sera perdu."), SOFT);
+                phrase(ui, &format!("« {ouvert} » redevient comme {q}. Ce que tu as changé depuis sera perdu."), ua::PALE);
                 if sonne {
-                    phrase(ui, COUPE, SOFT);
+                    phrase(ui, COUPE, ua::PALE);
                 }
                 false
             });

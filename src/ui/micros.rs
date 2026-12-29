@@ -2,6 +2,7 @@
 //! Facultatif : tant qu'aucune n'est installée, Windows n'est pas modifié.
 //! Le panneau est en bas de la page Routing ; installer et retirer passent par une fenêtre.
 
+use crate::rack::Cure;
 use std::sync::mpsc::{channel, Receiver};
 
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Frame, Margin, Rect, RichText, Sense, Stroke};
@@ -10,7 +11,7 @@ use super::baie::{dark_button, regular, SEC_INK};
 use super::console::LIT_INK;
 use super::racks::fit;
 use super::routage::{tick_box, SOFT};
-use super::ua::{self, caps, hex, Label};
+use super::ua::{self, caps, Label};
 use super::{Action, App};
 use crate::engine::MAX_MICROS;
 use crate::ui::theme::strong;
@@ -86,7 +87,7 @@ impl App {
         self.rack.relire_micros();
         match (&d, r) {
             (_, Err(e)) => {
-                self.rack.info(format!("Sortie Windows : {e}"));
+                self.rack.fail_at(Cure::Outputs, format!("Sortie Windows : {e}"));
                 return;
             }
             (Demande::Installer { id, .. }, Ok(())) => {
@@ -105,7 +106,7 @@ impl App {
         let asio = self.rack.session.audio.host.eq_ignore_ascii_case("asio");
         if !asio && self.rack.engine.is_running() {
             if let Err(e) = self.rack.start_audio() {
-                self.rack.info(format!("Démarrage audio impossible : {e:#}"));
+                self.rack.fail_at(Cure::Audio, format!("Démarrage audio impossible : {}", crate::engine::plain(&e)));
                 self.rack.schedule_restart();
             }
         }
@@ -160,7 +161,7 @@ impl App {
                 self.ouvrir_formulaire();
             }
             let rresp = dark_button(ui, rm, egui::Id::unique("micro_rm"), "RETIRER…", n > 0, 13.0);
-            if n > 0 && rresp.hint("Rendre l'entrée à Windows comme avant").clicked() {
+            if rresp.hint(if n > 0 { "Rendre l'entrée à Windows comme avant" } else { "Aucune sortie Windows à retirer" }).clicked() && n > 0 {
                 self.micro.retirer = Some(if n == 1 { self.rack.micros[0].info.id.clone() } else { String::new() });
             }
         }
@@ -176,16 +177,16 @@ impl App {
             let m = &self.rack.micros[i];
             let info = &m.info;
             let vise = self.rack.session.racks.iter().any(|r| r.outs.iter().any(|o| o.micro_place() == Some(info.place)));
-            let (couleur, allume, etat) = match info.etat {
-                EtatMicro::Debranche => (ua::AMBER, true, "entrée débranchée ou désactivée dans Windows".to_string()),
-                EtatMicro::Efface => (ua::RED, true, "effacée par une mise à jour de Windows ou du pilote".into()),
-                EtatMicro::Ancien => (ua::AMBER, true, "à mettre à jour avec cette version de Rack Live".into()),
+            let (couleur, allume, court, etat) = match info.etat {
+                EtatMicro::Debranche => (ua::AMBER, true, "débranchée", "entrée débranchée ou désactivée dans Windows".to_string()),
+                EtatMicro::Efface => (ua::RED, true, "effacée par Windows", "effacée par une mise à jour de Windows ou du pilote".into()),
+                EtatMicro::Ancien => (ua::AMBER, true, "à mettre à jour", "à mettre à jour avec cette version de Rack Live".into()),
                 EtatMicro::Pret => match &m.erreur {
-                    Some(e) => (ua::RED, true, e.clone()),
-                    None if !marche => (ua::GREEN, false, "audio arrêté".into()),
-                    None if !vise => (ua::AMBER, true, "aucun rack n'y est envoyé : branche-en un dans le routing".into()),
-                    None if m.ecoute => (ua::GREEN, true, "en service, une appli l'écoute".into()),
-                    None => (ua::GREEN, true, "prête, aucune appli ne l'écoute".into()),
+                    Some(e) => (ua::RED, true, "en panne", e.clone()),
+                    None if !marche => (ua::GREEN, false, "audio arrêté", "audio arrêté".into()),
+                    None if !vise => (ua::AMBER, true, "aucun rack n'y va", "aucun rack n'y est envoyé : branche-en un dans le routing".into()),
+                    None if m.ecoute => (ua::GREEN, true, "en service", "en service, une appli l'écoute".into()),
+                    None => (ua::GREEN, true, "prête", "prête, aucune appli ne l'écoute".into()),
                 },
             };
             let (place, id, nom, carte) = (info.place, info.id.clone(), info.nom.clone(), info.carte.clone());
@@ -203,7 +204,7 @@ impl App {
             // Réparer, mettre à jour : au bout de la ligne.
             if let (Some(t), false) = (reparer, occupe) {
                 let br = Rect::from_min_max(pos2(droite - 136.0, cy - 12.0), pos2(droite, cy + 12.0));
-                if ua::button(ui, br, egui::Id::unique(("micro_fix", place)), Label::Text(t), Some(ua::AMBER), hex(0x1B1200), true, 13.0)
+                if ua::button(ui, br, egui::Id::unique(("micro_fix", place)), Label::Text(t), Some(ua::AMBER), ua::AMBER_INK, true, 13.0)
                     .hint("Windows demande ton accord, puis son audio se coupe environ une seconde")
                     .clicked()
                 {
@@ -217,7 +218,7 @@ impl App {
                 let b = Rect::from_min_size(pos2(at.left(), at.center().y - 7.0), vec2(14.0, 14.0));
                 tick_box(&p, b, silence.unwrap_or(false), resp.hovered());
                 let f = regular(13.0);
-                p.text(pos2(b.right() + 8.0, at.center().y), Align2::LEFT_CENTER, fit(&p, case_texte, &f, at.width() - 22.0), f, hex(0xC9CBCF));
+                p.text(pos2(b.right() + 8.0, at.center().y), Align2::LEFT_CENTER, fit(&p, case_texte, &f, at.width() - 22.0), f, ua::PALE);
                 resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, silence.unwrap_or(false), case_texte));
                 resp.hint("Coché : les applis n'entendent rien sans Rack Live · décoché : elles entendent le micro brut, sans traitement").clicked()
             };
@@ -231,9 +232,15 @@ impl App {
             let nf = FontId::new(14.0, strong());
             let x = row.left() + 18.0;
             let nr = p.text(pos2(x, cy), Align2::LEFT_CENTER, fit(&p, &nom, &nf, (droite - x).max(40.0)), nf, ua::INK_D);
-            if !carte.is_empty() && nr.right() + 10.0 < droite {
-                let f = regular(13.0);
-                p.text(pos2(nr.right() + 10.0, cy), Align2::LEFT_CENTER, fit(&p, &carte, &f, droite - nr.right() - 10.0), f, SEC_INK);
+            // Son état en mots, puis la carte s'il reste la place.
+            let f = regular(13.0);
+            let encre = if couleur == ua::RED { ua::RED_INK } else if couleur == ua::AMBER { ua::AMBER } else { ua::SOFT };
+            let mut fin = nr.right() + 10.0;
+            if fin < droite {
+                fin = p.text(pos2(fin, cy), Align2::LEFT_CENTER, fit(&p, court, &f, droite - fin), f.clone(), encre).right() + 10.0;
+            }
+            if !carte.is_empty() && droite - fin > 60.0 {
+                p.text(pos2(fin, cy), Align2::LEFT_CENTER, fit(&p, &carte, &f, droite - fin), f, SEC_INK);
             }
             ui.interact(Rect::from_min_max(row.min, pos2(droite, row.bottom())), egui::Id::unique(("micro_row", place)), Sense::hover()).hint(format!("{nom} : {etat}"));
             y += LIGNE;
@@ -247,7 +254,7 @@ impl App {
 
     /// Fenêtres d'installation et de retrait d'une sortie Windows.
     pub(super) fn micro_dialogs(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
-        let cadre = Frame::NONE.fill(hex(0x232528)).stroke(Stroke::new(1.0, hex(0x3A3D42))).corner_radius(8).inner_margin(Margin::same(22));
+        let cadre = Frame::NONE.fill(ua::TILE).stroke(Stroke::new(1.0, ua::EDGE)).corner_radius(8).inner_margin(Margin::same(22));
         if self.micro.formulaire.is_some() {
             let ecoutee = self.entree_ecoutee().map(str::to_string);
             let mut fermer = false;
@@ -288,7 +295,7 @@ impl App {
                 ui.label(RichText::new("Dans Discord, coupe ensuite la suppression de bruit : elle abîmerait le son déjà traité.").font(regular(13.0)).color(SOFT));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if bouton(ui, "installer", "INSTALLER", Some(ua::GREEN), hex(0x04140A), 150.0).clicked() {
+                    if bouton(ui, "installer", "INSTALLER", Some(ua::GREEN), ua::GO_INK, 150.0).clicked() {
                         let nom = Some(installation::nom_propre(&f.nom)).filter(|n| !garde_son_nom && !n.is_empty());
                         installer = Some(Demande::Installer { id: e.id.clone(), nom });
                     }
@@ -325,13 +332,18 @@ impl App {
                         let (nr, _) = ui.allocate_exact_size(vec2(300.0, 34.0), Sense::hover());
                         let f = FontId::new(15.0, strong());
                         ui.painter().text(nr.left_center(), Align2::LEFT_CENTER, fit(ui.painter(), nom, &f, 290.0), f, ua::INK_D);
-                        if bouton(ui, cid, "RETIRER", Some(ua::RED), Color32::WHITE, 140.0).clicked() {
+                        if bouton(ui, cid, "RETIRER", Some(ua::RED), ua::INK, 140.0).clicked() {
                             retirer = Some(cid.clone());
                         }
                     });
                 }
                 ui.add_space(4.0);
-                if bouton(ui, "retirer_annuler", "ANNULER", None, LIT_INK, 130.0).clicked() {
+                let non = bouton(ui, "retirer_annuler", "ANNULER", None, LIT_INK, 130.0);
+                // Au clavier, on arrive sur ANNULER.
+                if ui.memory(|m| m.focused()).is_none() {
+                    non.request_focus();
+                }
+                if non.clicked() {
                     fermer = true;
                 }
             });

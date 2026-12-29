@@ -671,7 +671,7 @@ impl Engine {
                 return;
             }
             log::error!("erreur de flux audio : {e}");
-            *err_slot.lock() = Some(format!("{e}"));
+            *err_slot.lock() = Some(plain_kind(e.kind()).to_string());
         };
 
         if let Some(dev) = n.in_dev.clone() {
@@ -828,6 +828,31 @@ fn build_input(
 
 /// Une erreur de flux est-elle une vraie panne (redémarrage nécessaire) ?
 /// Les micro-coupures et le refus de priorité temps réel n'arrêtent pas le son.
+/// Panne de la carte son, dite simplement ; le détail technique va dans le journal du système.
+pub fn plain(e: &anyhow::Error) -> String {
+    match e.downcast_ref::<cpal::Error>() {
+        Some(c) => {
+            log::warn!("audio : {e:#}");
+            plain_kind(c.kind()).to_string()
+        }
+        None => format!("{e:#}"),
+    }
+}
+
+fn plain_kind(k: cpal::ErrorKind) -> &'static str {
+    use cpal::ErrorKind as K;
+    match k {
+        K::DeviceNotAvailable => "la carte son ne répond plus : vérifie son câble et son alimentation",
+        K::DeviceBusy => "un autre logiciel occupe la carte son : ferme-le, ou choisis une autre sortie",
+        K::DeviceChanged | K::StreamInvalidated => "la carte son a changé de réglage",
+        K::PermissionDenied => "le système refuse l'accès au micro : autorise Rack Live dans ses réglages de confidentialité",
+        K::UnsupportedConfig | K::UnsupportedOperation | K::InvalidInput => "la carte son refuse ces réglages : essaie une autre fréquence, ou un tampon sur Auto",
+        K::HostUnavailable => "ce pilote ne répond pas : choisis-en un autre",
+        K::ResourceExhausted => "l'ordinateur manque de mémoire : ferme d'autres logiciels",
+        _ => "la carte son ou son pilote a rencontré une erreur : rebranche-la, puis relance l'audio",
+    }
+}
+
 pub fn is_fatal(k: cpal::ErrorKind) -> bool {
     !matches!(k, cpal::ErrorKind::Xrun | cpal::ErrorKind::RealtimeDenied)
 }
@@ -1962,5 +1987,21 @@ mod tests {
         for k in [DeviceNotAvailable, StreamInvalidated, DeviceChanged, BackendError] {
             assert!(is_fatal(k), "{k:?} doit relancer le flux");
         }
+    }
+}
+
+#[cfg(test)]
+mod pannes {
+    use super::plain;
+    use anyhow::Context;
+
+    #[test]
+    fn a_sound_card_failure_is_told_in_french() {
+        for k in [cpal::ErrorKind::DeviceNotAvailable, cpal::ErrorKind::DeviceBusy, cpal::ErrorKind::UnsupportedConfig, cpal::ErrorKind::BackendError] {
+            let e = Err::<(), _>(cpal::Error::new(k)).context("ouverture de la sortie audio").unwrap_err();
+            let t = plain(&e);
+            assert!(!t.contains(&k.to_string()) && t.contains("arte son"), "{k:?} : {t}");
+        }
+        assert_eq!(plain(&anyhow::anyhow!("aucune sortie")), "aucune sortie");
     }
 }

@@ -5,7 +5,7 @@
 use eframe::egui::scroll_area::ScrollBarVisibility;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Frame, Margin, Rect, RichText, Sense, Stroke, UiBuilder};
 
-use super::apprendre::{ago, KEYBOARD};
+use super::apprendre::{ago, ear, Ear, KEYBOARD};
 use super::baie::{dark_button, dashed, draw_look, look_w, panel_title, regular, Look, HEAD, SEC_INK};
 use super::console::{Menu, LIT, LIT_INK, NAV_W};
 use super::racks::fit;
@@ -17,10 +17,8 @@ use crate::control::{self, Target, Trigger, ANY_DEVICE};
 use crate::ui::theme::{rack_color, strong};
 use crate::ui::widgets::Hint;
 
-const DIM: Color32 = hex(0x7C8086);
 const AM_TITLE: Color32 = hex(0xFFD27A);
 const AM_SOFT: Color32 = hex(0xC9A55A);
-const AM_INK: Color32 = hex(0x1B1200);
 
 /// Ce qu'une assignation commande (sans sa cible).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -40,7 +38,7 @@ const KINDS: [(Kind, &str); 8] = [
     (Kind::Previous, "PRÉCÉDENTE"),
     (Kind::Scene, "UNE SCÈNE"),
     (Kind::MuteAll, "COUPER TOUT"),
-    (Kind::RackOn, "MARCHE D'UN RACK"),
+    (Kind::RackOn, "BYPASS D'UN RACK"),
     (Kind::RackMute, "MUET D'UN RACK"),
     (Kind::RackSolo, "SOLO D'UN RACK"),
     (Kind::Bypass, "BYPASS D'UN PLUGIN"),
@@ -93,7 +91,7 @@ fn family(t: Target) -> &'static str {
     }
 }
 
-const UNPLUGGED: Look = ("DÉBRANCHÉ", hex(0x26282B), Some(ua::SCALE_INK), hex(0xF1F2F3));
+const UNPLUGGED: Look = ("DÉBRANCHÉ", ua::RAISED, Some(ua::SCALE_INK), ua::TITLE);
 const REFUSED: Look = ("NE S'OUVRE PAS", ua::RED, None, ua::INK);
 
 /// Hauteurs fixes de la page : carte d'appareil, ligne d'assignation, ligne reçue, et leur écart.
@@ -150,11 +148,11 @@ fn device_card(ui: &mut egui::Ui, w: f32, c: &Card) -> (bool, bool, egui::Respon
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, c.sel, c.name));
     let p = ui.painter().clone();
     if c.sel {
-        ua::vgrad_rounded(&p, r, hex(0x4A4D52), hex(0x3A3D42));
+        ua::vgrad_rounded(&p, r, ua::INK_S2, ua::EDGE);
         p.rect_stroke(r, 5.0, Stroke::new(2.0, LIT), egui::StrokeKind::Inside);
     } else {
-        p.rect_filled(r, 5.0, if resp.hovered() { hex(0x2A2C30) } else { hex(0x1E2023) });
-        p.rect_stroke(r, 5.0, Stroke::new(1.0, if resp.hovered() { hex(0x5A5D62) } else { hex(0x3A3D42) }), egui::StrokeKind::Inside);
+        p.rect_filled(r, 5.0, if resp.hovered() { ua::RULE_HI } else { ua::INK_S });
+        p.rect_stroke(r, 5.0, Stroke::new(1.0, if resp.hovered() { ua::EDGE_HOT } else { ua::EDGE }), egui::StrokeKind::Inside);
     }
     let y1 = r.top() + 20.0;
     if c.active {
@@ -171,7 +169,7 @@ fn device_card(ui: &mut egui::Ui, w: f32, c: &Card) -> (bool, bool, egui::Respon
         Some(l) => draw_look(&p, Rect::from_min_size(pos2(x, y2 - 10.0), vec2(look_w(&p, l, 13.0, 6.0), 20.0)), l, 13.0),
         None => {
             let f = regular(13.0);
-            p.text(pos2(x, y2), Align2::LEFT_CENTER, fit(&p, c.sub, &f, sw.left() - 8.0 - x), f, if c.sel { hex(0xC9CBCF) } else { ua::SOFT });
+            p.text(pos2(x, y2), Align2::LEFT_CENTER, fit(&p, c.sub, &f, sw.left() - 8.0 - x), f, if c.sel { ua::PALE } else { ua::SOFT });
         }
     }
     let swr = ua::switch(ui, sw, egui::Id::unique(("midi_sw", c.name)), c.on);
@@ -322,10 +320,14 @@ impl App {
                 }
                 // Invitation à brancher.
                 let g = para(ui.painter(), "Branche un appareil : il apparaît ici tout seul", 13.0, ua::SOFT, w - 24.0);
-                let (hr, _) = ui.allocate_exact_size(vec2(w, g.size().y + 18.0), Sense::hover());
-                let p = ui.painter();
-                dashed(p, hr.shrink(0.5), hex(0x5A5D62));
-                p.galley(pos2(hr.left() + 12.0, hr.center().y - g.size().y / 2.0), g, ua::SOFT);
+                // Liste déjà pleine : l'invitation n'est pas à moitié coupée en bas, elle s'efface.
+                let h = g.size().y + 18.0;
+                if ui.min_rect().height() + LINE_GAP + h <= list.height() {
+                    let (hr, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+                    let p = ui.painter();
+                    dashed(p, hr.shrink(0.5), ua::EDGE_HOT);
+                    p.galley(pos2(hr.left() + 12.0, hr.center().y - g.size().y / 2.0), g, ua::SOFT);
+                }
             })
         });
         self.midi_scroll_mark(ui, r, list, &out.inner);
@@ -363,7 +365,7 @@ impl App {
             // Le clavier de l'ordi : rien à régler, seulement à savoir.
             title("Clavier de l'ordi");
             let mut y = y1 + 18.0;
-            for (k, v) in [("À toi", "Lettres A à Z, quand Rack Live est au premier plan"), ("Déjà pris", "Espace : GO · 1 à 9 : scènes · flèches : précédente, suivante")] {
+            for (k, v) in [("À toi", "Lettres A à Z, quand Rack Live est au premier plan"), ("Déjà pris", "Espace : GO · 1 à 9 : scènes · F9 : couper tout")] {
                 p.text(pos2(inner.left(), y), Align2::LEFT_TOP, k, FontId::new(13.0, strong()), ua::INK_D);
                 let g = p.layout(v.into(), regular(13.0), SOFT, inner.width() - 72.0);
                 let h = g.size().y;
@@ -376,7 +378,7 @@ impl App {
         let name = d.cfg.name.clone();
         // Canaux écoutés.
         let (y2, y3) = (y1 + 40.0, y1 + 80.0);
-        let label = |y: f32, t: &str| p.text(pos2(inner.left(), y), Align2::LEFT_CENTER, t, regular(14.0), hex(0xC9CBCF));
+        let label = |y: f32, t: &str| p.text(pos2(inner.left(), y), Align2::LEFT_CENTER, t, regular(14.0), ua::PALE);
         let lr = label(y2, "Canaux écoutés");
         let dr = Rect::from_min_max(pos2(lr.right() + 12.0, y2 - 16.0), pos2(inner.right(), y2 + 16.0));
         let resp = ui.interact(dr, egui::Id::unique(("midi_chan", &name)), Sense::click());
@@ -409,11 +411,11 @@ impl App {
             self.midi_device_mut(&name).channel = c;
         }
         // Program change.
-        label(y3, "Program change N › scène N");
+        label(y3, if inner.width() < 270.0 { "Program change" } else { "Program change (PC 0 › scène 1)" });
         let sw = Rect::from_min_size(pos2(inner.right() - 52.0, y3 - 14.0), vec2(52.0, 28.0));
         let resp = ua::switch(ui, sw, egui::Id::unique(("midi_pc", &name)), d.cfg.program_change);
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, d.cfg.program_change, "Program change N › scène N"));
-        if resp.hint("Pour les pédaliers qui envoient des numéros de programme : 0 rappelle la scène 1, 1 la scène 2…").clicked() {
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, d.cfg.program_change, "Program change (PC 0 › scène 1)"));
+        if resp.hint("Pour les pédaliers qui envoient des numéros de programme : PC 0 rappelle la scène 1, PC 1 la scène 2…").clicked() {
             let m = self.midi_device_mut(&name);
             m.program_change = !m.program_change;
         }
@@ -442,7 +444,7 @@ impl App {
         p.galley(pos2(x, top + 23.0), sentence, AM_SOFT);
         let label = if on { "TERMINÉ" } else { "LANCER" };
         let hint = if on { "Quitter le mode MIDI (Échap)" } else { "Toute l'appli passe en ambre : chaque bouton qui se pilote est cerclé" };
-        if ua::button(ui, br, egui::Id::unique("midi_learn_all"), Label::Text(label), Some(ua::AMBER), AM_INK, true, 14.0).hint(hint).clicked() {
+        if ua::button(ui, br, egui::Id::unique("midi_learn_all"), Label::Text(label), Some(ua::AMBER), ua::AMBER_INK, true, 14.0).hint(hint).clicked() {
             self.set_learn_all(!on);
         }
     }
@@ -472,7 +474,8 @@ impl App {
         let br = Rect::from_min_size(pos2(r.right() - 10.0 - 208.0, r.top() + 8.0), vec2(208.0, 30.0));
         if dark_button(ui, br, egui::Id::unique("midi_new"), "+ NOUVELLE ASSIGNATION", true, 13.0).hint("Choisir le déclencheur, l'action et sa cible").clicked() {
             self.midi_draft = Some(Draft::new());
-            self.midi_learn_draft = false;
+            // Elle écoute dès l'ouverture : « touche ta pédale » veut dire tout de suite.
+            self.midi_learn_draft = true;
         }
         let list = list_of(r);
         if binds.is_empty() {
@@ -483,14 +486,20 @@ impl App {
         }
         let mut edit = None;
         let mut remove = None;
+        let mut hear = None;
+        let devs = self.midi_devices();
+        let keys_on = self.rack.session.keys_on;
         let out = ui.scope_builder(UiBuilder::new().max_rect(list), |ui| {
             egui::ScrollArea::vertical().id_salt("midi_binds").auto_shrink([false, false]).scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = LINE_GAP;
                 let w = ui.available_width();
                 for b in &binds {
-                    let (clicked, gone) = self.bind_row(ui, w, b);
+                    let e = ear(b, &devs, keys_on);
+                    let (clicked, gone, on) = self.bind_row(ui, w, b, &e);
                     if gone {
                         remove = Some(*b);
+                    } else if on {
+                        hear = Some(e);
                     } else if clicked {
                         edit = Some(*b);
                     }
@@ -498,31 +507,48 @@ impl App {
             })
         });
         self.midi_scroll_mark(ui, r, list, &out.inner);
+        if let Some(e) = hear {
+            self.midi_hear(&e);
+        }
         if let Some(b) = remove {
-            self.rack.session.midi_bindings.retain(|x| *x != b);
-            self.rack.mark_dirty();
-            self.rack.info(format!("Assignation retirée : {}", self.target_label(b.target)));
+            self.drop_binding(b);
         } else if let Some(b) = edit {
             self.edit_binding(b);
         }
     }
 
+    /// RETIRER : sans question, Ctrl+Z la remet.
+    fn drop_binding(&mut self, b: control::Binding) {
+        let mut all = self.rack.session.midi_bindings.clone();
+        all.retain(|x| *x != b);
+        let label = format!("Assignation de « {} » retirée", self.target_label(b.target));
+        self.rack.info(label.clone());
+        self.rack.set_bindings(&label, all);
+        self.rack.say_undo();
+    }
+
     /// Une assignation : son déclencheur, ce qu'elle pilote et d'où elle vient, RETIRER.
-    /// Rend (ligne cliquée, RETIRER cliqué).
-    fn bind_row(&self, ui: &mut egui::Ui, w: f32, b: &control::Binding) -> (bool, bool) {
+    /// Une commande que rien n'écoute s'éteint, dit pourquoi, et ALLUMER la réveille.
+    /// Rend (ligne cliquée, RETIRER cliqué, ALLUMER cliqué).
+    fn bind_row(&self, ui: &mut egui::Ui, w: f32, b: &control::Binding, e: &Ear) -> (bool, bool, bool) {
         let (r, resp) = ui.allocate_exact_size(vec2(w, ROW), Sense::click());
         let label = self.target_label(b.target);
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Modifier : {label}")));
         let p = ui.painter().clone();
-        p.rect_filled(r, 5.0, if resp.hovered() { hex(0x2A2C30) } else { hex(0x1E2023) });
-        p.rect_stroke(r, 5.0, Stroke::new(1.0, if resp.hovered() { hex(0x5A5D62) } else { hex(0x3A3D42) }), egui::StrokeKind::Inside);
+        p.rect_filled(r, 5.0, if resp.hovered() { ua::RULE_HI } else { ua::INK_S });
+        // Elle vient de jouer : on la repère d'un coup d'œil.
+        let hit = self.midi_hit.is_some_and(|(t, target, at)| t == b.trigger && target == b.target && at.elapsed().as_secs_f32() < 1.5);
+        let edge = if hit { Stroke::new(2.0, ua::AMBER) } else { Stroke::new(1.0, if resp.hovered() { ua::EDGE_HOT } else { ua::EDGE }) };
+        p.rect_stroke(r, 5.0, edge, egui::StrokeKind::Inside);
+        let deaf = *e != Ear::Heard;
         let tr = Rect::from_min_size(pos2(r.left() + 8.0, r.center().y - 15.0), vec2(134.0, 30.0));
         ua::well(&p, tr, false);
         let tf = FontId::new(14.0, strong());
-        p.text(tr.center(), Align2::CENTER_CENTER, fit(&p, &b.trigger.tag(), &tf, tr.width() - 8.0), tf, ua::AMBER);
+        p.text(tr.center(), Align2::CENTER_CENTER, fit(&p, &b.trigger.tag(), &tf, tr.width() - 8.0), tf, if deaf { ua::SOFT } else { ua::AMBER });
         let xr = Rect::from_min_size(pos2(r.right() - 8.0 - 84.0, r.center().y - 15.0), vec2(84.0, 30.0));
         let x = tr.right() + 14.0;
-        let room = xr.left() - 10.0 - x;
+        let or = Rect::from_min_size(xr.min - vec2(84.0 + 6.0, 0.0), vec2(84.0, 30.0));
+        let room = if e.fixable() { or.left() } else { xr.left() } - 10.0 - x;
         // Ce qui est piloté ; le rack se reconnaît à sa couleur.
         let k = match b.target {
             Target::RackOn(id) | Target::RackMute(id) | Target::RackSolo(id) => self.rack.rack_index(id),
@@ -535,19 +561,32 @@ impl App {
             lx += 17.0;
         }
         let lf = FontId::new(16.0, strong());
-        p.text(pos2(lx, r.top() + 16.0), Align2::LEFT_CENTER, fit(&p, &label, &lf, x + room - lx), lf, LIT);
+        p.text(pos2(lx, r.top() + 16.0), Align2::LEFT_CENTER, fit(&p, &label, &lf, x + room - lx), lf, if deaf { ua::SOFT } else { LIT });
         let from = match b.trigger {
+            // Rien d'allumé : le remède est dans la colonne de gauche.
+            _ if *e == Ear::Off(None) => "Allume-le, à gauche".to_string(),
             Trigger::Key(_) => "Clavier de l'ordi".to_string(),
             _ if b.dev == ANY_DEVICE => "Tous les appareils".to_string(),
             _ => self.dev_name(b.dev),
         };
         let sf = regular(13.0);
-        p.text(pos2(x, r.bottom() - 14.0), Align2::LEFT_CENTER, fit(&p, &format!("{} · {from}", family(b.target)), &sf, room), sf, ua::SOFT);
+        if deaf {
+            let tag: Look = (e.word(), ua::AMBER, None, ua::INK);
+            let l = Rect::from_min_size(pos2(x, r.bottom() - 23.0), vec2(look_w(&p, tag, 13.0, 6.0), 18.0));
+            draw_look(&p, l, tag, 13.0);
+            p.text(pos2(l.right() + 8.0, l.center().y), Align2::LEFT_CENTER, fit(&p, &from, &sf, x + room - l.right() - 8.0), sf, ua::SOFT);
+        } else {
+            p.text(pos2(x, r.bottom() - 14.0), Align2::LEFT_CENTER, fit(&p, &format!("{} · {from}", family(b.target)), &sf, room), sf, ua::SOFT);
+        }
+        let on = e.fixable() && {
+            let text = if matches!(e, Ear::Refused(_)) { "RÉESSAYER" } else { "ALLUMER" };
+            ua::button(ui, or, egui::Id::unique(("midi_hear", b.trigger, b.dev)), Label::Text(text), Some(ua::AMBER), ua::AMBER_INK, true, 13.0).hint(format!("{} : clique pour l'écouter", e.why())).clicked()
+        };
         let xresp = ua::button_ink(ui, xr, egui::Id::unique(("midi_del", b.trigger, b.dev)), "RETIRER", REMOVE_INK, 13.0);
         let gone = xresp.hint(format!("Retirer cette assignation : {label}")).clicked();
-        let clicked = resp.clicked() && !gone;
-        let _ = resp.hint(format!("{} › {label} · clic : modifier", b.trigger.label()));
-        (clicked, gone)
+        let clicked = resp.clicked() && !gone && !on;
+        let _ = resp.hint(if deaf { format!("Ne joue pas pour l'instant. {}", e.why()) } else { format!("{} › {label} · clic : modifier", b.trigger.label()) });
+        (clicked, gone, on)
     }
 
     // -----------------------------------------------------------------------
@@ -568,16 +607,30 @@ impl App {
             p.galley(pos2(c.x - g.size().x / 2.0, c.y + 16.0), g, ua::SOFT);
             return;
         }
-        let mut y = well.top() + 6.0;
-        for (i, l) in self.midi_log.iter().enumerate() {
-            if y + LOG > well.bottom() - 4.0 {
-                break;
-            }
-            let rr = Rect::from_min_size(pos2(well.left() + 6.0, y), vec2(well.width() - 12.0, LOG));
+        let n = self.midi_log.len();
+        // Des lignes entières : aucun message coupé en bas.
+        let mut list = well.shrink2(vec2(6.0, 4.0));
+        list.max.y = list.min.y + (list.height() / LOG).floor() * LOG;
+        let out = ui.scope_builder(UiBuilder::new().max_rect(list), |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            egui::ScrollArea::vertical().id_salt("midi_log").auto_shrink([false, false]).scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden).show_rows(ui, LOG, n, |ui, rows| {
+                for i in rows {
+                    let (rr, _) = ui.allocate_exact_size(vec2(ui.available_width(), LOG), Sense::hover());
+                    self.midi_log_row(ui, i, rr);
+                }
+            })
+        });
+        self.midi_scroll_mark(ui, r, list, &out.inner);
+    }
+
+    /// Un message reçu : quoi, quand, et ce qu'il a fait.
+    fn midi_log_row(&self, ui: &mut egui::Ui, i: usize, rr: Rect) {
+        let p = ui.painter().clone();
+        if let Some(l) = self.midi_log.get(i) {
             if i == 0 && l.at.elapsed().as_secs_f32() < 1.5 {
                 p.rect_filled(rr, 4.0, Color32::from_rgba_unmultiplied(255, 176, 32, 36));
             } else if i > 0 {
-                p.line_segment([rr.left_top(), rr.right_top()], Stroke::new(1.0, hex(0x26282B)));
+                p.line_segment([rr.left_top(), rr.right_top()], Stroke::new(1.0, ua::RAISED));
             }
             let (x, end) = (rr.left() + 8.0, rr.right() - 8.0);
             let when = p.text(pos2(end, rr.top() + 14.0), Align2::RIGHT_CENTER, ago(l.at), regular(13.0), ua::SOFT);
@@ -588,14 +641,13 @@ impl App {
             let ink = if l.result.contains('›') { ua::LCD } else { ua::SOFT };
             p.text(pos2(x, rr.bottom() - 13.0), Align2::LEFT_CENTER, fit(&p, &l.result, &rf, end - x), rf, ink);
             let _ = ui.interact(rr, egui::Id::unique(("midi_log", i)), Sense::hover()).hint(format!("Venu de : {}", self.dev_name(l.dev)));
-            y += LOG;
         }
     }
 
     /// Fenêtre de création ou de modification d'une assignation.
     fn assign_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut d) = self.midi_draft.clone() else { return };
-        let cadre = Frame::NONE.fill(hex(0x232528)).stroke(Stroke::new(1.0, hex(0x3A3D42))).corner_radius(8).inner_margin(Margin::same(22));
+        let cadre = Frame::NONE.fill(ua::TILE).stroke(Stroke::new(1.0, ua::EDGE)).corner_radius(8).inner_margin(Margin::same(22));
         let (mut save, mut delete, mut close) = (false, false, false);
         let waiting = self.midi_learn_draft;
         let mut toggle_wait = false;
@@ -621,6 +673,8 @@ impl App {
         let rep = egui::Modal::new(egui::Id::unique("midi_assign")).frame(cadre).show(ctx, |ui| {
             ui.set_width(520.0);
             ui.spacing_mut().item_spacing.y = 8.0;
+            // Listes de choix à la hauteur des boutons.
+            ui.spacing_mut().interact_size.y = 34.0;
             ui.label(RichText::new(if d.orig.is_some() { "Modifier l'assignation" } else { "Nouvelle assignation" }).font(FontId::new(20.0, strong())).color(ua::INK_D));
             ui.add_space(4.0);
             ui.label(RichText::new("DÉCLENCHEUR").font(caps(13.0)).color(ua::SOFT));
@@ -634,7 +688,7 @@ impl App {
                 let (t, c) = match (waiting, d.trigger) {
                     (true, _) => ("Touche ta pédale, ton contrôleur ou une touche…".to_string(), ua::AMBER),
                     (false, Some(t)) => (t.tag(), ua::AMBER),
-                    (false, None) => ("Aucun : clique Apprendre".to_string(), DIM),
+                    (false, None) => ("Aucun : clique Apprendre".to_string(), ua::SEC_FADE),
                 };
                 let f = FontId::new(14.0, strong());
                 let tw = if !waiting && !dev_text.is_empty() { wr.width() * 0.6 } else { wr.width() - 24.0 };
@@ -644,8 +698,8 @@ impl App {
                     p.text(pos2(wr.right() - 10.0, wr.center().y), Align2::RIGHT_CENTER, fit(p, &dev_text, &sf, wr.width() * 0.35), sf, SEC_INK);
                 }
                 let (br, _) = ui.allocate_exact_size(vec2(120.0, 40.0), Sense::hover());
-                let label = if waiting { "ANNULER" } else { "APPRENDRE" };
-                if ua::button(ui, br, egui::Id::unique("assign_learn"), Label::Text(label), waiting.then_some(ua::AMBER), AM_INK, true, 13.0).clicked() {
+                let label = if waiting { "ARRÊTER" } else { "APPRENDRE" };
+                if ua::button(ui, br, egui::Id::unique("assign_learn"), Label::Text(label), waiting.then_some(ua::AMBER), ua::AMBER_INK, true, 13.0).clicked() {
                     toggle_wait = true;
                 }
             });
@@ -714,7 +768,9 @@ impl App {
                 let (sr, _) = ui.allocate_exact_size(vec2(150.0, 38.0), Sense::hover());
                 let resp = ua::button(ui, sr, egui::Id::unique("assign_save"), Label::Text("ENREGISTRER"), ok.then_some(LIT), LIT_INK, true, 14.0);
                 if !ok {
-                    ui.painter().rect_filled(sr, 4.0, Color32::from_black_alpha(130));
+                    ua::dim(ui, sr, &resp, "ENREGISTRER");
+                    let t = if d.trigger.is_none() { "Touche d'abord ta pédale" } else { "Choisis ce qu'elle pilote" };
+                    ui.label(RichText::new(t).font(regular(14.0)).color(ua::AMBER));
                 }
                 if ok && resp.clicked() {
                     save = true;
@@ -744,19 +800,17 @@ impl App {
         }
         if save {
             if let (Some(trig), Some(t)) = (d.trigger, self.draft_target(&d)) {
-                if let Some(o) = d.orig {
-                    self.rack.session.midi_bindings.retain(|b| *b != o);
-                }
-                control::learn(&mut self.rack.session.midi_bindings, d.dev, trig, t);
-                self.rack.mark_dirty();
+                let mut all = self.rack.session.midi_bindings.clone();
+                all.retain(|b| Some(*b) != d.orig);
+                control::learn(&mut all, d.dev, trig, t);
+                self.rack.set_bindings(&format!("Assignation de « {} »", self.target_label(t)), all);
                 self.rack.info(format!("MIDI : {} › {}", trig.tag(), self.target_label(t)));
             }
             close = true;
         }
         if delete {
             if let Some(o) = d.orig {
-                self.rack.session.midi_bindings.retain(|b| *b != o);
-                self.rack.mark_dirty();
+                self.drop_binding(o);
             }
             close = true;
         }
@@ -782,7 +836,7 @@ mod tests {
         assert_eq!(msg_text(&[0x99, 36, 100]).as_deref(), Some("NOTE 36 · CAN. 10"));
         assert_eq!(msg_text(&[0x99, 36, 0]), None, "note relâchée : pas dans le journal");
         assert_eq!(msg_text(&[0x89, 36, 64]), None);
-        assert_eq!(msg_text(&[0xC0, 3, 0]).as_deref(), Some("PROGRAM 3 · CAN. 1"));
+        assert_eq!(msg_text(&[0xC0, 3, 0]).as_deref(), Some("PC 3 · CAN. 1"));
         assert_eq!(plural(1, "assignation"), "1 assignation");
         assert_eq!(plural(12, "assignation"), "12 assignations");
     }

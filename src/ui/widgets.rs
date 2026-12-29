@@ -3,26 +3,13 @@
 
 use std::time::Instant;
 
-use eframe::egui::{self, vec2, Color32, FontId, Painter, Pos2, Rect, Response, Sense, Stroke, Ui};
+use eframe::egui::{self, vec2, Color32, Rect, Response, Sense, Stroke, Ui};
 
 use super::theme::*;
 
 // ---------------------------------------------------------------------------
 // Dessin de base
 // ---------------------------------------------------------------------------
-
-/// LED ronde, avec halo quand elle est allumée.
-pub fn led(p: &Painter, c: Pos2, r: f32, color: Color32, on: bool) {
-    if on {
-        p.circle_filled(c, r * 2.2, color.gamma_multiply(0.10));
-        p.circle_filled(c, r * 1.5, color.gamma_multiply(0.22));
-        p.circle_filled(c, r, color);
-        p.circle_filled(c - vec2(r * 0.3, r * 0.3), r * 0.35, Color32::from_white_alpha(150));
-    } else {
-        p.circle_filled(c, r, color.gamma_multiply(0.18));
-        p.circle_stroke(c, r, Stroke::new(1.0, PANEL_EDGE));
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Vu-mètres
@@ -117,6 +104,13 @@ pub trait Hint {
     fn hint(self, text: impl Into<String>) -> Self;
 }
 
+/// Valeur d'un réglage, en toutes lettres, pour les lecteurs d'écran.
+pub const VALUE: &str = "gaudio_valeur";
+
+fn focus_hint_id() -> egui::Id {
+    egui::Id::NULL.with("gaudio_hint_focus")
+}
+
 fn hint_id() -> egui::Id {
     egui::Id::NULL.with("gaudio_hint")
 }
@@ -130,20 +124,30 @@ impl Hint for Response {
             self.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, self.enabled(), &t));
         }
         self.ctx.accesskit_node_builder(self.id, |n| n.set_description(t.clone()));
+        if let Some(v) = self.ctx.data_mut(|d| d.remove_temp::<String>(self.id.with(VALUE))) {
+            self.ctx.accesskit_node_builder(self.id, |n| {
+                n.set_role(egui::accesskit::Role::Slider);
+                n.set_label(t.clone());
+                n.set_value(v);
+            });
+        }
         // contains_pointer : vrai aussi pour les zones « survol seul » (emplacement vide…).
         if self.hovered() || self.contains_pointer() {
-            self.ctx.data_mut(|d| d.insert_temp(hint_id(), t));
+            self.ctx.data_mut(|d| d.insert_temp(hint_id(), t.clone()));
         }
         if self.has_focus() {
+            // Choisi avec Tab : son aide se lit aussi, tant que la souris ne survole rien d'autre.
+            self.ctx.data_mut(|d| d.insert_temp(focus_hint_id(), t.clone()));
             focus_ring(&self);
         }
         self
     }
 }
 
-/// Anneau du contrôle choisi au clavier (Tab) : bleu bordé de clair, visible sur l'argent comme sur le noir.
-fn focus_ring(resp: &Response) {
-    let p = resp.ctx.layer_painter(resp.layer_id).with_clip_rect(resp.interact_rect.expand(5.0));
+/// Anneau du contrôle choisi au clavier (Tab) : bleu entre un filet clair et un filet sombre, visible sur l'argent comme sur le noir.
+pub fn focus_ring(resp: &Response) {
+    let p = resp.ctx.layer_painter(resp.layer_id).with_clip_rect(resp.interact_rect.expand(6.0));
+    p.rect_stroke(resp.rect.expand(4.0), 7.0, Stroke::new(1.5, Color32::from_rgb(0x10, 0x11, 0x13)), egui::StrokeKind::Outside);
     p.rect_stroke(resp.rect.expand(1.0), 5.0, Stroke::new(3.0, ACCENT), egui::StrokeKind::Outside);
     p.rect_stroke(resp.rect, 4.0, Stroke::new(1.0, Color32::from_rgb(0xDC, 0xE6, 0xFF)), egui::StrokeKind::Outside);
 }
@@ -155,43 +159,21 @@ pub fn set_hint(ctx: &egui::Context, text: impl Into<String>) {
 
 /// Aide posée pendant l'image précédente (et effacée), à afficher en bas.
 pub fn take_hint(ctx: &egui::Context) -> Option<String> {
-    ctx.data_mut(|d| d.remove_temp::<String>(hint_id()))
-}
-
-/// Bouton (direction Régie) : filet appuyé, coins arrondis, fond éclairci au survol ;
-/// allumé : aplat de sa couleur et encre foncée.
-pub fn hw_button(ui: &mut Ui, text: &str, lit: Option<Color32>) -> Response {
-    let font = FontId::new(13.5, strong());
-    let galley = ui.painter().layout_no_wrap(text.to_string(), font.clone(), INK);
-    let size = vec2(galley.size().x + 24.0, 30.0);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let p = ui.painter();
-    let pressed = resp.is_pointer_button_down_on();
-    let fill = match lit {
-        Some(c) if resp.hovered() => c.gamma_multiply(0.88),
-        Some(c) => c,
-        None if pressed => PANEL_TOP,
-        None if resp.hovered() => HIGHLIGHT,
-        None => PANEL_BOTTOM,
-    };
-    p.rect_filled(rect, 6.0, fill);
-    if lit.is_none() {
-        p.rect_stroke(rect, 6.0, Stroke::new(1.0, if resp.hovered() { INK_FAINT } else { EDGE_STRONG }), egui::StrokeKind::Inside);
-    }
-    let text_color = if lit.is_some() { CHASSIS_DEEP } else { INK };
-    p.text(rect.center() + vec2(0.0, if pressed { 1.0 } else { 0.0 }), egui::Align2::CENTER_CENTER, text, font, text_color);
-    resp
+    ctx.data_mut(|d| {
+        let focus = d.remove_temp::<String>(focus_hint_id());
+        d.remove_temp::<String>(hint_id()).or(focus)
+    })
 }
 
 /// Barre de progression fine (jamais déformée, même à 0 %).
 pub fn progress(ui: &mut Ui, frac: f32, label: &str) {
-    ui.label(egui::RichText::new(label).size(13.0).color(INK_DIM));
+    ui.add(egui::Label::new(egui::RichText::new(label).size(13.0).color(TEXT_DIM)).truncate());
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::hover());
     let p = ui.painter();
-    p.rect_filled(r, 2.0, GROOVE);
+    p.rect_filled(r, 2.0, WELL);
     let w = r.width() * frac.clamp(0.0, 1.0);
     if w >= 2.0 {
-        p.rect_filled(Rect::from_min_size(r.min, vec2(w, r.height())), 2.0, LAMP);
+        p.rect_filled(Rect::from_min_size(r.min, vec2(w, r.height())), 2.0, TEXT);
     }
 }
 

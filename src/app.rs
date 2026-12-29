@@ -6,14 +6,14 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui;
 
 use crate::engine::{self, AudioSettings, DeviceInfo};
 use crate::control::{self, Target};
 use crate::midi::{self, MidiIn};
 use std::collections::HashMap;
 use std::time::Instant;
-use crate::rack::Rack;
+use crate::rack::{Cure, Rack, Switch};
 use crate::session::{self, OutPair, Scope};
 use crate::vst::module::ClassEntry;
 use crate::vst::scan::{self, PluginCache, ScanEvent};
@@ -50,12 +50,9 @@ mod reglages;
 mod projets;
 
 use crate::ui::theme;
-use crate::ui::widgets::{self, Hint, MeterState};
+use crate::ui::widgets::{self, MeterState};
 
-const MUTED: Color32 = theme::INK_DIM;
 
-/// Délai d'un double-clic (celui d'egui).
-const DOUBLE_CLICK: f64 = 0.3;
 
 pub fn run() -> Result<()> {
     // Beaucoup de plugins Windows utilisent COM sur le thread de l'interface.
@@ -77,6 +74,9 @@ pub fn run() -> Result<()> {
         .map_err(|e| anyhow!("{e}"))
 }
 
+/// La touche des raccourcis, comme elle est écrite sur le clavier.
+pub(crate) const CTRL: &str = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
+
 enum Action {
     /// Monter un plugin dans le rack affiché, à cette place de la chaîne (trop loin : au bout).
     Add(ClassEntry, usize),
@@ -86,8 +86,9 @@ enum Action {
     MoveTo(usize, u64, usize),
     /// Actions sur un plugin de n'importe quel rack (rack, position).
     Remove(usize, usize),
-    Move(usize, usize, usize),
     ResetFault(usize, usize),
+    /// Charger maintenant un plugin mis de côté.
+    Reload(u64),
     Bypass(usize, usize, bool),
     /// Ouvrir l'interface d'un plugin (ou la ramener devant), la fermer.
     Editor(usize, usize),
@@ -117,6 +118,8 @@ enum Action {
     SetScope(usize, u64, Scope),
     /// Le même choix pour tous les plugins d'un rack (scène, identifiant du rack).
     SetRackScope(usize, u64, Scope),
+    /// Le même choix pour ce plugin dans toutes les scènes.
+    SetScopeAll(u64, Scope),
     SetSafe(u64, bool),
     Learn(Target),
     EditScene(usize),
@@ -125,12 +128,17 @@ enum Action {
     ApplySettings(AudioSettings),
     Rescan(bool),
     Projet(projets::Geste),
+    /// Annuler le dernier geste (vrai), ou le rétablir (faux).
+    Step(bool),
 }
 
 struct App {
     rack: Rack,
     cache: PluginCache,
     classes: Vec<ClassEntry>,
+    /// Change à chaque nouvelle liste de plugins ; `lib_list` : la bibliothèque rangée pour (recherche, par marque, liste).
+    classes_gen: u64,
+    lib_list: ((String, bool, u64), std::rc::Rc<[baie::Family]>),
     scan_rx: Option<Receiver<ScanEvent>>,
     scan_ctl: Option<scan::ScanControl>,
     scan_since_save: usize,
@@ -160,6 +168,8 @@ struct App {
     /// Mode MIDI « Apprendre partout » (l'appli passe en ambre), dernière commande apprise.
     learn_all: bool,
     learn_done: Option<(String, Instant)>,
+    /// Dernière commande apprise qui vient de jouer, et quand.
+    midi_hit: Option<(control::Trigger, Target, Instant)>,
     /// Page MIDI : assignation en cours de modification, apprentissage de son déclencheur.
     midi_draft: Option<assign::Draft>,
     midi_learn_draft: bool,
@@ -169,8 +179,12 @@ struct App {
     stage_locked: bool,
     /// Scène en cours et depuis quand (page Show).
     scene_since: Option<(Option<usize>, std::time::Instant)>,
+    /// La scène en cours ne correspond plus à ce qu'on entend, et quand on l'a regardé.
+    scene_moved: (bool, std::time::Instant),
     /// Routage : câble en cours de tirage, câble choisi, entrées et sorties montrées en plus.
     route_drag: Option<routage::Port>,
+    /// Entrée ou sortie prise d'un clic : le rack cliqué ensuite s'y branche.
+    route_hold: Option<routage::Port>,
     route_sel: Option<routage::Cable>,
     route_extra_in: Vec<(usize, usize)>,
     route_extra_out: Vec<session::OutPair>,
@@ -180,7 +194,6 @@ struct App {
     /// Partie de la page Réglages à l'écran (CARTE SON, AFFICHAGE, PLUGINS, DIAGNOSTIC).
     settings_part: usize,
     unlock_since: Option<std::time::Instant>,
-    diag_tab: usize,
     /// Aide de l'élément survolé, affichée sur la ligne du bas.
     hint: Option<String>,
     meter_states: [MeterState; 4],
@@ -189,10 +202,11 @@ struct App {
     /// Plugin à retirer, en attente de confirmation : (identifiant du rack, identifiant du plugin).
     confirm_remove: Option<(u64, u64)>,
     new_path: String,
+    /// Pourquoi le dernier dossier de plugins n'a pas été ajouté.
+    path_wrong: Option<String>,
     ctx: egui::Context,
     pending_autostart: bool,
     diag: crate::diag::Diag,
-    show_diag: bool,
     banner_details: bool,
     /// Mode scène : plein écran, commandes de jeu seulement.
     stage: bool,
@@ -208,6 +222,8 @@ struct App {
     scroll_to_tab: bool,
     /// Console : décalage des tranches de racks (image précédente), et décalage voulu (banque, barre).
     ua_x_off: f32,
+    /// Largeur de tous les racks à la dernière image : la zone qui défile ne connaît la nouvelle qu'ensuite.
+    ua_racks_w: f32,
     /// Console : largeur d'une tranche, racks visibles et hauteur des tranches (image précédente), et la dernière partie
     /// ouverte à la main (trim, chaîne, départs), repliée en dernier quand la place manque.
     ua_strip_w: f32,
@@ -215,9 +231,14 @@ struct App {
     ua_strips_h: f32,
     ua_open: Option<usize>,
     ua_scroll_to: Option<f32>,
-    /// Clic sur un plugin de la Console (rack, plugin, heure) : il contourne le plugin seulement
-    /// si aucun second clic (double-clic : interface) ne suit.
-    pub(crate) slot_click: Option<(u64, u64, f64)>,
+    /// Rack à amener à l'écran sur la Console (il vient d'être créé).
+    ua_show_rack: Option<usize>,
+    /// « Lancer le signal de test ? » est à l'écran.
+    confirm_tone: bool,
+    confirm_stop: bool,
+    /// Coupures du son déjà comptées, et l'heure de la dernière.
+    drops_seen: Option<u64>,
+    drop_at: Option<(Instant, String)>,
     /// Scène dont la suppression, ou le remplacement par les réglages actuels, attend confirmation.
     confirm_scene_delete: Option<usize>,
     confirm_scene_update: Option<usize>,
@@ -308,6 +329,8 @@ impl App {
             rack,
             cache,
             classes,
+            classes_gen: 0,
+            lib_list: ((String::new(), false, u64::MAX), Vec::new().into()),
             scan_rx: None,
             scan_ctl: None,
             scan_since_save: 0,
@@ -331,12 +354,15 @@ impl App {
             learning: None,
             learn_all: false,
             learn_done: None,
+            midi_hit: None,
             midi_draft: None,
             midi_learn_draft: false,
             editing_scene: None,
             stage_locked: false,
             scene_since: None,
+            scene_moved: (false, std::time::Instant::now()),
             route_drag: None,
+            route_hold: None,
             route_sel: None,
             route_extra_in: Vec::new(),
             route_extra_out: Vec::new(),
@@ -344,17 +370,16 @@ impl App {
             route_dx: 0.0,
             settings_part: 0,
             unlock_since: None,
-            diag_tab: 0,
             hint: None,
             meter_states: Default::default(),
             owner: window_handle(cc),
             renaming: None,
             confirm_remove: None,
             new_path: String::new(),
+            path_wrong: None,
             ctx: cc.egui_ctx.clone(),
             pending_autostart: false,
             diag: Default::default(),
-            show_diag: false,
             banner_details: false,
             stage: false,
             stage_seen: None,
@@ -364,12 +389,17 @@ impl App {
             confirm_remove_rack: None,
             scroll_to_tab: false,
             ua_x_off: 0.0,
+            ua_racks_w: 0.0,
             ua_strip_w: 142.0,
             ua_seen: 1,
             ua_strips_h: 800.0,
             ua_open: None,
             ua_scroll_to: None,
-            slot_click: None,
+            ua_show_rack: None,
+            confirm_tone: false,
+            confirm_stop: false,
+            drops_seen: None,
+            drop_at: None,
             confirm_scene_delete: None,
             confirm_scene_update: None,
             cues_seen: None,
@@ -426,7 +456,7 @@ impl App {
                         self.unit_sel = Some(uid);
                         self.scroll_to_unit = true;
                     }
-                    Err(err) => self.rack.info(format!("Impossible d'ajouter {} : {err:#}", e.name)),
+                    Err(err) => self.rack.fail(format!("Impossible d'ajouter {} : {err:#}", e.name)),
                 },
                 Action::Remove(k, i) => {
                     self.rack.remove_plugin(k, i);
@@ -436,14 +466,18 @@ impl App {
                     self.rack.remove_missing(k, uid);
                     self.confirm_remove = None;
                 }
-                Action::Move(k, a, b) => self.rack.move_plugin(k, a, b),
                 Action::MoveTo(k, uid, to) => {
                     self.rack.move_to(k, uid, to);
                     self.unit_sel = Some(uid);
                     self.scroll_to_unit = true;
                 }
                 Action::ResetFault(k, i) => self.rack.reset_fault(k, i),
-                Action::Bypass(k, i, b) => self.rack.set_bypass(k, i, b),
+                Action::Reload(uid) => self.rack.reload_aside(uid),
+                Action::Bypass(k, i, b) => {
+                    if let Some(uid) = self.rack.chains.get(k).and_then(|c| c.plugins.get(i)).map(|p| p.uid) {
+                        self.rack.switch(Switch::Bypass(uid), b);
+                    }
+                }
                 Action::Editor(k, i) => self.rack.open_editor(k, i, self.owner),
                 Action::CloseEditor(k, i) => self.rack.close_editor(k, i),
                 Action::SetBaseRacks(n) => {
@@ -451,23 +485,18 @@ impl App {
                     self.confirm_remove = None;
                     self.unit_sel = None;
                 }
+                // Depuis la Console, on y reste : le nouveau rack vient à l'écran.
                 Action::AddRack => match self.rack.add_rack() {
-                    Ok(_) => {
-                        self.view = View::Rack;
-                        self.scroll_to_tab = true;
-                    }
-                    Err(e) => self.rack.info(format!("Impossible d'ajouter un rack : {e:#}")),
+                    Ok(_) => self.show_added_rack(),
+                    Err(e) => self.rack.fail(format!("Impossible d'ajouter un rack : {e:#}")),
                 },
                 Action::DuplicateRack(k) => match self.rack.duplicate_rack(k) {
-                    Ok(_) => {
-                        self.view = View::Rack;
-                        self.scroll_to_tab = true;
-                    }
-                    Err(e) => self.rack.info(format!("Copie impossible : {e:#}")),
+                    Ok(_) => self.show_added_rack(),
+                    Err(e) => self.rack.fail(format!("Rack non dupliqué : {e:#}")),
                 },
                 Action::RemoveRack(k) => {
                     if let Err(e) = self.rack.remove_rack(k) {
-                        self.rack.info(format!("Rack non retiré : {e:#}"));
+                        self.rack.fail(format!("Rack non retiré : {e:#}"));
                     }
                     self.confirm_remove_rack = None;
                 }
@@ -478,10 +507,14 @@ impl App {
                     self.scroll_to_tab = true;
                     self.confirm_remove = None;
                 }
-                Action::RackOn(k, b) => self.rack.set_rack_on(k, b),
+                Action::RackOn(k, b) => {
+                    if let Some(id) = self.rack.chains.get(k).map(|c| c.id) {
+                        self.rack.switch(Switch::RackOn(id), b);
+                    }
+                }
                 Action::RackMute(k, b) => self.rack.set_rack_mute(k, b),
                 Action::RackSolo(k, b) => self.rack.set_rack_solo(k, b),
-                Action::SetRoute(k, input, outs) => self.rack.set_rack_route(k, input, outs),
+                Action::SetRoute(k, input, outs) => self.rack.change_route(k, input, outs),
                 Action::SetAlign(b) => self.rack.set_align(b),
                 Action::Micro(d) => self.lancer_micro(d),
                 Action::SnapNew => self.rack.snapshot_new(),
@@ -498,6 +531,7 @@ impl App {
                 Action::Run(t) => self.rack.run(t),
                 Action::SetScope(s, uid, scope) => self.rack.snapshot_set_scope(s, uid, scope),
                 Action::SetRackScope(s, rack, scope) => self.rack.snapshot_set_rack_scope(s, rack, scope),
+                Action::SetScopeAll(uid, scope) => self.rack.snapshot_set_scope_all(uid, scope),
                 Action::SetSafe(uid, safe) => self.rack.set_recall_safe(uid, safe),
                 Action::Learn(t) => self.start_learning(t),
                 Action::EditScene(i) => {
@@ -506,22 +540,29 @@ impl App {
                     self.editing_scene = Some(i);
                 }
                 Action::StartAudio => {
+                    // Démarré à la main : il repart aussi au prochain lancement, et on le dit la première fois.
+                    let first = !std::mem::replace(&mut self.rack.session.audio.autostart, true);
                     if let Err(e) = self.rack.start_audio() {
-                        self.rack.info(format!("Démarrage audio impossible : {e:#}"));
+                        self.rack.fail_at(Cure::Audio, format!("Démarrage audio impossible : {}", engine::plain(&e)));
                         // Comme au lancement : le bandeau le dit, et l'essai suivant part tout seul.
                         self.rack.schedule_restart();
+                    } else if first {
+                        self.rack.info("Audio en marche · il démarrera aussi tout seul avec Rack Live (page RÉGLAGES)");
                     }
                 }
-                Action::StopAudio => self.rack.stop_by_user(),
+                // Plus rien ne sort : on demande, sauf si rien ne sortait déjà.
+                Action::StopAudio if self.rack.engine.is_running() => self.confirm_stop = true,
+                Action::StopAudio => self.stop_audio(),
                 Action::ApplySettings(s) => match self.rack.set_audio_settings(s) {
                     Ok(()) => {
                         self.show_settings = false;
                         self.rack.save();
                     }
-                    Err(e) => self.rack.info(format!("Réglages refusés : {e:#}")),
+                    Err(e) => self.rack.fail(format!("Réglages refusés : {}", engine::plain(&e))),
                 },
                 Action::Rescan(force) => self.start_scan(force),
                 Action::Projet(g) => self.geste_projet(g),
+                Action::Step(back) => self.step(back),
             }
         }
     }
@@ -545,6 +586,7 @@ impl App {
             }
             if changed {
                 self.classes = self.cache.all_classes();
+                self.classes_gen += 1;
                 if self.scan_since_save >= 10 {
                     let _ = session::write_json(&session::plugin_cache_path(), &self.cache);
                     self.scan_since_save = 0;
@@ -557,6 +599,7 @@ impl App {
                 self.scan_progress = None;
                 self.cache = c;
                 self.classes = self.cache.all_classes();
+                self.classes_gen += 1;
                 let fails = self.cache.failures().len();
                 let _ = session::write_json(&session::plugin_cache_path(), &self.cache);
                 self.rack.retrouver(&self.classes);
@@ -569,7 +612,7 @@ impl App {
                     if cancelled { "Analyse arrêtée · " } else { "" },
                     if n > 1 { "s" } else { "" },
                     if n > 1 { "s" } else { "" },
-                    if fails > 0 { format!(", {fails} fichier(s) ignoré(s)") } else { String::new() }
+                    if fails > 0 { format!(", {fails} fichier{0} ignoré{0}", if fails > 1 { "s" } else { "" }) } else { String::new() }
                 ));
                 }
             }
@@ -596,11 +639,11 @@ impl App {
                 None => "Bypass d'un plugin retiré".into(),
             },
             Target::RackOn(id) => match self.rack.rack_index(id) {
-                Some(k) => format!("Allumer ou éteindre {}", self.rack.session.racks[k].name),
+                Some(k) => format!("Bypass de {}", self.rack.session.racks[k].name),
                 None => "Rack retiré".into(),
             },
             Target::RackMute(id) => match self.rack.rack_index(id) {
-                Some(k) => format!("Couper ou rétablir {}", self.rack.session.racks[k].name),
+                Some(k) => format!("Muet de {}", self.rack.session.racks[k].name),
                 None => "Rack retiré".into(),
             },
             Target::RackSolo(id) => match self.rack.rack_index(id) {
@@ -610,9 +653,32 @@ impl App {
         }
     }
 
+    /// Annuler ou rétablir, puis remettre l'écran d'accord avec ce qui est revenu.
+    fn step(&mut self, back: bool) {
+        let done = if back { self.rack.undo() } else { self.rack.redo() };
+        if done.is_none() {
+            return;
+        }
+        if let Some(uid) = self.rack.take_put_back() {
+            self.unit_sel = Some(uid);
+            self.scroll_to_unit = true;
+        }
+        self.confirm_remove = None;
+        self.confirm_remove_rack = None;
+        self.scroll_to_tab = true;
+        self.scenes_put_back();
+    }
+
+    /// Arrêté par choix : il ne redémarre pas tout seul, ici ni au prochain lancement.
+    fn stop_audio(&mut self) {
+        self.draft.autostart = false;
+        self.rack.stop_by_user();
+    }
+
     /// Lance l'apprentissage MIDI d'une commande.
     fn start_learning(&mut self, t: Target) {
-        if self.midi_conns.is_empty() && !self.rack.session.keys_on {
+        let pedal = self.pedal_on();
+        if !pedal && !self.rack.session.keys_on {
             self.rack.info("Allume d'abord un appareil dans la page MIDI");
             self.view = View::Midi;
             return;
@@ -620,18 +686,74 @@ impl App {
         let what = self.target_label(t);
         self.learning = Some(t);
         self.learn_done = None;
-        self.rack.status(format!("Touche ta pédale, ton contrôleur ou une touche du clavier pour « {what} »"));
+        self.rack.status(match (pedal, self.rack.session.keys_on) {
+            (true, true) => format!("Touche ta pédale, ton contrôleur ou une lettre du clavier pour « {what} »"),
+            (true, false) => format!("Touche ta pédale ou ton contrôleur pour « {what} »"),
+            _ => format!("Touche une lettre du clavier pour « {what} » · pour une pédale, allume-la d'abord dans la page MIDI"),
+        });
+    }
+
+    /// Taille du texte (page Réglages) : la plus grande qui tient dans la fenêtre, jamais plus que celle choisie.
+    fn text_size(&mut self, ctx: &egui::Context) {
+        ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        let z = ctx.zoom_factor();
+        let fit = regie::text_zoom(self.rack.session.text_size, ctx.content_rect().size() * z);
+        if (fit - z).abs() > 0.001 {
+            ctx.set_zoom_factor(fit);
+        }
+    }
+
+    /// Un échec réglé s'efface tout seul.
+    fn check_cures(&mut self) {
+        match self.rack.failure.as_ref().and_then(|f| f.cure) {
+            Some(Cure::Audio) if self.rack.engine.is_running() => self.rack.cured(Cure::Audio),
+            Some(Cure::Midi) if self.midi_failed.is_empty() && !self.midi_ports.is_empty() && self.midi_deaf().is_empty() => self.rack.cured(Cure::Midi),
+            _ => {}
+        }
+    }
+
+    /// F9 : COUPER TOUT, sur toutes les pages, même en écrivant ou devant une question. Tenue, elle ne bascule qu'une fois.
+    fn cut_key(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        let hit = ctx.input_mut(|i| {
+            let was = i.events.len();
+            let mut pressed = false;
+            i.events.retain(|e| match e {
+                egui::Event::Key { key: egui::Key::F9, pressed: true, repeat, .. } => {
+                    pressed |= !repeat;
+                    false
+                }
+                _ => true,
+            });
+            pressed && was != i.events.len()
+        });
+        if hit {
+            actions.push(Action::Run(Target::Mute));
+        }
+    }
+
+    /// Un rack vient d'être créé : la Console l'amène à l'écran, les autres pages ouvrent la page Rack.
+    fn show_added_rack(&mut self) {
+        self.ua_show_rack = Some(self.rack.cur());
+        if self.view != View::Overview {
+            self.view = View::Rack;
+        }
+        self.scroll_to_tab = true;
     }
 
     /// Raccourcis clavier de jeu (hors saisie de texte). Les touches sont consommées
     /// pour qu'un bouton qui a le focus ne les reçoive pas en plus.
     fn shortcuts(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
-        if ctx.egui_wants_keyboard_input() {
+        if ctx.text_edit_focused() {
             return;
         }
         // Une confirmation ou un menu est ouvert, une scène se modifie : les touches de jeu
         // ne partent pas en douce derrière (Espace ne lance pas GO).
         let editing = self.editing_scene.is_some();
+        if self.midi_learn_draft && !egui::Popup::is_any_open(ctx) {
+            // L'assignation attend son déclencheur : une lettre du clavier en est un.
+            self.midi_keys(ctx);
+            return;
+        }
         if ctx.memory(|m| m.top_modal_layer()).is_some() || egui::Popup::is_any_open(ctx) || (editing && self.learning.is_none()) {
             return;
         }
@@ -642,7 +764,22 @@ impl App {
         }
         use egui::{Key, Modifiers};
         let n = self.rack.session.snapshots.len();
+        // Un réglage est choisi avec Tab : Espace et les flèches sont pour lui, jusqu'à Échap ou un clic.
+        // La télécommande (Page suivante, Page précédente) joue toujours ; en mode Jouer, tout joue toujours.
+        let on_control = !self.stage && ctx.memory(|m| m.focused()).is_some();
+        // Espace et les chiffres ne jouent que là où GO se voit ; Page suivante et Page précédente, partout.
+        let sees_go = self.stage || matches!(self.view, View::Show | View::Overview);
+        // Ailleurs, une flèche après un clic sur un fader voudrait dire « un peu plus » : elle ne change pas de scène.
+        let arrows = self.stage || self.view == View::Show;
         ctx.input_mut(|i| {
+            if on_control || !sees_go {
+                for (key, t) in [(Key::PageDown, Target::Next), (Key::PageUp, Target::Previous)] {
+                    if i.consume_key(Modifiers::NONE, key) {
+                        actions.push(Action::Run(t));
+                    }
+                }
+                return;
+            }
             let digits = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
             for (k, key) in digits.iter().enumerate() {
                 if i.consume_key(Modifiers::NONE, *key) && k < n {
@@ -652,12 +789,12 @@ impl App {
             // GO : Espace, Page suivante ou flèche droite (les télécommandes de présentation
             // envoient Page suivante / Page précédente : une pédale à petit prix).
             for key in [Key::Space, Key::PageDown, Key::ArrowRight] {
-                if i.consume_key(Modifiers::NONE, key) {
+                if (key != Key::ArrowRight || arrows) && i.consume_key(Modifiers::NONE, key) {
                     actions.push(Action::Run(Target::Next));
                 }
             }
             for key in [Key::PageUp, Key::ArrowLeft] {
-                if i.consume_key(Modifiers::NONE, key) {
+                if (key != Key::ArrowLeft || arrows) && i.consume_key(Modifiers::NONE, key) {
                     actions.push(Action::Run(Target::Previous));
                 }
             }
@@ -667,6 +804,8 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        ua::wheel_frame(ui.ctx());
+        self.text_size(ui.ctx());
         // Rechargement progressif : la fenêtre reste réactive pendant le chargement.
         if self.rack.is_restoring() {
             let left = self.rack.restore_step();
@@ -677,16 +816,18 @@ impl eframe::App for App {
             self.pending_autostart = false;
             self.rack.audio_wanted = false;
             if let Err(e) = self.rack.start_audio() {
-                self.rack.info(format!("Démarrage audio impossible : {e:#}"));
+                self.rack.fail_at(Cure::Audio, format!("Démarrage audio impossible : {}", engine::plain(&e)));
                 self.rack.schedule_restart();
             }
         }
         self.rack.tick();
         self.poll_background();
+        self.check_cures();
         let ctx = ui.ctx().clone();
         // Aide posée par l'élément survolé à l'image précédente.
         self.hint = widgets::take_hint(&ctx);
-        ctx.request_repaint_after(Duration::from_millis(33));
+        // Rien ne bouge sans le son : l'ordinateur souffle. Un geste ou une commande MIDI réveille tout de suite.
+        ctx.request_repaint_after(Duration::from_millis(if self.rack.engine.is_running() { 33 } else { 100 }));
 
         self.diag.update(&self.rack);
         self.feed_meters();
@@ -696,23 +837,11 @@ impl eframe::App for App {
         let mut actions: Vec<Action> = Vec::new();
         self.suivre_projets(frame, &mut actions);
 
-        // Simple clic sur un plugin de la Console, sans second clic : contourner / rallumer.
-        if let Some((rid, uid, t0)) = self.slot_click {
-            if ctx.input(|i| i.time) - t0 > DOUBLE_CLICK {
-                self.slot_click = None;
-                if let Some(k) = self.rack.rack_index(rid) {
-                    if let Some(i) = self.rack.chains[k].plugins.iter().position(|p| p.uid == uid) {
-                        let b = self.rack.chains[k].plugins[i].flags.bypass.load(std::sync::atomic::Ordering::Relaxed);
-                        actions.push(Action::Bypass(k, i, !b));
-                    }
-                }
-            }
-        }
-
+        self.cut_key(&ctx, &mut actions);
         // Raccourcis : 1 à 9 rappellent les scènes, Espace = GO.
         self.shortcuts(&ctx, &mut actions);
 
-        // F11 : bascule mode scène / réglages ; Échap quitte le mode scène (ou annule l'apprentissage MIDI).
+        // F11 : bascule Jouer / réglages ; Échap quitte Jouer (ou annule l'apprentissage MIDI).
         let (f11, esc) = ctx.input(|i| (i.key_pressed(egui::Key::F11), i.key_pressed(egui::Key::Escape)));
         if esc && self.learn_all && self.learning.is_none() && !self.midi_learn_draft {
             self.set_learn_all(false);
@@ -724,21 +853,23 @@ impl eframe::App for App {
         } else if (f11 || (esc && self.stage)) && !(self.stage && self.stage_locked) {
             self.set_stage(&ctx, !self.stage);
         } else if (f11 || esc) && self.stage {
-            self.rack.status("Mode scène verrouillé : garde « Maintenir pour déverrouiller » enfoncé pour en sortir");
+            self.rack.status("Mode Jouer verrouillé : garde « Maintenir pour déverrouiller » enfoncé pour en sortir");
         }
         // Verrouillé : la fenêtre ne se ferme pas par erreur (Alt+F4, croix).
         if self.stage && self.stage_locked && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.rack.info("Fermeture refusée : le mode scène est verrouillé");
+            self.rack.info("Fermeture refusée : le mode Jouer est verrouillé");
         }
 
         if self.stage {
             // Jouer : les commandes du concert seulement ; rien ne s'y modifie.
             self.stage_ui(ui, &mut actions);
         } else {
-            self.page_keys(&ctx);
+            self.page_keys(&ctx, &mut actions);
             self.confirm_rack_removal(ui.ctx(), &mut actions);
             self.confirm_plugin_removal(ui.ctx(), &mut actions);
+            self.confirm_test_tone(ui.ctx());
+            self.confirm_audio_stop(ui.ctx());
             self.confirm_scenes(ui.ctx(), &mut actions);
             self.projet_fenetres(ui.ctx(), &mut actions);
             if self.show_settings {
@@ -746,17 +877,7 @@ impl eframe::App for App {
                 self.show_settings = false;
                 self.open_audio_settings();
             }
-            if matches!(self.view, View::Overview | View::Rack | View::Show | View::Routing | View::Midi | View::Projects | View::Settings) {
-                // Pages façon UA : leur propre barre de titre, leur menu et leur barre d'infos.
-                self.ua_page(ui, &mut actions);
-            } else {
-                self.nav_rail(ui);
-                self.regie_bar(ui, &mut actions);
-                self.status_bar(ui);
-            }
-            if self.show_diag {
-                self.diag_window(&ctx);
-            }
+            self.ua_page(ui, &mut actions);
         }
         // Page quittée : « Modifier la scène » se referme, les touches de jeu reviennent.
         if self.view != View::Show {
@@ -764,6 +885,11 @@ impl eframe::App for App {
         }
         self.learn_overlay(&ctx);
         self.apply(actions);
+        // Le signal de test remplace toutes les entrées : il ne sort pas de la page Rack.
+        let tone = &self.rack.engine.controls.test_tone;
+        if (self.stage || self.view != View::Rack) && tone.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            self.rack.status("Signal de test arrêté : tes entrées sont revenues");
+        }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -776,74 +902,6 @@ impl eframe::App for App {
         if self.rack.had_crash {
             // Un plugin planté est encore en mémoire : Windows le ferait replanter en le déchargeant.
             crate::gardien::stop_now(0);
-        }
-    }
-}
-
-impl App {
-    fn diag_window(&mut self, ctx: &egui::Context) {
-        let report = self.diag.report(&self.rack);
-        let mut open = true;
-        egui::Window::new("Diagnostic").open(&mut open).default_width(640.0).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.diag_tab, 0, "Trajet du signal");
-                ui.selectable_value(&mut self.diag_tab, 1, "Journal");
-            });
-            ui.separator();
-            if self.diag_tab == 1 {
-                ui.label("Ce qui s'est passé depuis le lancement : scènes, coupures, pannes. Tout est aussi gardé dans journal.txt.");
-                ui.horizontal(|ui| {
-                    if ui.button("Montrer le fichier").clicked() {
-                        #[cfg(windows)]
-                        let _ = std::process::Command::new("explorer")
-                            .arg(format!("/select,{}", session::config_dir().join("journal.txt").display()))
-                            .spawn();
-                    }
-                    if ui.button("Copier").clicked() {
-                        let text: String = self.rack.journal.iter().map(|(t, m)| format!("{t}  {m}\n")).collect();
-                        ui.ctx().copy_text(text);
-                    }
-                });
-                egui::ScrollArea::vertical().max_height(380.0).stick_to_bottom(true).show(ui, |ui| {
-                    for (t, m) in &self.rack.journal {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(t).monospace().color(MUTED));
-                            ui.label(m);
-                        });
-                    }
-                });
-                return;
-            }
-            ui.label("Ce texte décrit le trajet du signal. Copie-le et colle-le dans la conversation d'assistance.");
-            ui.horizontal(|ui| {
-                if ui.button(RichText::new("Copier le diagnostic").strong()).clicked() {
-                    ui.ctx().copy_text(report.clone());
-                    self.rack.info("Diagnostic copié : colle-le avec Ctrl+V");
-                }
-                if ui
-                    .button("Enregistrer sur le Bureau")
-                    .hint("Crée Gaudio-Rack-Live-diagnostic.txt, à glisser dans la conversation")
-                    .clicked()
-                {
-                    let dir = dirs::desktop_dir().unwrap_or_else(session::config_dir);
-                    let path = dir.join("Gaudio-Rack-Live-diagnostic.txt");
-                    match std::fs::write(&path, &report) {
-                        Ok(()) => {
-                            self.rack.info(format!("Diagnostic enregistré : {}", path.display()));
-                            // Ouvre l'explorateur sur le fichier, prêt à être glissé.
-                            #[cfg(windows)]
-                            let _ = std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn();
-                        }
-                        Err(e) => self.rack.info(format!("Enregistrement impossible : {e}")),
-                    }
-                }
-            });
-            egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
-                ui.add(egui::Label::new(RichText::new(&report).monospace().size(12.0)).wrap());
-            });
-        });
-        if !open {
-            self.show_diag = false;
         }
     }
 }

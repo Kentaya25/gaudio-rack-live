@@ -10,9 +10,9 @@ use super::baie::{draw_look, look_w, regular, SEC_INK};
 use super::console::{rack_tag, Menu, Tag, LIT_INK, NAV_W};
 use super::micros::n_extra;
 use super::racks::{fit, ms};
-use super::ua::{self, caps, hex, Label};
+use super::ua::{self, caps, hex, Course, Label};
 use super::{Action, App};
-use crate::rack::pair_label;
+use crate::rack::{pair_label, Gain};
 use crate::session::{toggle_out, OutPair};
 use crate::ui::theme::{rack_color, strong};
 use crate::ui::widgets::{self, Hint};
@@ -155,6 +155,11 @@ struct GridFit {
     width: f32,
 }
 
+/// Titre d'une colonne d'entrée.
+fn in_title(num: &str, w: f32) -> String {
+    if w < 74.0 { num.to_string() } else { format!("Entrée {num}") }
+}
+
 fn grid_fit(room: egui::Vec2, n: usize, ins: usize, outs: usize, small: bool) -> GridFit {
     const IN: f32 = 104.0;
     const OUT: f32 = 132.0;
@@ -165,10 +170,16 @@ fn grid_fit(room: egui::Vec2, n: usize, ins: usize, outs: usize, small: bool) ->
     // Les boutons s'écrivent en entier quand les colonnes ont déjà leur largeur.
     let add = if room.x - least - MID_GAP - cols >= 2.0 * 100.0 { 100.0 } else { 44.0 };
     let s = ((room.x - least - MID_GAP - 2.0 * add) / cols).clamp(0.76, 1.3);
-    let (in_w, out_w) = (IN * s, OUT * s);
-    let rest = room.x - cols * s - MID_GAP - 2.0 * add;
-    let name = rest.clamp(least, 420.0);
-    GridFit { head, row, name, in_w, out_w, add, width: name + cols * s + MID_GAP + 2.0 * add }
+    let (mut in_w, out_w) = (IN * s, OUT * s);
+    let mut least = least;
+    // Trop juste : les entrées se serrent d'abord, pour que les sorties restent à l'écran.
+    let rest = |in_w: f32| room.x - ins as f32 * in_w - outs as f32 * out_w - MID_GAP - 2.0 * add;
+    if rest(in_w) < least {
+        least = least.min(212.0);
+        in_w = ((rest(0.0) - least) / ins.max(1) as f32).clamp(58.0, in_w);
+    }
+    let name = rest(in_w).clamp(least, 420.0);
+    GridFit { head, row, name, in_w, out_w, add, width: name + ins as f32 * in_w + outs as f32 * out_w + MID_GAP + 2.0 * add }
 }
 
 /// Mesures des câbles : hauteur des cartes et pas de chaque colonne.
@@ -209,23 +220,13 @@ fn bay_fit(room: f32, n: usize, ins: usize, outs: usize) -> BayFit {
 }
 
 /// Phrases des panneaux du bas.
-pub(super) const SOFT: Color32 = hex(0xB4B7BC);
-const CHIP_INK: Color32 = hex(0xC9CBCF);
+pub(super) const SOFT: Color32 = ua::SCALE_INK;
 
 /// Paragraphe aéré (interligne 1,5), coupé à la largeur donnée.
 pub(super) fn para(p: &Painter, text: &str, size: f32, color: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::simple(text.to_string(), regular(size), color, width);
     job.sections[0].format.line_height = Some((size * 1.5).round());
     p.layout_job(job)
-}
-
-/// Niveau envoyé, écrit comme sur la maquette : « 0,0 dB », « −6,0 dB ».
-fn send_text(db: f32) -> String {
-    if db.abs() < 0.05 {
-        "0,0 dB".into()
-    } else {
-        ua::db_text(db)
-    }
 }
 
 /// Case de la grille : allumée (cyan, magenta) ou éteinte.
@@ -240,8 +241,8 @@ fn cell(p: &Painter, r: Rect, lit: Option<Color32>, hot: bool) {
         }
         None => {
             // En creux : une place libre, pas un bouton de plus.
-            p.rect_filled(r, 4.0, if hot { hex(0x3A3D42) } else { hex(0x1A1B1D) });
-            p.rect_stroke(r, 4.0, Stroke::new(1.0, if hot { hex(0xC3C5C9) } else { hex(0x4A4D52) }), egui::StrokeKind::Inside);
+            p.rect_filled(r, 4.0, if hot { ua::EDGE } else { ua::DARK });
+            p.rect_stroke(r, 4.0, Stroke::new(1.0, if hot { ua::SILVER } else { ua::SEC_FADE }), egui::StrokeKind::Inside);
         }
     }
 }
@@ -252,9 +253,9 @@ const OUT_LIT: Color32 = hex(0xF24FAE);
 /// Carte en argent d'un rack, coins arrondis et ombre.
 fn silver_card(p: &Painter, r: Rect) {
     p.rect_filled(r.translate(vec2(0.0, 2.0)), 5.0, Color32::from_black_alpha(120));
-    p.rect_filled(r, 5.0, hex(0xA9ACB1));
+    p.rect_filled(r, 5.0, ua::SILVER_LOW);
     let face = r.shrink2(vec2(4.0, 0.0));
-    ua::hgrad(p, face, &[(0.0, hex(0xC4C7CB)), (0.06, hex(0xCDD0D4)), (0.5, hex(0xC2C5C9)), (0.94, hex(0xCBCED2)), (1.0, hex(0xB6B9BD))]);
+    ua::hgrad(p, face, &[(0.0, ua::SILVER), (0.06, ua::SILVER_HI), (0.5, ua::SILVER), (0.94, ua::SILVER_HI), (1.0, hex(0xB4B7BC))]);
     let mut y = r.top() + 1.0;
     while y < r.bottom() {
         p.line_segment([pos2(face.left(), y), pos2(face.right(), y)], Stroke::new(1.0, Color32::from_white_alpha(9)));
@@ -320,6 +321,7 @@ impl App {
         self.rack.session.routing_cables = i == 1;
         self.rack.mark_dirty();
         self.route_drag = None;
+        self.route_hold = None;
     }
 
     /// Plaque d'argent d'un rack : sa couleur, son nom, son état avec les mots de la Console, puis
@@ -497,7 +499,7 @@ impl App {
         let p = ui.painter().clone();
         ua::dark_panel(&p, r);
         let (mut ins, outs) = self.route_nodes(self.route_all);
-        ins.sort_by_key(|(l, rr)| (l != rr, *l, *rr));
+        ins.sort_unstable();
         let n = self.rack.session.racks.len().min(self.rack.chains.len());
         if n == 0 {
             p.text(r.center(), Align2::CENTER_CENTER, "Aucun rack : crée-le dans la page Rack", regular(15.0), ua::INK_D2);
@@ -560,8 +562,8 @@ impl App {
             }
             let x = track.left() + (track.width() - w) * (off.x / most).clamp(0.0, 1.0);
             let hot = resp.hovered() || resp.dragged();
-            p.rect_filled(track, 2.5, hex(0x1A1B1D));
-            p.rect_filled(Rect::from_min_size(pos2(x, track.top()), vec2(w, 5.0)), 2.5, if hot { ua::LCD } else { hex(0x8C9096) });
+            p.rect_filled(track, 2.5, ua::DARK);
+            p.rect_filled(Rect::from_min_size(pos2(x, track.top()), vec2(w, 5.0)), 2.5, if hot { ua::LCD } else { ua::INK_D3 });
             resp.hint("Glisser : voir les autres colonnes (ou Maj + molette)");
         }
         self.rt_grid_head(ui, head, &g, z, &ins, &outs, (x_in, x_out));
@@ -573,13 +575,12 @@ impl App {
         let running = self.rack.engine.running.is_some();
         let (n_in, n_out) = self.channel_counts();
         let p = ui.painter().clone();
-        let n = self.rack.chains.len();
-        p.text(pos2(head.left() + 4.0, head.top() + 10.0), Align2::LEFT_CENTER, "RACKS", caps(13.0), ua::SOFT);
+        p.text(pos2(head.left() + 4.0, head.top() + 10.0), Align2::LEFT_CENTER, format!("RACKS  {}", self.rack.chains.len()), caps(13.0), ua::SOFT);
         if !z.small {
-            p.text(pos2(head.left() + 4.0, head.top() + 32.0), Align2::LEFT_CENTER, "Clic sur une case : brancher ou débrancher", regular(13.0), ua::SOFT);
-            p.text(pos2(head.left() + 4.0, head.top() + 50.0), Align2::LEFT_CENTER, "Clic droit sur une sortie : son niveau", regular(13.0), ua::SOFT);
+            p.text(pos2(head.left() + 4.0, head.top() + 32.0), Align2::LEFT_CENTER, "Clic sur une case : brancher, débrancher", regular(13.0), ua::SOFT);
+            p.text(pos2(head.left() + 4.0, head.top() + 50.0), Align2::LEFT_CENTER, "Glisser sur une sortie : son niveau", regular(13.0), ua::SOFT);
         } else {
-            p.text(pos2(head.left() + 4.0, head.top() + 30.0), Align2::LEFT_CENTER, format!("{n} rack{}", if n > 1 { "s" } else { "" }), regular(13.0), ua::SOFT);
+            p.text(pos2(head.left() + 4.0, head.top() + 30.0), Align2::LEFT_CENTER, "Clic : brancher · glisser : niveau", regular(13.0), ua::SOFT);
         }
         let zone = Rect::from_min_max(pos2(head.left() + g.name, head.top()), head.max);
         let mut ui = ui.new_child(UiBuilder::new().max_rect(zone).id_salt("rt_head"));
@@ -598,8 +599,12 @@ impl App {
             let (num, kind) = input_label(*l, *rr);
             let absent = running && (*l).max(*rr) >= n_in;
             let cx = x_in + (i as f32 + 0.5) * g.in_w;
-            let name = fit(&p, &format!("Entrée {num}"), &nf, g.in_w - 4.0);
-            p.text(pos2(cx, y2), Align2::CENTER_CENTER, name, nf.clone(), if absent { ua::RED_INK } else { ua::INK_D });
+            let name = fit(&p, &in_title(&num, g.in_w), &nf, g.in_w - 4.0);
+            let t = p.text(pos2(cx, y2), Align2::CENTER_CENTER, name, nf.clone(), if absent { ua::RED_INK } else { ua::INK_D });
+            // Pas la place d'écrire « absente » : le nom est barré.
+            if z.small && absent {
+                p.line_segment([t.left_center(), t.right_center()], Stroke::new(1.5, ua::RED_INK));
+            }
             if !z.small {
                 let (t, c) = if absent { ("absente", ua::RED_INK) } else { (kind, ua::SOFT) };
                 p.text(pos2(cx, head.top() + 50.0), Align2::CENTER_CENTER, t, regular(13.0), c);
@@ -614,7 +619,10 @@ impl App {
             let cx = x_out + (j as f32 + 0.5) * g.out_w;
             let name = self.out_name(o);
             let desc = if absent { "absente".to_string() } else if o.is_mono() { "mono".to_string() } else { self.out_desc(o) };
-            p.text(pos2(cx, y2), Align2::CENTER_CENTER, fit(&p, &name, &nf, g.out_w - 4.0), nf.clone(), if absent { ua::RED_INK } else { ua::INK_D });
+            let t = p.text(pos2(cx, y2), Align2::CENTER_CENTER, fit(&p, &name, &nf, g.out_w - 4.0), nf.clone(), if absent { ua::RED_INK } else { ua::INK_D });
+            if z.small && absent {
+                p.line_segment([t.left_center(), t.right_center()], Stroke::new(1.5, ua::RED_INK));
+            }
             if !z.small {
                 let sf = regular(13.0);
                 p.text(pos2(cx, head.top() + 50.0), Align2::CENTER_CENTER, fit(&p, &desc, &sf, g.out_w - 8.0), sf, if absent { ua::RED_INK } else { ua::SOFT });
@@ -642,7 +650,7 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     fn rt_grid_row(&mut self, ui: &mut egui::Ui, row: Rect, k: usize, ins: &[(usize, usize)], outs: &[OutPair], g: &GridFit, left: f32, hover: Option<Pos2>, actions: &mut Vec<Action>) {
         let p = ui.painter().clone();
-        let cfg = self.rack.session.racks[k].clone();
+        let cfg = self.rack.session.racks[k].face();
         let hot = hover.is_some_and(|m| m.y >= row.top() && m.y < row.bottom() + ROW_GAP);
         p.rect_filled(row, 5.0, Color32::from_white_alpha(if hot { 20 } else if k.is_multiple_of(2) { 7 } else { 0 }));
         let cy = row.center().y;
@@ -676,21 +684,34 @@ impl App {
         for o in outs {
             let c = Rect::from_center_size(pos2(x + g.out_w / 2.0, cy), vec2((g.out_w - 14.0).min(104.0), ch));
             let on = cfg.outs.contains(o);
-            let resp = ui.interact(c, egui::Id::unique(("rt_gout", cfg.id, o.l, o.r)), Sense::click());
+            let gid = egui::Id::unique(("rt_gout", cfg.id, o.l, o.r));
+            let mut db = cfg.out_db(o);
+            // Branchée : la case est aussi son niveau, à glisser vers le haut ou le bas.
+            let resp = if on {
+                let (changed, resp) = ua::drag_db(ui, c, gid, &mut db, -60.0, 12.0);
+                if changed {
+                    self.rack.set_gain(Gain::Send(cfg.id, *o), db);
+                }
+                resp
+            } else {
+                ui.interact(c, gid, Sense::click())
+            };
             let oname = self.out_name(o);
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, format!("{} : {oname}", cfg.name)));
             cell(&p, c, on.then_some(OUT_LIT), resp.hovered());
             if on {
-                p.text(c.center(), Align2::CENTER_CENTER, send_text(cfg.out_db(o)), caps(14.0), ua::INK);
+                p.text(c.center(), Align2::CENTER_CENTER, ua::db_text(db), caps(14.0), ua::INK);
             } else if resp.hovered() {
                 p.text(c.center(), Align2::CENTER_CENTER, "BRANCHER", caps(13.0), ua::INK_D);
             }
             let tip = if on {
-                format!("{} › {oname} · clic : débrancher · clic droit : régler le niveau envoyé", cfg.name)
+                format!("{} › {oname} · clic : débrancher · glisse vers le haut ou le bas : niveau envoyé", cfg.name)
             } else {
                 format!("Clic : {} sort aussi par {oname}", cfg.name)
             };
             let resp = resp.hint(tip);
+            // Le même nom, branchée ou non : « Voix lead : Carte 1-2 », et sa valeur quand elle en a une.
+            resp.ctx.accesskit_node_builder(resp.id, |n| n.set_label(format!("{} : {oname}", cfg.name)));
             if resp.clicked() {
                 let v = toggle_out(&cfg.outs, *o);
                 // Une sortie débranchée garde sa colonne : un clic ne fait pas bouger la grille.
@@ -703,6 +724,9 @@ impl App {
                     self.rack.status("Huit sorties au plus par rack : débranches-en une d'abord");
                 } else {
                     actions.push(Action::SetRoute(k, (cfg.in_l, cfg.in_r), v));
+                    if on {
+                        self.rack.info(format!("« {} » ne sort plus par {oname} · {}+Z : rebrancher", cfg.name, super::CTRL));
+                    }
                 }
             }
             if on {
@@ -717,7 +741,7 @@ impl App {
 
         // Le rack, par-dessus les cases qui défilent : clic pour l'ouvrir, clic droit pour ses commandes.
         if row.left() < left - 0.5 {
-            p.rect_filled(Rect::from_min_max(pos2(left, row.top() - ROW_GAP), pos2(left + g.name, row.bottom() + ROW_GAP)), 0.0, hex(0x2E3034));
+            p.rect_filled(Rect::from_min_max(pos2(left, row.top() - ROW_GAP), pos2(left + g.name, row.bottom() + ROW_GAP)), 0.0, ua::RULE);
         }
         let plate = Rect::from_min_size(pos2(left, row.top()), vec2(g.name - 10.0, row.height()));
         let resp = ui.interact(plate, egui::Id::unique(("rt_gname", cfg.id)), Sense::click());
@@ -743,16 +767,8 @@ impl App {
         ui.add_space(4.0);
         let (lr, _) = ui.allocate_exact_size(vec2(240.0, 38.0), Sense::hover());
         let mut v = self.rack.session.racks.get(k).map_or(0.0, |c| c.out_db(&o));
-        let (mut ch, lresp) = ua::drag_db(ui, lr, egui::Id::unique(("rt_level", id, o.l, o.r)), &mut v, -60.0, 12.0);
-        if lresp.double_clicked() {
-            v = 0.0;
-            ch = true;
-        }
-        ua::lcd(ui.painter(), lr, &send_text(v), ua::LCD, 16.0, false);
-        if lresp.hovered() || lresp.dragged() {
-            ui.painter().rect_stroke(lr, 3.0, Stroke::new(1.0, Color32::from_white_alpha(60)), egui::StrokeKind::Inside);
-        }
-        lresp.hint("Glisse vers le haut ou le bas, ou molette · double-clic : 0 dB");
+        let (mut ch, lresp) = ua::db_lcd(ui, lr, egui::Id::unique(("rt_level", id, o.l, o.r)), &mut v, Course::Fader, (ua::LCD, 16.0, false));
+        lresp.hint("Glisse vers le haut ou le bas, ou molette · clic : écrire la valeur");
         ui.add_space(4.0);
         let (br, _) = ui.allocate_exact_size(vec2(240.0, 28.0), Sense::hover());
         if ua::button(ui, br, egui::Id::unique(("rt_level0", id, o.l, o.r)), Label::Text("REMETTRE À 0 dB"), None, LIT_INK, true, 13.0).clicked() {
@@ -760,7 +776,7 @@ impl App {
             ch = true;
         }
         if ch {
-            self.rack.set_out_level(k, o, v);
+            self.rack.set_gain(Gain::Send(id, o), v);
         }
     }
 
@@ -769,8 +785,8 @@ impl App {
     // -----------------------------------------------------------------------
     fn rt_bay(&mut self, ui: &mut egui::Ui, r: Rect, z: &Fit, actions: &mut Vec<Action>) {
         let p = ui.painter().clone();
-        p.rect_filled(r, 6.0, hex(0x17181A));
-        p.rect_stroke(r, 6.0, Stroke::new(1.0, hex(0x2E3034)), egui::StrokeKind::Inside);
+        p.rect_filled(r, 6.0, ua::DEEP);
+        p.rect_stroke(r, 6.0, Stroke::new(1.0, ua::RULE), egui::StrokeKind::Inside);
         let inner = r.shrink(GRID_PAD);
         let (top, bar) = inner.split_top_bottom_at_y(inner.bottom() - z.or(BAR_BIG, BAR_SMALL));
         let c = Columns::of(inner.width());
@@ -792,9 +808,10 @@ impl App {
     /// La baie de câblage : entrées de la carte, racks, sorties.
     fn rt_patch(&mut self, ui: &mut egui::Ui, room: egui::Vec2, c: &Columns, actions: &mut Vec<Action>) {
         let (w, min_h) = (room.x, room.y);
-        let (ins, outs) = self.route_nodes(self.route_all);
+        let (mut ins, outs) = self.route_nodes(self.route_all);
+        ins.sort_unstable();
         let n = self.rack.chains.len().min(self.rack.session.racks.len());
-        let racks = self.rack.session.racks.clone();
+        let racks: Vec<_> = self.rack.session.racks.iter().map(|r| r.face()).collect();
         let (n_in, n_out) = self.channel_counts();
         let running = self.rack.engine.running.is_some();
         let sr = self.sample_rate();
@@ -848,9 +865,21 @@ impl App {
         }
         // Clic sur un câble : le choisir. Les cartes, posées par-dessus, gardent leurs clics.
         let bg = ui.interact(board, egui::Id::unique("rt_board"), Sense::click());
+        // Au clavier, hors d'un champ ou d'un menu : Échap lâche ce qu'on tient.
+        let free = !ui.ctx().text_edit_focused() && !egui::Popup::is_any_open(ui.ctx());
+        if free && (self.route_drag.is_some() || self.route_hold.is_some() || self.route_sel.is_some()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.route_drag = None;
+            self.route_hold = None;
+            self.route_sel = None;
+        }
+        // Prise d'un clic, puis retirée de l'écran : elle ne tient plus.
+        if self.route_hold.is_some_and(|h| port_pos(h).is_none()) {
+            self.route_hold = None;
+        }
         let hovered = bg.hover_pos().and_then(|hp| cables.iter().rev().find(|(_, pts, _, _)| near(pts, hp, 7.0)).map(|c| c.0));
         if bg.clicked() {
             self.route_sel = hovered;
+            self.route_hold = None;
         }
         if hovered.is_some() {
             bg.hint("Clic : choisir ce câble (en dessous : son niveau, son retard, le retirer)");
@@ -864,6 +893,25 @@ impl App {
         for (cable, pts, c, live) in &cables {
             let halo = if self.route_sel == Some(*cable) { 210 } else if hovered == Some(*cable) { 70 } else { 0 };
             draw_cable(&p, pts, *c, *live, halo);
+        }
+
+        // Au clavier : chaque câble se choisit avec Tab puis Entrée, comme au clic.
+        for (cable, pts, _, _) in &cables {
+            let mid = Rect::from_center_size(pts[pts.len() / 2], vec2(26.0, 18.0));
+            let resp = ui.interact(mid, egui::Id::unique(("rt_cable", format!("{cable:?}"))), Sense::focusable_noninteractive());
+            let (k, end) = match *cable {
+                Cable::In(k) => (k, format!("Entrée {}", input_label(racks[k].in_l, racks[k].in_r).0)),
+                Cable::Out(k, o) => (k, self.out_name(&o)),
+            };
+            let name = format!("Câble : {} · {end}", racks[k].name);
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), self.route_sel == Some(*cable), &name));
+            if resp.has_focus() {
+                crate::ui::widgets::set_hint(ui.ctx(), format!("{name} · Entrée : le choisir (en dessous : son niveau, son retard, le retirer)"));
+                if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    self.route_sel = Some(*cable);
+                    self.route_hold = None;
+                }
+            }
         }
 
         let mut port_hits: Vec<(Rect, Port)> = Vec::new();
@@ -894,7 +942,8 @@ impl App {
             if resp.drag_started() {
                 drag_start = Some(Port::Input(*l, *r));
             }
-            resp.hint(if !used { "Entrée libre : tire un câble vers l'entrée d'un rack" } else { "Tire un câble vers un rack pour qu'il écoute cette entrée" });
+            self.rt_take(&p, &resp, rr, Port::Input(*l, *r));
+            resp.hint(if !used { "Entrée libre : tire un câble vers un rack, ou clique-la puis clique le rack" } else { "Tire un câble vers un rack, ou clique-la puis clique le rack : il écoutera cette entrée" });
             port_hits.push((rr.expand(8.0), Port::Input(*l, *r)));
             jacks.push((rr.right_center(), None));
         }
@@ -919,9 +968,17 @@ impl App {
                 let side = resp.interact_pointer_pos().is_none_or(|pp| pp.x < rr.center().x);
                 drag_start = Some(if side { Port::RackIn(k) } else { Port::RackOut(k) });
             }
-            if resp.clone().hint("Tire depuis la gauche pour changer d'entrée, depuis la droite pour ajouter une sortie · clic : ouvrir ce rack").clicked() {
-                actions.push(Action::SelectRack(k));
-                self.view = super::View::Rack;
+            // Une entrée ou une sortie est prise : le clic la branche ici ; sinon, il ouvre le rack.
+            let plug = self.route_hold.and_then(|h| [Port::RackIn(k), Port::RackOut(k)].into_iter().find_map(|t| link(h, t)));
+            let tip = if plug.is_some() { "Clic : brancher ce rack · Échap : lâcher" } else { "Tire depuis la gauche pour changer d'entrée, depuis la droite pour ajouter une sortie · clic : ouvrir ce rack" };
+            if resp.clone().hint(tip).clicked() {
+                if let Some(wire) = plug {
+                    self.rt_plug(wire, actions);
+                    self.route_hold = None;
+                } else {
+                    actions.push(Action::SelectRack(k));
+                    self.view = super::View::Rack;
+                }
             }
             resp.context_menu(|ui| self.rack_menu(ui, k, actions));
             port_hits.push((Rect::from_min_max(rr.min - vec2(8.0, 8.0), pos2(rr.center().x, rr.bottom() + 8.0)), Port::RackIn(k)));
@@ -956,7 +1013,7 @@ impl App {
             let (note, nc) = if absent {
                 ("ABSENTE", ua::RED_INK)
             } else if feeders.is_empty() {
-                ("AUCUN RACK", ua::RED_INK)
+                ("AUCUN RACK", ua::AMBER)
             } else if feeders.len() > 1 && align {
                 ("ALIGNÉE", ua::GREEN)
             } else {
@@ -976,14 +1033,14 @@ impl App {
                 let mut x = x_left;
                 for (i, k) in feeders.iter().enumerate() {
                     let rest = feeders.len() - i;
-                    let label = p.layout_no_wrap(racks[*k].name.clone(), cf.clone(), CHIP_INK).size().x;
+                    let label = p.layout_no_wrap(racks[*k].name.clone(), cf.clone(), ua::PALE).size().x;
                     let room = x_right - x - if rest > 1 { 34.0 } else { 0.0 };
                     if i > 0 && label + 12.0 > room {
-                        p.text(pos2(x, y2), Align2::LEFT_CENTER, format!("+ {rest}"), regular(13.0), CHIP_INK);
+                        p.text(pos2(x, y2), Align2::LEFT_CENTER, format!("+ {rest}"), regular(13.0), ua::PALE);
                         break;
                     }
                     ua::led(&p, pos2(x + 3.5, y2), 3.5, rack_color(racks[*k].color), true);
-                    x = p.text(pos2(x + 12.0, y2), Align2::LEFT_CENTER, fit(&p, &racks[*k].name, &cf, room - 12.0), cf.clone(), CHIP_INK).right() + 12.0;
+                    x = p.text(pos2(x + 12.0, y2), Align2::LEFT_CENTER, fit(&p, &racks[*k].name, &cf, room - 12.0), cf.clone(), ua::PALE).right() + 12.0;
                 }
                 if feeders.is_empty() {
                     p.text(pos2(x_left, y2), Align2::LEFT_CENTER, fit(&p, "Tire un câble depuis un rack", &regular(13.0), x_right - x_left), regular(13.0), ua::SOFT);
@@ -1003,9 +1060,10 @@ impl App {
             if resp.drag_started() {
                 drag_start = Some(Port::Output(*o));
             }
+            self.rt_take(&p, &resp, rr, Port::Output(*o));
             let who: Vec<&str> = feeders.iter().map(|k| racks[*k].name.as_str()).collect();
             resp.hint(if feeders.is_empty() {
-                format!("{name} : rien n'arrive ici · tire un câble depuis la droite d'un rack")
+                format!("{name} : rien n'arrive ici · tire un câble depuis un rack, ou clique-la puis clique le rack")
             } else {
                 format!("{name} ({}) : {} · tire un câble vers un rack pour qu'il sorte aussi ici", self.out_desc(o), who.join(", "))
             });
@@ -1028,6 +1086,7 @@ impl App {
         // Début et fin d'un câble tiré.
         if let Some(port) = drag_start {
             self.route_drag = Some(port);
+            self.route_hold = None;
             self.route_sel = None;
         }
         if let Some(from) = self.route_drag {
@@ -1035,25 +1094,41 @@ impl App {
             if !ui.input(|i| i.pointer.primary_down()) {
                 self.route_drag = None;
                 let target = pointer.and_then(|pp| port_hits.iter().find(|(r, port)| r.contains(pp) && link(from, *port).is_some()).map(|h| h.1));
-                if let Some((k, input, out)) = target.and_then(|t| link(from, t)) {
-                    let cfg = &self.rack.session.racks[k];
-                    let mut outs = cfg.outs.clone();
-                    if let Some(o) = out {
-                        if !outs.contains(&o) {
-                            outs = toggle_out(&outs, o);
-                        }
-                    }
-                    let input = input.unwrap_or((cfg.in_l, cfg.in_r));
-                    // L'ancienne entrée reste à l'écran, libre, pour y revenir.
-                    let old = (cfg.in_l, cfg.in_r);
-                    if input != old && !self.route_extra_in.contains(&old) {
-                        self.route_extra_in.push(old);
-                    }
-                    if input != (cfg.in_l, cfg.in_r) || outs != cfg.outs {
-                        actions.push(Action::SetRoute(k, input, outs));
-                    }
+                if let Some(wire) = target.and_then(|t| link(from, t)) {
+                    self.rt_plug(wire, actions);
                 }
             }
+        }
+    }
+
+    /// Clic (ou Entrée) sur une entrée ou une sortie : la prendre, ou la lâcher.
+    fn rt_take(&mut self, p: &egui::Painter, resp: &egui::Response, r: Rect, port: Port) {
+        if resp.clicked() {
+            self.route_hold = (self.route_hold != Some(port)).then_some(port);
+            self.route_sel = None;
+        }
+        if self.route_hold == Some(port) {
+            p.rect_stroke(r.expand(1.0), 7.0, Stroke::new(2.5, super::console::LIT), egui::StrokeKind::Outside);
+        }
+    }
+
+    /// Branche un câble : le rack `k`, sa nouvelle entrée ou une sortie de plus.
+    fn rt_plug(&mut self, (k, input, out): (usize, Option<(usize, usize)>, Option<OutPair>), actions: &mut Vec<Action>) {
+        let cfg = &self.rack.session.racks[k];
+        let mut outs = cfg.outs.clone();
+        if let Some(o) = out {
+            if !outs.contains(&o) {
+                outs = toggle_out(&outs, o);
+            }
+        }
+        let old = (cfg.in_l, cfg.in_r);
+        let input = input.unwrap_or(old);
+        if input != old || outs != cfg.outs {
+            // L'ancienne entrée reste à l'écran, libre, pour y revenir.
+            if input != old && !self.route_extra_in.contains(&old) {
+                self.route_extra_in.push(old);
+            }
+            actions.push(Action::SetRoute(k, input, outs));
         }
     }
 
@@ -1097,7 +1172,7 @@ impl App {
     /// et « autre sortie ».
     fn rt_cable_bar(&mut self, ui: &mut egui::Ui, r: Rect, c: &Columns, actions: &mut Vec<Action>) {
         let p = ui.painter().clone();
-        p.line_segment([r.left_top(), r.right_top()], Stroke::new(1.0, hex(0x2E3034)));
+        p.line_segment([r.left_top(), r.right_top()], Stroke::new(1.0, ua::RULE));
         let y = r.center().y + 2.0;
         let (ins, outs) = self.route_nodes(self.route_all);
         let bw = c.input.1.min(170.0);
@@ -1116,14 +1191,18 @@ impl App {
         });
         let Some(sel) = self.route_sel else {
             let f = regular(14.0);
-            let text = "Tire un câble d'un point à un autre pour brancher · clique un câble pour le régler ou le retirer";
-            p.text(mid.center(), Align2::CENTER_CENTER, fit(&p, text, &f, mid.width()), f, ua::SOFT);
+            let text = match self.route_hold {
+                Some(Port::Input(l, r)) => format!("Entrée {} prise : clique le rack qui doit l'écouter · Échap : la lâcher", input_label(l, r).0),
+                Some(Port::Output(o)) => format!("{} prise : clique le rack qui doit y sortir · Échap : la lâcher", self.out_name(&o)),
+                _ => "Tire un câble, ou clique ses deux bouts · clique un câble pour le régler ou le retirer".to_string(),
+            };
+            p.text(mid.center(), Align2::CENTER_CENTER, fit(&p, &text, &f, mid.width()), f, if self.route_hold.is_some() { super::console::LIT } else { ua::SOFT });
             return;
         };
         let k = match sel {
             Cable::In(k) | Cable::Out(k, _) => k,
         };
-        let cfg = self.rack.session.racks[k].clone();
+        let cfg = self.rack.session.racks[k].face();
         // De droite à gauche : retirer, le retard, le niveau ; le nom prend ce qui reste.
         let h = 32.0;
         let slot = |x1: f32, w: f32| Rect::from_min_size(pos2(x1 - w, y - h / 2.0), vec2(w, h));
@@ -1146,7 +1225,8 @@ impl App {
                 let rm = slot(mid.right(), 160.0);
                 let dl = slot(rm.left() - 8.0, 130.0);
                 let lv = slot(dl.left() - 8.0, 140.0);
-                if ua::button_ink(ui, rm, egui::Id::unique("rt_unplug"), "RETIRER LE CÂBLE", hex(0xFFA9A3), 13.0).hint(format!("{} ne sortira plus par {oname}", cfg.name)).clicked() {
+                let del = !ui.ctx().text_edit_focused() && !egui::Popup::is_any_open(ui.ctx()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete));
+                if ua::button_ink(ui, rm, egui::Id::unique("rt_unplug"), "RETIRER LE CÂBLE", ua::REMOVE_INK, 13.0).hint(format!("{} ne sortira plus par {oname} (Suppr)", cfg.name)).clicked() || del {
                     let outs: Vec<OutPair> = cfg.outs.iter().copied().filter(|x| *x != o).collect();
                     // La sortie reste à l'écran, libre, pour y revenir.
                     if o.micro_place().is_none() && !self.route_extra_out.contains(&o) {
@@ -1170,13 +1250,13 @@ impl App {
                     v = 0.0;
                     changed = true;
                 }
-                well(&p, lv, "Niveau", &send_text(v));
+                well(&p, lv, "Niveau", &ua::db_text(v));
                 if lresp.hovered() || lresp.dragged() {
                     p.rect_stroke(lv, 3.0, Stroke::new(1.0, Color32::from_white_alpha(120)), egui::StrokeKind::Inside);
                 }
                 lresp.hint("Niveau envoyé vers cette sortie : glisse vers le haut ou le bas, ou molette · double-clic : 0 dB");
                 if changed {
-                    self.rack.set_out_level(k, o, v);
+                    self.rack.set_gain(Gain::Send(cfg.id, o), v);
                 }
                 (format!("{} › {oname}", cfg.name), lv.left())
             }
@@ -1194,7 +1274,7 @@ pub(super) fn menu_row(ui: &mut egui::Ui, name: &str, detail: &str) -> bool {
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
     let p = ui.painter();
     if resp.hovered() {
-        p.rect_filled(rr, 4.0, hex(0x3A3D42));
+        p.rect_filled(rr, 4.0, ua::EDGE);
     }
     p.text(rr.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, name, FontId::new(14.0, strong()), ua::LCD);
     let f = regular(13.0);
@@ -1263,20 +1343,20 @@ mod tests {
                 let g = grid_fit(room, 8, ins, outs, w < 1400.0);
                 let used = g.name + ins as f32 * g.in_w + outs as f32 * g.out_w + 2.0 * g.add + MID_GAP;
                 assert!((used - g.width).abs() < 0.5, "{w}, {ins}/{outs} : {g:?}");
-                assert!(g.name >= 200.0 && g.in_w >= 74.0 && g.out_w >= 100.0 && g.add >= 40.0, "{w}, {ins}/{outs} : {g:?}");
-                if ins <= 3 {
+                assert!(g.name >= 200.0 && g.in_w >= 58.0 && g.out_w >= 100.0 && g.add >= 40.0, "{w}, {ins}/{outs} : {g:?}");
+                if ins <= 7 {
                     assert!(g.width <= room.x + 0.5, "{w}, {ins}/{outs} : tout tient, {g:?}");
                 }
             }
         }
-        // Une entrée stéréo s'écrit en entier dans sa colonne.
-        assert!(grid_fit(vec2(1046.0, 400.0), 8, 16, 8, true).in_w >= 74.0);
+        // Une colonne étroite n'écrit que le numéro : le titre dit déjà « ENTRÉE ».
+        assert_eq!((in_title("6-7", 60.0), in_title("6-7", 79.0)), ("6-7".to_string(), "Entrée 6-7".to_string()));
     }
 
     #[test]
     fn send_level_reads_like_the_mockup() {
-        assert_eq!(send_text(0.0), "0,0 dB");
-        assert_eq!(send_text(0.02), "0,0 dB");
-        assert_eq!(send_text(-6.0), "−6,0 dB");
+        assert_eq!(ua::db_text(0.0), "0,0 dB");
+        assert_eq!(ua::db_text(0.02), "0,0 dB");
+        assert_eq!(ua::db_text(-6.0), "−6,0 dB");
     }
 }
